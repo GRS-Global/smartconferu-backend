@@ -1,3 +1,4 @@
+import { lookupAffiliations } from './author-lookup.js';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { AuditService } from '../../core/audit/audit.service.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
@@ -21,6 +22,7 @@ import type {
   AuthorDto,
   CountResponse,
   CreateSubmissionDto,
+  AuthorLookupResponse,
   DuplicateResponse,
   EmailsQueuedResponse,
   FixRequestDto,
@@ -148,6 +150,29 @@ export class SubmissionsService {
       title,
       user.id,
     );
+  }
+
+  /**
+   * The submit form typed an address for a co-author: if it is a Smartconferu account, the name and the
+   * current affiliations on it (author-lookup.ts), so the form can fill them in. Only for someone who may
+   * submit to this conference; says nothing about an address that has no usable account.
+   */
+  async authorLookup(
+    user: AuthUser,
+    conferenceId: string,
+    email: string,
+  ): Promise<AuthorLookupResponse> {
+    await this.openConference(this.database.db, user, conferenceId);
+    const profile = await this.submissions.profileByEmail(
+      this.database.db,
+      email,
+    );
+    if (!profile) return { found: false, name: null, affiliations: [] };
+    return {
+      found: true,
+      name: profile.name || null,
+      affiliations: lookupAffiliations(profile, profile.data),
+    };
   }
 
   async create(

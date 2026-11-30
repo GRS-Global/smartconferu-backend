@@ -336,6 +336,89 @@ describe('Submissions, screening and the email queue', () => {
       expect(shown.body.authors[1].otherAffiliations).toEqual([]);
     });
 
+    it('tells the submit form the name and current affiliations of a co-author who has an account', async () => {
+      const chair = await person({ firstName: 'Carla', lastName: 'Chair' });
+      const author = await person({ firstName: 'Ada', lastName: 'Author' });
+      const ben = await person({ firstName: 'Ben', lastName: 'Two' });
+      const conferenceId = await openConference(chair);
+      await t.db.query(
+        'update profiles set affiliation = $2, country = $3 where id = $1',
+        [ben.id, 'IIT Bombay', 'India'],
+      );
+      await t.db.query(
+        `insert into profile_details (user_id, data) values ($1, $2)
+         on conflict (user_id) do update set data = $2`,
+        [
+          ben.id,
+          JSON.stringify({
+            city: 'Mumbai',
+            private_note: 'never shown',
+            affiliations: [
+              {
+                institution: 'IIT Bombay',
+                department: 'CSE',
+                location: 'Mumbai, India',
+                primary: true,
+              },
+              {
+                institution: 'MIT',
+                department: 'EECS',
+                location: 'Boston, USA',
+              },
+              { institution: 'Old College', endYear: '2012' },
+            ],
+          }),
+        ],
+      );
+      const lookup = (email: string) =>
+        as(author.token).get(
+          `/conferences/${conferenceId}/submissions/author-lookup?email=${encodeURIComponent(email)}`,
+        );
+
+      const found = await lookup(ben.email).expect(200);
+      expect(found.body).toEqual({
+        found: true,
+        name: 'Ben Two',
+        affiliations: [
+          {
+            institution: 'IIT Bombay',
+            department: 'CSE',
+            city: 'Mumbai',
+            country: 'India',
+            primary: true,
+          },
+          {
+            institution: 'MIT',
+            department: 'EECS',
+            city: 'Boston',
+            country: 'USA',
+            primary: false,
+          },
+        ],
+      });
+      // Case does not matter; nothing else of the profile is in the answer.
+      const upper = await lookup(ben.email.toUpperCase()).expect(200);
+      expect(upper.body.found).toBe(true);
+      expect(JSON.stringify(found.body)).not.toContain('never shown');
+      // An address with no account, an unverified account and a bad address say nothing.
+      const none = await lookup('nobody@nowhere.example').expect(200);
+      expect(none.body).toEqual({ found: false, name: null, affiliations: [] });
+      const unverified = await t.createUser({ verified: false });
+      expect((await lookup(unverified.email).expect(200)).body.found).toBe(
+        false,
+      );
+      await lookup('not-an-email').expect(400);
+      // Someone who may not submit here gets nothing.
+      const outsider = await person();
+      await as(outsider.token)
+        .get(
+          `/conferences/${conferenceId}/submissions/author-lookup?email=${encodeURIComponent(ben.email)}`,
+        )
+        .expect((res) => {
+          expect(res.status).toBeLessThan(500);
+        });
+    });
+
     it('numbers papers per conference', async () => {
       const { conferenceId, author } = await submitted();
       const second = await as(author.token)

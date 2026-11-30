@@ -260,6 +260,14 @@ export class DuplicateQuery {
   title: string;
 }
 
+export class AuthorLookupQuery {
+  @ApiProperty({ example: 'ben@example.org' })
+  @Transform(trim)
+  @IsEmail({}, { message: "That isn't a valid email address." })
+  @MaxLength(254)
+  email: string;
+}
+
 export class ResendOnBehalfDto {
   @ApiPropertyOptional({
     type: [String],
@@ -654,6 +662,29 @@ export class DuplicateResponse {
   found: boolean;
   @ApiProperty({ description: 'The signed-in account is one of its authors.' })
   mine: boolean;
+}
+
+export class AuthorLookupAffiliation {
+  @ApiProperty() institution: string;
+  @ApiProperty() department: string;
+  @ApiProperty() city: string;
+  @ApiProperty() country: string;
+  @ApiProperty({ description: "The account's primary affiliation." })
+  primary: boolean;
+}
+
+export class AuthorLookupResponse {
+  @ApiProperty({
+    description: 'The address belongs to a Smartconferu account.',
+  })
+  found: boolean;
+  @ApiProperty({ nullable: true, type: String }) name: string | null;
+  @ApiProperty({
+    type: [AuthorLookupAffiliation],
+    description:
+      'The current affiliations on that account, primary first (empty when not found). More than one: the person submitting chooses.',
+  })
+  affiliations: AuthorLookupAffiliation[];
 }
 
 export class EmailsQueuedResponse {

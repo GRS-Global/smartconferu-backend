@@ -9,6 +9,8 @@ import {
   conferences,
   decisionEvents,
   decisionTypes,
+  profileDetails,
+  profiles,
   reviewAssignments,
   submissionAuthors,
   submissionFiles,
@@ -250,6 +252,47 @@ export class SubmissionsRepository {
       .from(users)
       .where(inArray(sql`lower(${users.email})`, addresses));
     return new Map(rows.map((r) => [r.email, r.id]));
+  }
+
+  /** The name and the profile bits an author lookup may show, for an active, verified account with this address; undefined otherwise. */
+  async profileByEmail(
+    executor: Executor,
+    email: string,
+  ): Promise<
+    | {
+        name: string;
+        affiliation: string | null;
+        country: string | null;
+        data: Record<string, unknown>;
+      }
+    | undefined
+  > {
+    const [row] = await executor
+      .select({
+        first: profiles.firstName,
+        last: profiles.lastName,
+        affiliation: profiles.affiliation,
+        country: profiles.country,
+        data: profileDetails.data,
+      })
+      .from(users)
+      .innerJoin(profiles, eq(profiles.id, users.id))
+      .leftJoin(profileDetails, eq(profileDetails.userId, users.id))
+      .where(
+        and(
+          eq(sql`lower(${users.email})`, lowerEmail(email)),
+          eq(users.status, 'active'),
+          isNotNull(users.emailVerifiedAt),
+        ),
+      )
+      .limit(1);
+    if (!row) return undefined;
+    return {
+      name: [row.first, row.last].filter(Boolean).join(' '),
+      affiliation: row.affiliation,
+      country: row.country,
+      data: (row.data ?? {}) as Record<string, unknown>,
+    };
   }
 
   async authors(
