@@ -88,6 +88,8 @@ export function validateScreeningRecord(
   if (check) {
     bool('check.editable', check.editable);
     bool('check.english', check.english);
+    // Scope: yes / no, or still undecided (null).
+    if (check.scope !== null) bool('check.scope', check.scope);
     bool('check.valid', check.valid);
     oneOf('check.column', check.column, COLUMNS);
     oneOf('check.decision', check.decision, CHECK_DECISIONS);

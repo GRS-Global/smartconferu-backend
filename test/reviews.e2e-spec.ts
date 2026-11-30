@@ -1038,6 +1038,14 @@ describe('Peer review and decisions', () => {
         .expect(200);
       // The author's own wording is saved (trimmed) and the authors can read it.
       expect(res.body[1].authorLabel).toBe('Accepted — see you there');
+      // The paper's own author reads exactly that text (it is what their status shows); a reviewer of the conference sees it too, an outsider nothing.
+      const asAuthor = await as(s.author.token)
+        .get(`/conferences/${s.conferenceId}/decision-types`)
+        .expect(200);
+      expect(
+        asAuthor.body.find((d: { outcome: string }) => d.outcome === 'accept')
+          .authorLabel,
+      ).toBe('Accepted — see you there');
       expect(res.body[0].authorLabel).toBeNull();
       expect(
         res.body.map((d: { label: string; position: number }) => [

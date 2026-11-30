@@ -372,10 +372,22 @@ describe('access rules: submission', () => {
   });
 
   it('lets authors and chairs upload files until the paper is withdrawn', () => {
-    expect(rules.canUploadFile(coAuthor({ outcome: 'accept' }))).toBe(true);
+    expect(rules.canUploadFile(coAuthor())).toBe(true);
+    expect(rules.canUploadFile(coAuthor({ outcome: 'revise' }))).toBe(true);
     expect(rules.canUploadFile(chairOnPaper())).toBe(true);
     expect(rules.canUploadFile(reviewer())).toBe(false);
     expect(rules.canUploadFile(submitter({ status: 'withdrawn' }))).toBe(false);
+  });
+
+  it('stops the authors of an accepted paper from changing its files, but not a chair', () => {
+    expect(rules.canUploadFile(coAuthor({ outcome: 'accept' }))).toBe(false);
+    expect(rules.canUploadFile(submitter({ outcome: 'accept' }))).toBe(false);
+    expect(rules.canUploadFile(coAuthor({ outcome: 'registered' }))).toBe(
+      false,
+    );
+    expect(rules.canUploadFile(chairOnPaper({ outcome: 'accept' }))).toBe(true);
+    expect(rules.canEditDetails(coAuthor({ outcome: 'accept' }))).toBe(false);
+    expect(rules.canEditAuthors(submitter({ outcome: 'accept' }))).toBe(false);
   });
 
   describe('editing details and authors', () => {

@@ -349,6 +349,46 @@ describe('Submissions, screening and the email queue', () => {
       expect(second.body.paperId).toBe('ICX-2');
     });
 
+    it('starts the numbering at the Starting Submission Number the chair sets, and never reuses a number', async () => {
+      const { chair, conferenceId, author } = await submitted(); // ICX-1
+      const next = async (title: string) =>
+        (
+          await as(author.token)
+            .post(
+              `/conferences/${conferenceId}/submissions`,
+              paper(
+                [{ name: 'Ada', email: author.email, corresponding: true }],
+                { title },
+              ),
+            )
+            .expect(201)
+        ).body.paperId as string;
+      const policy = (startNumber: number | null) =>
+        as(chair.token)
+          .patch(`/conferences/${conferenceId}/settings`, {
+            settings: {
+              submissionPolicy: { startNumber, idFormat: 'prefixed' },
+            },
+          })
+          .expect(200);
+
+      // 10: the next paper is ICX-10, then the numbers go on from there.
+      await policy(10);
+      expect(await next('Ten')).toBe('ICX-10');
+      expect(await next('Eleven')).toBe('ICX-11');
+      // The same policy saved again (another setting changed) does not move the counter.
+      await policy(10);
+      expect(await next('Twelve')).toBe('ICX-12');
+      // A number already given can't be given again: asking for 3 goes on after the last used.
+      await policy(3);
+      expect(await next('Thirteen')).toBe('ICX-13');
+      // A higher number moves the counter forward; no number at all leaves it alone.
+      await policy(100);
+      expect(await next('Hundred')).toBe('ICX-100');
+      await policy(null);
+      expect(await next('After')).toBe('ICX-101');
+    });
+
     it('refuses authors while the CFP is not published; a chair may still submit on their behalf', async () => {
       const chair = await person();
       const author = await person();
@@ -633,6 +673,56 @@ describe('Submissions, screening and the email queue', () => {
   });
 
   describe('changing a paper', () => {
+    it('stops the authors of an accepted paper from changing anything, while a chair still can', async () => {
+      const { chair, author, coAuthor, submission } = await submitted();
+      const types = await t.db.query<{ id: string; outcome: string }>(
+        'select id, outcome from decision_types where conference_id = $1',
+        [submission.conferenceId],
+      );
+      const accept = types.rows.find((r) => r.outcome === 'accept')!;
+      await as(chair.token)
+        .post(`/submissions/${submission.id}/decision`, {
+          decisionTypeId: accept.id,
+        })
+        .expect(200);
+
+      const pdf = () => Buffer.from('%PDF-1.7\n%%EOF\n');
+      const upload = (token: string) =>
+        request(t.app.getHttpServer())
+          .post(`/api/v1/submissions/${submission.id}/files`)
+          .set('Authorization', `Bearer ${token}`)
+          .attach('file', pdf(), 'paper.pdf');
+
+      for (const who of [author, coAuthor]) {
+        await as(who.token)
+          .patch(`/submissions/${submission.id}`, {
+            title: 'Changed',
+            abstract: 'Changed.',
+            keywords: ['x'],
+            track: 'Machine Learning',
+          })
+          .expect(422);
+        await as(who.token)
+          .put(`/submissions/${submission.id}/authors`, {
+            authors: [
+              {
+                name: 'Ada Author',
+                email: who.email,
+                affiliation: 'MIT',
+                country: 'USA',
+                corresponding: true,
+              },
+            ],
+          })
+          .expect(422);
+        const blocked = await upload(who.token).expect(422);
+        expect(blocked.body.message).toMatch(/has been accepted/);
+      }
+
+      // The chairs keep their hands on the paper.
+      await upload(chair.token).expect(201);
+    });
+
     it('lets the authors edit the details until there is a decision', async () => {
       const { chair, coAuthor, submission } = await submitted();
       const edited = await as(coAuthor.token)

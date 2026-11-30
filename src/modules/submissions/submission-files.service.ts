@@ -61,6 +61,18 @@ type FileType = keyof typeof TYPES;
 const PAPER_TYPES: FileType[] = ['pdf', 'docx', 'doc'];
 const SUPPLEMENTARY_TYPES: FileType[] = ['pdf', 'docx', 'doc', 'zip'];
 
+/** An author of an accepted paper is told why they can't change its files; anyone else gets the plain refusal. */
+function acceptedOrForbidden(
+  access: Parameters<typeof rules.isAccepted>[0],
+  forbidden: string,
+): AppException {
+  return rules.isAuthorOf(access) && rules.isAccepted(access)
+    ? AppException.businessRule(
+        'This paper has been accepted, so its files can no longer be changed. Please contact the chairs if something has to be corrected.',
+      )
+    : AppException.forbidden(forbidden);
+}
+
 export function contentTypeOf(fileName: string): string {
   const ext = extname(fileName).toLowerCase();
   const type = Object.values(TYPES).find((t) =>
@@ -153,7 +165,8 @@ export class SubmissionFilesService {
           );
         }
         if (!rules.canUploadFile(access)) {
-          throw AppException.forbidden(
+          throw acceptedOrForbidden(
+            access,
             'Only the authors of this paper or a chair of the conference can upload its files.',
           );
         }
@@ -301,7 +314,8 @@ export class SubmissionFilesService {
         throw AppException.notFound('The paper version');
       }
       if (!rules.canUploadFile(access)) {
-        throw AppException.forbidden(
+        throw acceptedOrForbidden(
+          access,
           'Only the authors of this paper or a chair of the conference can do this.',
         );
       }

@@ -334,7 +334,28 @@ export class ConferencesService {
           settings[key] = value;
         }
       }
-      await this.conferences.update(tx, conferenceId, { settings });
+      // "Starting Submission Number" (Submissions settings): when the chair changes it, the next paper gets that number, as long as it is above every number
+      // already given. A policy saved again for another reason (the number unchanged) leaves the counter alone.
+      const start = (patch.submissionPolicy as Record<string, unknown> | null)
+        ?.startNumber;
+      const before = (
+        (current?.settings as Record<string, unknown> | undefined)
+          ?.submissionPolicy as Record<string, unknown> | undefined
+      )?.startNumber;
+      const nextPaperNo =
+        typeof start === 'number' &&
+        Number.isInteger(start) &&
+        start >= 1 &&
+        start !== before
+          ? Math.max(
+              start,
+              (await this.conferences.maxPaperNo(tx, conferenceId)) + 1,
+            )
+          : undefined;
+      await this.conferences.update(tx, conferenceId, {
+        settings,
+        ...(nextPaperNo === undefined ? {} : { nextPaperNo }),
+      });
     });
     return this.get(user, conferenceId);
   }

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { AiModule } from '../ai/ai.module.js';
 import { ScreeningNoticeService } from './screening-notice.service.js';
 import { PaymentReceiptsService } from './payment-receipts.service.js';
+import { ScreeningRemindersService } from './screening/screening-reminders.service.js';
 import { RegistrationService } from './registration.service.js';
 import { ScreeningService } from './screening.service.js';
 import { AutoInitialCheckService } from './screening/auto-initial-check.service.js';
@@ -29,6 +30,7 @@ import { SubmissionsService } from './submissions.service.js';
     RegistrationService,
     PaymentReceiptsService,
     ScreeningNoticeService,
+    ScreeningRemindersService,
     AutoInitialCheckService,
     SubmissionEmailsService,
     SubmissionFilesService,
@@ -40,6 +42,7 @@ import { SubmissionsService } from './submissions.service.js';
     SubmissionEmailsService,
     ScreeningService,
     PaymentReceiptsService,
+    ScreeningRemindersService,
   ],
 })
 export class SubmissionsModule {}
