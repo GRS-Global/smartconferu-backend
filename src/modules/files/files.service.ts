@@ -6,13 +6,19 @@ import type { Env } from '../../config/env.js';
 import { AuditService } from '../../core/audit/audit.service.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
-import { conferences, submissions } from '../../core/database/schema/index.js';
+import {
+  cfps,
+  conferences,
+  submissions,
+} from '../../core/database/schema/index.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import * as rules from '../../core/rbac/access-rules.js';
 import { AccessService } from '../../core/rbac/access.service.js';
 import { FileStorage } from '../../core/storage/file-storage.js';
 import { storagePaths } from '../../core/storage/storage-paths.js';
+import { CFP_LOCKED_MESSAGE } from '../conferences/cfp-lock.js';
+import { reportSharedWithAuthors } from '../submissions/submission-emails.service.js';
 import type { FilePurpose, UploadedFileResponse } from './dto/files.dto.js';
 
 export interface UploadedFile {
@@ -62,7 +68,7 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 
 /** Every storage path this module hands out; anything else is refused. */
 const PATH = new RegExp(
-  `^(?:users/(?<user>${UUID})/photo-${UUID}\\.(?:png|jpg|webp)|conferences/(?<conference>${UUID})/(?:branding/(?<logo>logo-${UUID}\\.(?:png|jpg|webp))|documents/(?<instructions>review-instructions-${UUID}\\.pdf)|papers/${UUID}/plagiarism/(?<screening>report-${UUID}\\.pdf)))$`,
+  `^(?:users/(?<user>${UUID})/photo-${UUID}\\.(?:png|jpg|webp)|conferences/(?<conference>${UUID})/(?:branding/(?<logo>logo-${UUID}\\.(?:png|jpg|webp))|documents/(?<instructions>review-instructions-${UUID}\\.pdf)|papers/(?<paper>${UUID})/plagiarism/(?<screening>report-${UUID}\\.pdf)))$`,
 );
 
 export type PathKind = 'photo' | 'logo' | 'instructions' | 'screening';
@@ -126,6 +132,16 @@ export class FilesService {
         throw AppException.forbidden(
           'Only a chair of this conference can upload this.',
         );
+      }
+      // The logo is on the Call for Papers: it stays as sent while the Super Admin reviews it.
+      if (purpose === 'conference_logo') {
+        const [cfp] = await this.database.db
+          .select({ status: cfps.status })
+          .from(cfps)
+          .where(eq(cfps.conferenceId, conferenceId));
+        if (cfp?.status === 'in_review') {
+          throw AppException.businessRule(CFP_LOCKED_MESSAGE);
+        }
       }
     }
     // A plagiarism report is kept with its paper.
@@ -223,6 +239,53 @@ export class FilesService {
     };
   }
 
+  /**
+   * Removes a conference's logo (chairs): the conference shows its initials again and the file is
+   * deleted. Like an upload, it waits while the Call for Papers is with the Super Admin.
+   */
+  async removeConferenceLogo(
+    user: AuthUser,
+    conferenceId: string,
+    client: ClientInfo,
+  ): Promise<void> {
+    const access = await this.access.requireConference(user, conferenceId);
+    if (!rules.canManageConference(access)) {
+      throw AppException.forbidden(
+        'Only a chair of this conference can remove its logo.',
+      );
+    }
+    const db = this.database.db;
+    const [cfp] = await db
+      .select({ status: cfps.status })
+      .from(cfps)
+      .where(eq(cfps.conferenceId, conferenceId));
+    if (cfp?.status === 'in_review') {
+      throw AppException.businessRule(CFP_LOCKED_MESSAGE);
+    }
+    const [before] = await db
+      .select({ logoPath: conferences.logoPath })
+      .from(conferences)
+      .where(eq(conferences.id, conferenceId));
+    if (!before?.logoPath) {
+      return;
+    }
+    await db
+      .update(conferences)
+      .set({ logoPath: null })
+      .where(eq(conferences.id, conferenceId));
+    if (PATH.test(before.logoPath)) {
+      await this.storage.delete(before.logoPath);
+    }
+    await this.audit.record({
+      action: 'file.deleted',
+      actorId: user.id,
+      entityType: 'conference',
+      entityId: conferenceId,
+      client,
+      data: { purpose: 'conference_logo', path: before.logoPath },
+    });
+  }
+
   /** Reads a file by its storage path. `viewer` is absent for the public route (photos, logos and review-instructions PDFs only). */
   async read(
     path: string,
@@ -249,10 +312,30 @@ export class FilesService {
     ) {
       throw AppException.notFound('The file');
     }
-    if (viewer && (kind === 'instructions' || kind === 'screening')) {
+    if (viewer && kind === 'instructions') {
+      await this.access.requireConference(viewer, g.conference);
+    }
+    // A plagiarism report: the conference's chairs, and the paper's own authors once they were told
+    // the decision (cleared, or an emailed revision / rejection).
+    if (viewer && kind === 'screening') {
       const access = await this.access.requireConference(viewer, g.conference);
-      if (kind === 'screening' && !rules.isChair(access)) {
-        throw AppException.notFound('The file');
+      if (!rules.isChair(access)) {
+        const paper = await this.access.submissionAccess(viewer, g.paper);
+        if (!paper || !rules.isAuthorOf(paper)) {
+          throw AppException.notFound('The file');
+        }
+        const [row] = await this.database.db
+          .select({ screening: submissions.screening })
+          .from(submissions)
+          .where(
+            and(
+              eq(submissions.id, g.paper),
+              eq(submissions.conferenceId, g.conference),
+            ),
+          );
+        if (!row || !reportSharedWithAuthors(row.screening, path)) {
+          throw AppException.notFound('The file');
+        }
       }
     }
 

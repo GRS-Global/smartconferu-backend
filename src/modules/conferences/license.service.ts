@@ -15,6 +15,7 @@ import type { ClientInfo } from '../../core/http/client-info.js';
 import { NotificationsService } from '../../core/notifications/notifications.service.js';
 import { canManageConference } from '../../core/rbac/access-rules.js';
 import { AccessService } from '../../core/rbac/access.service.js';
+import { ConferenceEmailsService } from './conference-emails.service.js';
 import type {
   AdminLicenseRequestResponse,
   LicenseRequestResponse,
@@ -22,26 +23,39 @@ import type {
   RequestLicenseDto,
 } from './dto/license.dto.js';
 
-/** A new conference's license runs this long from the day it was created, until a Super Admin moves it. */
+/** With no end date yet, a new conference's license runs this long from the day it was created. */
 const TRIAL_DAYS = 30;
 
 type RequestRow = typeof licenseRequests.$inferSelect;
 
-/** The conference's license end: what a Super Admin set, else 30 days from its creation (the trial). */
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The conference's license end: what a Super Admin set; otherwise one month after the
+ * conference ends; with no end date yet, 30 days from its creation.
+ */
 export function licenseExpiryOf(conference: {
   details: unknown;
   createdAt: Date;
+  endDate?: string | Date | null;
 }): {
   expiry: string;
   onTrial: boolean;
 } {
   const set = (conference.details as Record<string, unknown>).licenseExpiry;
-  return typeof set === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(set)
-    ? { expiry: set, onTrial: false }
-    : {
-        expiry: addDays(day(conference.createdAt), TRIAL_DAYS),
-        onTrial: true,
-      };
+  if (typeof set === 'string' && ISO_DAY.test(set)) {
+    return { expiry: set, onTrial: false };
+  }
+  const end =
+    conference.endDate instanceof Date
+      ? day(conference.endDate)
+      : (conference.endDate ?? '').slice(0, 10);
+  return {
+    expiry: ISO_DAY.test(end)
+      ? addMonth(end)
+      : addDays(day(conference.createdAt), TRIAL_DAYS),
+    onTrial: true,
+  };
 }
 
 const day = (d: Date) => d.toISOString().slice(0, 10);
@@ -49,6 +63,12 @@ const addDays = (isoDay: string, days: number) => {
   const d = new Date(`${isoDay}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return day(d);
+};
+/** One calendar month later; a day the next month lacks becomes its last day (31 Jan -> 28/29 Feb). */
+export const addMonth = (isoDay: string) => {
+  const [y, m, dd] = isoDay.split('-').map(Number) as [number, number, number];
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return day(new Date(Date.UTC(y, m, Math.min(dd, last))));
 };
 
 function toResponse(row: RequestRow): LicenseRequestResponse {
@@ -71,6 +91,7 @@ export class LicenseService {
     private readonly access: AccessService,
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
+    private readonly emails: ConferenceEmailsService,
   ) {}
 
   private async requireChair(tx: Tx, user: AuthUser, conferenceId: string) {
@@ -83,7 +104,11 @@ export class LicenseService {
     return access;
   }
 
-  private expiryOf(conference: { details: unknown; createdAt: Date }): string {
+  private expiryOf(conference: {
+    details: unknown;
+    createdAt: Date;
+    endDate?: string | null;
+  }): string {
     return licenseExpiryOf(conference).expiry;
   }
 
@@ -94,6 +119,7 @@ export class LicenseService {
         acronym: conferences.acronym,
         details: conferences.details,
         createdAt: conferences.createdAt,
+        endDate: conferences.endDate,
         status: conferences.status,
       })
       .from(conferences)
@@ -129,7 +155,11 @@ export class LicenseService {
   ): Promise<LicenseRequestResponse> {
     return this.database.transaction(async (tx) => {
       const access = await this.requireChair(tx, user, conferenceId);
-      if (access.status === 'rejected' || access.status === 'deleted') {
+      if (
+        access.status === 'rejected' ||
+        access.status === 'deleted' ||
+        access.status === 'cancelled'
+      ) {
         throw AppException.businessRule(
           'This conference was declined or deleted.',
         );
@@ -170,6 +200,13 @@ export class LicenseService {
         body: `Until ${dto.requestedDate}${dto.reason ? ` — ${dto.reason}` : ''}`,
         conferenceId,
       });
+      await this.emails.licenseRequested(
+        tx,
+        await this.emails.facts(tx, conferenceId),
+        user.id,
+        dto.requestedDate,
+        dto.reason ?? null,
+      );
       await this.audit.record(
         {
           action: 'conference.license_requested',
@@ -231,7 +268,11 @@ export class LicenseService {
   ): Promise<void> {
     await this.database.transaction(async (tx) => {
       const conference = await this.conference(tx, conferenceId);
-      if (conference.status === 'deleted' || conference.status === 'rejected') {
+      if (
+        conference.status === 'deleted' ||
+        conference.status === 'rejected' ||
+        conference.status === 'cancelled'
+      ) {
         throw AppException.businessRule(
           'This conference was declined or deleted.',
         );
@@ -363,6 +404,14 @@ export class LicenseService {
           : 'License extension not approved',
         body: approve ? conference.acronym : (reason ?? conference.acronym),
       });
+      await this.emails.licenseDecided(
+        tx,
+        await this.emails.facts(tx, request.conferenceId),
+        approve,
+        until,
+        reason ?? null,
+        admin.id,
+      );
       await this.audit.record(
         {
           action: approve

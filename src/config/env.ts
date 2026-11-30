@@ -124,6 +124,25 @@ const envSchema = z.object({
   /** Tries before an email is marked failed. */
   EMAIL_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(5),
   /**
+   * Testing only: conference / paper emails go only to these recipient types (comma-separated, as
+   * Email Logs shows them), e.g. "Chair,Super Admin". Every other one is still written to Email Logs
+   * but not sent ("Not sent: test mode"). Account emails (verification, sign-in codes, password reset)
+   * always go. Leave empty in production: then every email is sent.
+   */
+  EMAIL_ONLY_TO_ROLES: optionalText,
+  /**
+   * Testing: a new conference may have dates that are over (to try the app with a conference that
+   * already took place). On by default for now (owner's decision, 2026-11-28); set
+   * ALLOW_PAST_CONFERENCE_DATES=false to require today or a later date again.
+   */
+  ALLOW_PAST_CONFERENCE_DATES: bool.default(true),
+  /**
+   * "Publish" on a Call for Papers opens it at once, without waiting for a Super Admin's approval, so a
+   * chair can share the submission link straight away. On by default for now (owner's decision,
+   * 2026-11-28); set CFP_AUTO_APPROVE=false to bring the Super Admin approval step back.
+   */
+  CFP_AUTO_APPROVE: bool.default(true),
+  /**
    * Development only: put the admin sign-in code in the sign-in response (`devCode`) so the console
    * can fill it in while no real emails are sent. Refused in production.
    */

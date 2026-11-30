@@ -1,4 +1,5 @@
 import * as rules from '../../core/rbac/access-rules.js';
+import { submittedAsAuthor } from '../../core/rbac/authorship.js';
 import type {
   AssignmentStatus,
   ConferenceAccess,
@@ -60,7 +61,7 @@ function registrationOf(
   const presenterEmail = r?.presenterEmail ?? null;
   const presenter = presenterEmail
     ? authors.find(
-        (a) => a.email.toLowerCase() === presenterEmail.toLowerCase(),
+        (a) => a.email?.toLowerCase() === presenterEmail.toLowerCase(),
       )
     : undefined;
   return {
@@ -124,7 +125,7 @@ function participantsOf(
   const mine = new Set(
     authors
       .filter((a) => a.userId === userId)
-      .map((a) => a.email.toLowerCase()),
+      .flatMap((a) => (a.email ? [a.email.toLowerCase()] : [])),
   );
   return bundle.participants
     .filter((p) => view === 'chair' || mine.has(p.email.toLowerCase()))
@@ -263,7 +264,10 @@ export function toSubmission(
           name: a.name,
           email: a.email,
           affiliation: a.affiliation,
+          department: a.department,
+          city: a.city,
           country: a.country,
+          otherAffiliations: a.otherAffiliations,
           corresponding: a.isCorresponding,
           hasAccount: a.userId !== null,
         }))
@@ -306,9 +310,11 @@ export function toSubmission(
     withdrawnBy: s.withdrawnBy,
     submittedAt: s.submittedAt.toISOString(),
     updatedAt: s.updatedAt.toISOString(),
-    mySubmission: s.submitterId === userId,
+    mySubmission: submittedAsAuthor(s, userId),
+    myPaper:
+      submittedAsAuthor(s, userId) || authors.some((a) => a.userId === userId),
     myCorresponding:
-      s.submitterId === userId ||
+      submittedAsAuthor(s, userId) ||
       authors.some((a) => a.userId === userId && a.isCorresponding),
     can: {
       editDetails: rules.canEditDetails(access),

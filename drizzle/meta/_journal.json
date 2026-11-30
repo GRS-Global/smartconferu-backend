@@ -145,8 +145,92 @@
     {
       "idx": 20,
       "version": "7",
-      "when": 1795682988408,
-      "tag": "0020_registration-payments",
+      "when": 1795523300000,
+      "tag": "0020_certificates",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1795523400000,
+      "tag": "0021_certificate_assets",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1795583826780,
+      "tag": "0022_certificate_revoke",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1795602090578,
+      "tag": "0023_conference_request_cancel",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1795606470892,
+      "tag": "0024_conference_decision_emails",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1795677294849,
+      "tag": "0025_submission_alert_paper_number",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1795764229750,
+      "tag": "0026_email_recipient_read",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1795774949768,
+      "tag": "0027_email_attachments",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1795841359577,
+      "tag": "0028_submission_author_department_city",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1795846667930,
+      "tag": "0029_decision_author_label",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1795852253796,
+      "tag": "0030_author-email-optional",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1795859779063,
+      "tag": "0031_author_other_affiliations",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796025319243,
+      "tag": "0032_registration-payments",
       "breakpoints": true
     }
   ]

@@ -19,6 +19,7 @@ import {
 } from '../../core/email/email-recipients.service.js';
 import { paperId } from './submission.mapper.js';
 import type { AuthorRow, SubmissionRow } from './submissions.repository.js';
+import { appPaths } from '../../core/http/app-paths.js';
 
 /** Everything the paper emails are built from. */
 export interface PaperContext {
@@ -74,7 +75,11 @@ export class SubmissionEmailsService {
     const submitter = (
       await this.recipients.people(executor, [ctx.submission.submitterId])
     ).get(ctx.submission.submitterId);
-    const person = (a: AuthorRow): Recipient => ({
+    // Authors whose email is still to come hear nothing until it is added.
+    const reachable = ctx.authors.filter(
+      (a): a is AuthorRow & { email: string } => a.email !== null,
+    );
+    const person = (a: AuthorRow & { email: string }): Recipient => ({
       email: a.email,
       name: a.name,
       hasAccount: a.userId !== null,
@@ -91,10 +96,10 @@ export class SubmissionEmailsService {
             },
           ]
         : []),
-      ...ctx.authors.filter((a) => a.isCorresponding).map(person),
+      ...reachable.filter((a) => a.isCorresponding).map(person),
     ]);
     const submitterEmail = submitter ? key(submitter.email) : '';
-    const coAuthors = unique(ctx.authors.map(person)).filter(
+    const coAuthors = unique(reachable.map(person)).filter(
       (a) => key(a.email) !== submitterEmail,
     );
     return { updates, coAuthors, submitterEmail };
@@ -112,6 +117,7 @@ export class SubmissionEmailsService {
     const details = ctx.submission.details as Record<string, unknown>;
     return {
       submission_id: this.paperId(ctx),
+      paper_number: String(ctx.submission.paperNo),
       paper_title: ctx.submission.title,
       track:
         typeof details.track === 'string' ? details.track : 'General Track',
@@ -167,7 +173,9 @@ export class SubmissionEmailsService {
         values: {
           ...this.common(ctx),
           first_name: firstName(c.name, c.email),
-          submission_link: this.link(`/submissions/${pid}/chair`),
+          submission_link: this.link(
+            appPaths.chairPaper(ctx.conference.slug, pid),
+          ),
         },
       }),
     );
@@ -193,7 +201,9 @@ export class SubmissionEmailsService {
         values: {
           ...this.common(ctx),
           first_name: firstName(a.name, a.email),
-          submission_link: this.link(`/submissions/${pid}/author`),
+          submission_link: this.link(
+            appPaths.authorPaper(ctx.conference.slug, pid),
+          ),
         },
       }));
     return [
@@ -232,7 +242,9 @@ export class SubmissionEmailsService {
         chair_name: ctx.actor.name,
         first_name: firstName(a.name, a.email),
         submission_link: this.link(
-          a.hasAccount ? `/submissions/${pid}/author` : '/register',
+          a.hasAccount
+            ? appPaths.authorPaper(ctx.conference.slug, pid)
+            : '/register',
         ),
       },
     });
@@ -280,7 +292,9 @@ export class SubmissionEmailsService {
       return [];
     }
     const { coAuthors } = await this.authorRecipients(executor, ctx);
-    const addedKeys = new Set(added.map((a) => key(a.email)));
+    const addedKeys = new Set(
+      added.flatMap((a) => (a.email ? [key(a.email)] : [])),
+    );
     const list = coAuthors.filter((a) => addedKeys.has(key(a.email)));
     const behalfTo = onBehalf ? list.filter((a) => a.corresponding) : [];
     const others = list.filter((a) => !behalfTo.includes(a));
@@ -309,7 +323,9 @@ export class SubmissionEmailsService {
     to: readonly { email: string; name: string }[],
     message: { subject: string; body: string },
   ): WrittenEmail[] {
-    const link = this.link(`/submissions/${this.paperId(ctx)}/author`);
+    const link = this.link(
+      appPaths.authorPaper(ctx.conference.slug, this.paperId(ctx)),
+    );
     return to.map((a): WrittenEmail => {
       const values = {
         ...this.common(ctx),
@@ -337,7 +353,9 @@ export class SubmissionEmailsService {
     ask: { issue: string; fixBy: string },
   ): Promise<OutgoingEmail[]> {
     const { updates } = await this.authorRecipients(executor, ctx);
-    const link = this.link(`/submissions/${this.paperId(ctx)}/author`);
+    const link = this.link(
+      appPaths.authorPaper(ctx.conference.slug, this.paperId(ctx)),
+    );
     return updates.map((a): OutgoingEmail => ({
       ...this.base(ctx),
       key: 'fixRequested',
@@ -412,7 +430,7 @@ export class SubmissionEmailsService {
     const values = {
       submission_id: pid,
       paper_title: ctx.submission.title,
-      upload_link: this.link(`/submissions/${pid}/author`),
+      upload_link: this.link(appPaths.authorPaper(ctx.conference.slug, pid)),
       correction_reasons: reasons.html,
       correction_deadline:
         reasons.deadline || 'the date on your submission page',
@@ -425,12 +443,16 @@ export class SubmissionEmailsService {
       reason: reasons.html,
     };
     const { updates, coAuthors } = await this.authorRecipients(executor, ctx);
+    // A Plagiarism Check revision or rejection carries the report(s) the chair added to that version.
+    const attachments =
+      stage === 'correction' ? [] : screeningReportFiles(record);
     const out: OutgoingEmail[] = updates.map((a): TemplateEmail => ({
       ...this.base(ctx),
       template,
       recipientType: 'Author',
       to: a,
       values: { ...values, first_name: firstName(a.name, a.email) },
+      ...(attachments.length ? { attachments } : {}),
     }));
     if (notice.coAuthors && stage !== 'reject') {
       const already = new Set(updates.map((a) => key(a.email)));
@@ -472,7 +494,64 @@ export interface ScreeningRecord {
     note?: string;
     deadline?: string;
   };
-  report?: { similarity?: number | string | null };
+  report?: {
+    similarity?: number | string | null;
+    /** The report files the chair added (names); `paths` maps each name to its stored file. */
+    files?: unknown;
+    file?: unknown;
+  };
+  /** Stored files of this version's record (only inside the paper's folder: checked when the record is saved). */
+  paths?: Record<string, unknown>;
+}
+
+/** The plagiarism report files of a screening record, as email attachments (stored path + the name the chair gave it). */
+export function screeningReportFiles(
+  record: ScreeningRecord,
+): { path: string; fileName: string }[] {
+  const names = Array.isArray(record.report?.files)
+    ? record.report.files
+    : [record.report?.file];
+  const seen = new Set<string>();
+  const out: { path: string; fileName: string }[] = [];
+  for (const name of names) {
+    if (typeof name !== 'string' || !name || seen.has(name)) continue;
+    const path = record.paths?.[name];
+    if (typeof path !== 'string' || !path || path.includes('..')) continue;
+    seen.add(name);
+    out.push({
+      path,
+      fileName: /\.pdf$/i.test(name) ? name : `${name}.pdf`,
+    });
+  }
+  return out;
+}
+
+/**
+ * Whether the authors may open a plagiarism report stored at `path`: it belongs to a version whose
+ * Plagiarism Check has a decision the authors were told — cleared, or a revision / rejection that
+ * was emailed. Not while it is pending or on hold.
+ */
+export function reportSharedWithAuthors(
+  screening: unknown,
+  path: string,
+): boolean {
+  if (!screening || typeof screening !== 'object') return false;
+  for (const value of Object.values(screening as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object') continue;
+    const record = value as ScreeningRecord & {
+      outcome?: { kind?: string; emailedAt?: unknown };
+    };
+    if (!screeningReportFiles(record).some((f) => f.path === path)) continue;
+    const kind = record.outcome?.kind;
+    if (kind === 'clear') return true;
+    if (
+      (kind === 'revision' || kind === 'reject') &&
+      record.outcome?.emailedAt
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** The reasons and note of a screening decision, as an HTML list, and its deadline. */

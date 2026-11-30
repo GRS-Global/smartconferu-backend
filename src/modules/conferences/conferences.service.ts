@@ -1,3 +1,4 @@
+import { CFP_LOCKED_MESSAGE, CFP_SHOWN_FIELDS, sameValue } from './cfp-lock.js';
 import { Injectable } from '@nestjs/common';
 import { AuditService } from '../../core/audit/audit.service.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
@@ -31,7 +32,13 @@ import type {
   SubmissionFormResponse,
   UpdateConferenceDto,
 } from './dto/conference.dto.js';
-import type { DirectoryEntryResponse } from './dto/cfp.dto.js';
+import type {
+  DirectoryEntryResponse,
+  PublicCfpPageResponse,
+} from './dto/cfp.dto.js';
+import { ConfigService } from '@nestjs/config';
+import type { Env } from '../../config/env.js';
+import { DEFAULT_SUBMISSION_GUIDELINES } from './default-guidelines.js';
 
 /** "ISBM 2027-28" → "isbm202728": the URL id of a conference. */
 export function slugFromAcronym(acronym: string): string {
@@ -49,6 +56,9 @@ const MAX_SLUG_SUFFIX = 50;
  */
 @Injectable()
 export class ConferencesService {
+  /** ALLOW_PAST_CONFERENCE_DATES (testing): a new conference may be for days that are over. */
+  private readonly allowPastDates: boolean;
+
   constructor(
     private readonly database: DatabaseService,
     private readonly conferences: ConferencesRepository,
@@ -56,7 +66,12 @@ export class ConferencesService {
     private readonly notifications: NotificationsService,
     private readonly emails: ConferenceEmailsService,
     private readonly audit: AuditService,
-  ) {}
+    config: ConfigService<Env, true>,
+  ) {
+    this.allowPastDates = config.get('ALLOW_PAST_CONFERENCE_DATES', {
+      infer: true,
+    });
+  }
 
   /** Anyone signed in may ask for a conference; it starts waiting for a super admin. */
   async create(
@@ -65,7 +80,13 @@ export class ConferencesService {
     client: ClientInfo,
   ): Promise<ConferenceResponse> {
     this.assertDateOrder(dto.startDate, dto.endDate);
+    this.assertNotInPast(dto.startDate, dto.endDate);
     const id = await this.database.transaction(async (tx) => {
+      if (await this.conferences.acronymTaken(tx, dto.acronym)) {
+        throw AppException.conflict(
+          `A conference with the acronym "${dto.acronym}" already exists. Add the year or another word to yours so the paper numbers do not clash.`,
+        );
+      }
       const slug = await this.freeSlug(tx, dto.acronym);
       const conference = await this.conferences.create(tx, {
         slug,
@@ -108,7 +129,7 @@ export class ConferencesService {
     return this.get(user, id);
   }
 
-  /** The user's live and archived conferences, and their own requests still waiting or declined. */
+  /** The user's live and archived conferences, and every conference request they made (any status). */
   async listMine(user: AuthUser): Promise<MyConferencesResponse> {
     const db = this.database.db;
     const [rows, superAdmin] = await Promise.all([
@@ -135,11 +156,58 @@ export class ConferencesService {
         if (myRoles.length > 0) {
           conferences.push(toConference(row, view));
         }
-      } else if (row.createdBy === user.id) {
+      }
+      // Every request the person made, whatever became of it (waiting, approved, declined, cancelled).
+      if (row.createdBy === user.id) {
         requests.push(toConference(row, view));
       }
     }
     return { conferences, requests };
+  }
+
+  /**
+   * The person who asked takes the request back while it still waits for a Super Admin. It leaves
+   * the Super Admin queue and the person's My Requests; the row stays (status `cancelled`, the
+   * reason in `adminNote`) for the audit trail. A decided request can't be cancelled.
+   */
+  async cancelRequest(
+    user: AuthUser,
+    conferenceId: string,
+    reason: string | null | undefined,
+    client: ClientInfo,
+  ): Promise<void> {
+    await this.database.transaction(async (tx) => {
+      const row = await this.conferences.findById(tx, conferenceId);
+      if (!row || row.createdBy !== user.id) {
+        throw AppException.notFound('The conference request');
+      }
+      const moved = await this.conferences.moveStatus(
+        tx,
+        conferenceId,
+        'pending_approval',
+        { status: 'cancelled', adminNote: reason?.trim() || null },
+      );
+      if (!moved) {
+        throw AppException.businessRule(
+          'Only a request that is still waiting for approval can be cancelled.',
+        );
+      }
+      await this.notifications.notifySuperAdmins(tx, {
+        kind: 'conference_request_cancelled',
+        title: 'Conference request cancelled',
+        body: reason?.trim()
+          ? `${row.acronym} — ${reason.trim()}`
+          : `${row.acronym} — ${row.title}`,
+        conferenceId,
+      });
+      await this.record(
+        tx,
+        'conference.request_cancelled',
+        user,
+        conferenceId,
+        client,
+      );
+    });
   }
 
   async get(user: AuthUser, conferenceId: string): Promise<ConferenceResponse> {
@@ -200,6 +268,7 @@ export class ConferencesService {
       if (Object.keys(values).length === 0) {
         return;
       }
+      await this.assertCfpFieldsOpen(tx, conferenceId, current, values);
       await this.conferences.update(tx, conferenceId, values);
       await this.audit.record(
         {
@@ -214,6 +283,35 @@ export class ConferencesService {
       );
     });
     return this.get(user, conferenceId);
+  }
+
+  /** A CFP waiting for the Super Admin keeps what it shows: refuses a change to those fields (sending them unchanged is fine). */
+  private async assertCfpFieldsOpen(
+    tx: Parameters<ConferencesRepository['findCfp']>[0],
+    conferenceId: string,
+    current: Record<string, unknown>,
+    values: Record<string, unknown>,
+  ): Promise<void> {
+    const cfp = await this.conferences.findCfp(tx, conferenceId);
+    if (cfp.status !== 'in_review') {
+      return;
+    }
+    const changed = CFP_SHOWN_FIELDS.filter(
+      (key) => key in values && !sameValue(values[key], current[key]),
+    );
+    const detailsOf = (v: unknown) => (v ?? {}) as Record<string, unknown>;
+    if (
+      values.details !== undefined &&
+      !sameValue(
+        detailsOf(values.details).abstractDeadline,
+        detailsOf(current.details).abstractDeadline,
+      )
+    ) {
+      changed.push('abstractDeadline' as never);
+    }
+    if (changed.length > 0) {
+      throw AppException.businessRule(CFP_LOCKED_MESSAGE);
+    }
   }
 
   /** Replaces the given top-level settings keys; null removes a key. */
@@ -411,6 +509,45 @@ export class ConferencesService {
   }
 
   /**
+   * A Call for Papers by the page address its chair chose (the page authors visit at /cfp/<page>). Only the published or closed CFP
+   * of an approved conference has one; anything else is not found.
+   */
+  async cfpPage(page: string): Promise<PublicCfpPageResponse> {
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(page)) {
+      throw AppException.notFound('The Call for Papers');
+    }
+    const found = await this.conferences.findByCfpPage(this.database.db, page);
+    if (!found) {
+      throw AppException.notFound('The Call for Papers');
+    }
+    const { conference: c } = found;
+    const text = (v: unknown) => (typeof v === 'string' ? v : '');
+    const content = (found.content ?? {}) as Record<string, unknown>;
+    const theme = (found.theme ?? {}) as Record<string, unknown>;
+    const details = (c.details ?? {}) as Record<string, unknown>;
+    return {
+      slug: c.slug,
+      acronym: c.acronym,
+      title: c.title,
+      status: found.cfpStatus === 'closed' ? 'closed' : 'published',
+      venue: c.venue,
+      city: c.city,
+      country: c.country,
+      webPage: c.webPage,
+      contactEmail: c.contactEmail,
+      about: c.about,
+      topics: Array.isArray(details.topics)
+        ? details.topics.filter((t): t is string => typeof t === 'string')
+        : [],
+      startDate: c.startDate,
+      endDate: c.endDate,
+      submissionDeadline: c.submissionDeadline?.toISOString() ?? null,
+      doc: text(content.doc),
+      themeId: text(theme.id) || 'classic',
+    };
+  }
+
+  /**
    * A conference by its URL id, for the submission link: the public details of an active one, a
    * short notice for an archived one, otherwise not found.
    */
@@ -433,7 +570,8 @@ export class ConferencesService {
    */
   async submissionForm(slug: string): Promise<SubmissionFormResponse> {
     const row = await this.conferences.findBySlug(this.database.db, slug);
-    if (row?.status !== 'active') {
+    // Archived too: a chair can still add a paper on an author's behalf there (the author's own form says it is closed).
+    if (row?.status !== 'active' && row?.status !== 'archived') {
       throw AppException.notFound('The conference');
     }
     const settings = (row.settings ?? {}) as Record<string, unknown>;
@@ -454,11 +592,16 @@ export class ConferencesService {
     const guidelines = obj(settings.submissionPolicy).guidelines;
     return {
       tracks,
+      tracksOn: obj(settings.submissionPolicy).tracksOn !== false,
       presentationTypes: strings(settings.presentationTypes),
       extras: Array.isArray(extras)
         ? (extras as Record<string, unknown>[])
         : [],
-      guidelines: typeof guidelines === 'string' ? guidelines : '',
+      // Never saved, or saved empty: the general guidelines.
+      guidelines:
+        typeof guidelines === 'string' && guidelines.trim() !== ''
+          ? guidelines
+          : DEFAULT_SUBMISSION_GUIDELINES,
     };
   }
 
@@ -500,10 +643,42 @@ export class ConferencesService {
 
   /** A declined or deleted conference can't be changed (approval can't be bypassed by edits). */
   private assertEditable(access: ConferenceAccess): void {
-    if (access.status === 'rejected' || access.status === 'deleted') {
+    if (
+      access.status === 'rejected' ||
+      access.status === 'deleted' ||
+      access.status === 'cancelled'
+    ) {
       throw AppException.businessRule(
         'This conference was declined or deleted and can no longer be changed.',
       );
+    }
+  }
+
+  /**
+   * A new conference can't be for days that are over. The person's own "today" can be a day ahead of
+   * or behind UTC, so yesterday (UTC) still counts as today.
+   */
+  private assertNotInPast(
+    start: string | null | undefined,
+    end: string | null | undefined,
+  ): void {
+    if (this.allowPastDates) {
+      return; // testing: ALLOW_PAST_CONFERENCE_DATES
+    }
+    const earliest = new Date(Date.now() - 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const past = (day: string | null | undefined) =>
+      Boolean(day) && day!.slice(0, 10) < earliest;
+    if (past(start) || past(end)) {
+      throw AppException.validation('The conference dates are in the past.', [
+        ...(past(start)
+          ? [{ field: 'startDate', errors: ['must be today or a later date'] }]
+          : []),
+        ...(past(end)
+          ? [{ field: 'endDate', errors: ['must be today or a later date'] }]
+          : []),
+      ]);
     }
   }
 

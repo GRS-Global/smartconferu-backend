@@ -27,7 +27,13 @@ export interface TestApp {
   /** Plays Google, Microsoft and ORCID. */
   oidc: FakeOidcProvider;
   /** Emails "sent" so far (EMAIL_TRANSPORT=log). */
-  outbox(): { to: string; subject: string; text: string; html: string }[];
+  outbox(): {
+    to: string;
+    subject: string;
+    text: string;
+    html: string;
+    attachments?: { filename: string; content: Buffer }[];
+  }[];
   /** Sends the email queue now (the background worker is off in tests); emails land in outbox(). */
   sendQueuedEmails(): Promise<{ sent: number; failed: number }>;
   /** Runs the background jobs now (they are off in tests), as of `now`. */
@@ -74,6 +80,11 @@ export async function createTestApp(
   const { privateKey } = generateKeyPairSync('ed25519');
   Object.assign(process.env, {
     API_URL,
+    // A developer's .env may hold the testing switch that stops emails to authors / reviewers; the tests send to everyone.
+    EMAIL_ONLY_TO_ROLES: '',
+    // The approval flow is the default under test; the auto-approve default is tested on its own.
+    CFP_AUTO_APPROVE: 'false',
+    ALLOW_PAST_CONFERENCE_DATES: 'false',
     MFA_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
     GOOGLE_CLIENT_ID: 'google-client',
     GOOGLE_CLIENT_SECRET: 'google-secret',
@@ -170,7 +181,8 @@ export async function createTestApp(
       return app.get(AccessTokenService).issue(userId, familyId, true);
     },
     async createUser({
-      email = `${randomUUID()}@example.test`,
+      // Every test user gets an institution of their own, so two of them never clash as "same institution" (reviewer conflicts).
+      email = `${randomUUID()}@u${randomUUID().slice(0, 8)}.example.test`,
       password = 'correct horse battery',
       verified = true,
       firstName = 'Test',

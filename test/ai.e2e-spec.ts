@@ -80,7 +80,7 @@ describe('AI features (against a fake Claude and Voyage)', () => {
   ];
 
   /** A conference with one paper (a real text PDF uploaded), and its chair and author. */
-  async function paperWithPdf() {
+  async function paperWithPdf(acronym = 'ICX 2027') {
     const chair = await person();
     const author = await person();
     const admin = await t.createUser();
@@ -93,7 +93,7 @@ describe('AI features (against a fake Claude and Voyage)', () => {
     );
     const created = await as(chair.token)
       .post('/conferences', {
-        acronym: 'ICX 2027',
+        acronym,
         title: 'International Conference X 2027',
         startDate: '2027-06-01',
         endDate: '2027-06-03',
@@ -115,7 +115,17 @@ describe('AI features (against a fake Claude and Voyage)', () => {
       .post(`/conferences/${conferenceId}/submissions`, {
         title: 'Graph networks for protein folding',
         abstract: 'We show that graph networks fold proteins.',
-        authors: [{ name: 'A', email: author.email, corresponding: true }],
+        keywords: ['test'],
+        authors: [
+          {
+            affiliation: 'Test University',
+            city: 'Pune',
+            country: 'India',
+            name: 'A',
+            email: author.email,
+            corresponding: true,
+          },
+        ],
       })
       .expect(201);
     const submissionId = paper.body.id as string;
@@ -141,6 +151,7 @@ describe('AI features (against a fake Claude and Voyage)', () => {
       keywords: ['GNN'],
       authors: [
         {
+          city: 'Pune',
           name: 'Ada',
           affiliation: 'MIT',
           country: 'United States',
@@ -186,6 +197,20 @@ describe('AI features (against a fake Claude and Voyage)', () => {
       .post('/ai/topics', { title: 'AI Systems 2027' })
       .expect(422);
     expect(declined.body.code).toBe('AI_FAILED');
+  });
+
+  it('writes a one-line conference summary, and needs something to go on', async () => {
+    const user = await person();
+    fake.answer = () => ({
+      summary: '  A conference on AI systems\n for researchers.  ',
+    });
+    const res = await as(user.token)
+      .post('/ai/summary', { title: 'AI Systems 2027', topics: ['Edge AI'] })
+      .expect(200);
+    expect(res.body).toEqual({
+      summary: 'A conference on AI systems for researchers.',
+    });
+    await as(user.token).post('/ai/summary', {}).expect(400);
   });
 
   it('polishes a review into three versions', async () => {
@@ -356,7 +381,7 @@ describe('AI features (against a fake Claude and Voyage)', () => {
       .expect(403);
 
     // A scan has no text to summarise.
-    const scan = await paperWithPdf();
+    const scan = await paperWithPdf('SCAN 2027');
     await t.db.query(
       "update submission_files set file_name = 'paper.docx' where submission_id = $1",
       [scan.submissionId],

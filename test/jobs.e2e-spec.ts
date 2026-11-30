@@ -85,7 +85,17 @@ describe('Background jobs', () => {
       .post(`/conferences/${conferenceId}/submissions`, {
         title: 'A paper',
         abstract: 'An abstract.',
-        authors: [{ name: 'A', email: author.email, corresponding: true }],
+        keywords: ['test'],
+        authors: [
+          {
+            affiliation: 'Test University',
+            city: 'Pune',
+            country: 'India',
+            name: 'A',
+            email: author.email,
+            corresponding: true,
+          },
+        ],
       })
       .expect(201);
     await t.db.query(
@@ -135,6 +145,15 @@ describe('Background jobs', () => {
     await as(sam.token)
       .put(`/assignments/${samAssignment.id}/review`, {
         score: 4,
+        answers: {
+          'f-summary': 'Fine.',
+          'f-originality': 4,
+          'f-technical': 4,
+          'f-clarity': 4,
+          'f-relevance': 4,
+          'f-score': 4,
+          'f-confidence': 'High',
+        },
         submit: true,
       })
       .expect(200);

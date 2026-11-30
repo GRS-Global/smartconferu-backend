@@ -41,6 +41,37 @@ const cleanKeywords = ({ value }: { value: unknown }) =>
 
 // Requests ----------------------------------------------------------------------------------
 
+/** One affiliation of an author who belongs to more than one institution. */
+export class AuthorPlaceDto {
+  @ApiPropertyOptional({ nullable: true, type: String })
+  @IsOptional()
+  @Transform(trimToNull)
+  @IsString()
+  @MaxLength(300)
+  affiliation?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, type: String })
+  @IsOptional()
+  @Transform(trimToNull)
+  @IsString()
+  @MaxLength(300)
+  department?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, type: String })
+  @IsOptional()
+  @Transform(trimToNull)
+  @IsString()
+  @MaxLength(120)
+  city?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, type: String })
+  @IsOptional()
+  @Transform(trimToNull)
+  @IsString()
+  @MaxLength(100)
+  country?: string | null;
+}
+
 export class AuthorDto {
   @ApiProperty({ example: 'Ada Lovelace' })
   @Transform(trim)
@@ -49,11 +80,18 @@ export class AuthorDto {
   @MaxLength(200)
   name: string;
 
-  @ApiProperty({ example: 'ada@university.edu' })
-  @Transform(trim)
-  @IsEmail({}, { message: 'Every author needs a valid email.' })
+  @ApiPropertyOptional({
+    example: 'ada@university.edu',
+    nullable: true,
+    type: String,
+    description:
+      'Empty while it is still to come ("Will add later"). The corresponding authors always need one; an author submitting gives their own and at least one co-author\'s (when the paper has co-authors).',
+  })
+  @IsOptional()
+  @Transform(trimToNull)
+  @IsEmail({}, { message: "That isn't a valid email address." })
   @MaxLength(254)
-  email: string;
+  email?: string | null;
 
   @ApiPropertyOptional({ nullable: true, type: String })
   @IsOptional()
@@ -66,8 +104,34 @@ export class AuthorDto {
   @IsOptional()
   @Transform(trimToNull)
   @IsString()
+  @MaxLength(300)
+  department?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, type: String })
+  @IsOptional()
+  @Transform(trimToNull)
+  @IsString()
+  @MaxLength(120)
+  city?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, type: String })
+  @IsOptional()
+  @Transform(trimToNull)
+  @IsString()
   @MaxLength(100)
   country?: string | null;
+
+  @ApiPropertyOptional({
+    type: [AuthorPlaceDto],
+    description:
+      'The other affiliations of an author who belongs to more than one institution (the fields above are the primary one). One entry per affiliation, never a second author entry.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(5)
+  @ValidateNested({ each: true })
+  @Type(() => AuthorPlaceDto)
+  otherAffiliations?: AuthorPlaceDto[];
 
   @ApiPropertyOptional({
     default: false,
@@ -93,21 +157,25 @@ class PaperDetailsDto {
   @MaxLength(10_000)
   abstract: string;
 
-  @ApiPropertyOptional({ type: [String], example: ['GNN', 'proteins'] })
-  @IsOptional()
+  @ApiProperty({
+    type: [String],
+    example: ['GNN', 'proteins'],
+    description: 'At least one keyword is needed.',
+  })
   @Transform(cleanKeywords)
-  @IsArray()
+  @IsArray({ message: 'Add at least one keyword.' })
+  @ArrayMinSize(1, { message: 'Add at least one keyword.' })
   @ArrayMaxSize(20)
   @IsString({ each: true })
   @MaxLength(100, { each: true })
-  keywords?: string[];
+  keywords: string[];
 }
 
 export class AuthorListDto {
   @ApiProperty({
     type: [AuthorDto],
     description:
-      'In order. At least one, each email once, at least one corresponding.',
+      'In order. At least one author, each email once, at least one corresponding author, and every corresponding author has an email.',
   })
   @IsArray()
   @ArrayMinSize(1, { message: 'A paper needs at least one author.' })
@@ -159,7 +227,18 @@ export class CreateSubmissionDto extends PaperDetailsDto {
   onBehalf?: boolean;
 }
 
-export class UpdateDetailsDto extends PaperDetailsDto {}
+export class UpdateDetailsDto extends PaperDetailsDto {
+  @ApiPropertyOptional({
+    example: 'Machine Learning',
+    description:
+      'Moves the paper to another track. Left out (or empty), the track stays as it is.',
+  })
+  @IsOptional()
+  @Transform(trimToNull)
+  @IsString()
+  @MaxLength(200)
+  track?: string | null;
+}
 
 export class ConferencePapersQuery {
   @ApiPropertyOptional({
@@ -416,9 +495,21 @@ export class RegistrationResponse extends PaymentResponse {
 
 export class AuthorResponse {
   @ApiProperty() name: string;
-  @ApiProperty() email: string;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    description: 'Null while it is still to come ("Will add later").',
+  })
+  email: string | null;
   @ApiProperty({ nullable: true, type: String }) affiliation: string | null;
+  @ApiProperty({ nullable: true, type: String }) department: string | null;
+  @ApiProperty({ nullable: true, type: String }) city: string | null;
   @ApiProperty({ nullable: true, type: String }) country: string | null;
+  @ApiProperty({
+    type: [AuthorPlaceDto],
+    description: 'Further affiliations (the fields above are the primary one).',
+  })
+  otherAffiliations: AuthorPlaceDto[];
   @ApiProperty() corresponding: boolean;
   @ApiProperty({
     description: 'Has a Smartconferu account linked (has claimed the paper).',
@@ -523,11 +614,19 @@ export class SubmissionResponse {
   withdrawnBy: string | null;
   @ApiProperty() submittedAt: string;
   @ApiProperty() updatedAt: string;
-  @ApiProperty({ description: 'The signed-in account submitted it.' })
+  @ApiProperty({
+    description:
+      'The signed-in account submitted it as an author (a chair who submitted it on behalf of an author did not).',
+  })
   mySubmission: boolean;
   @ApiProperty({
     description:
-      'The signed-in account gets the email updates (submitter or a corresponding author).',
+      "One of the signed-in account's papers as an author: listed among its authors, or mySubmission. What My Submissions lists.",
+  })
+  myPaper: boolean;
+  @ApiProperty({
+    description:
+      'The signed-in account gets the email updates as an author (mySubmission, or a corresponding author).',
   })
   myCorresponding: boolean;
   @ApiProperty({

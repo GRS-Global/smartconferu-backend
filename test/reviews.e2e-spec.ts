@@ -70,7 +70,7 @@ describe('Peer review and decisions', () => {
     (
       await t.db.query<{ kind: string }>(
         `select kind from notifications where user_id = $1
-          and kind not in ('member_invited', 'invitation', 'new_submission', 'conference_decision', 'invitation_answer')
+          and kind not in ('member_invited', 'invitation', 'new_submission', 'conference_decision', 'cfp_decision', 'invitation_answer')
           order by created_at`,
         [userId],
       )
@@ -115,8 +115,16 @@ describe('Peer review and decisions', () => {
       .post(`/conferences/${conferenceId}/submissions`, {
         title: 'Graph networks for protein folding',
         abstract: 'We show that graph networks fold proteins.',
+        keywords: ['test'],
         authors: [
-          { name: 'Ada Author', email: author.email, corresponding: true },
+          {
+            affiliation: 'Test University',
+            city: 'Pune',
+            country: 'India',
+            name: 'Ada Author',
+            email: author.email,
+            corresponding: true,
+          },
         ],
       })
       .expect(201);
@@ -159,7 +167,15 @@ describe('Peer review and decisions', () => {
     recommendation: 'accept',
     commentsToAuthor: 'Clear and convincing.',
     commentsToChair: 'Strong paper.',
-    answers: { 'f-originality': 'high' },
+    answers: {
+      'f-summary': 'A clear paper.',
+      'f-originality': 4,
+      'f-technical': 4,
+      'f-clarity': 4,
+      'f-relevance': 4,
+      'f-score': 4,
+      'f-confidence': 'High',
+    },
   };
 
   describe('assigning', () => {
@@ -231,6 +247,118 @@ describe('Peer review and decisions', () => {
         })
         .expect(422);
       expect(res.body.message).toMatch(/author of this paper/);
+    });
+
+    it('refuses a reviewer on the same email domain as an author when no institution is known, but not two webmail users', async () => {
+      const s = await setup();
+      const domain = s.author.email.split('@')[1];
+      const colleague = await person({
+        firstName: 'Cora',
+        lastName: 'Colleague',
+        email: `cora@${domain}`,
+      });
+      const member = await as(s.chair.token)
+        .post(`/conferences/${s.conferenceId}/members`, {
+          email: colleague.email,
+        })
+        .expect(201);
+      await as(colleague.token)
+        .post(`/invitations/${member.body.member.id}/accept`)
+        .expect(200);
+      const res = await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/assignments`, {
+          memberIds: [member.body.member.id],
+        })
+        .expect(422);
+      expect(res.body.message).toMatch(/same email domain/);
+      // The reviewer from another institution is still fine.
+      await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/assignments`, {
+          memberIds: [s.reviewerMember],
+        })
+        .expect(200);
+    });
+
+    it('compares the institutions people gave: a shared company email domain is not the same institution', async () => {
+      // The reported case: the paper lists two co-authors without an account on the organiser's domain,
+      // each with their own institution; the reviewer is on the same domain but at another institution.
+      const s = await setup();
+      // Rows as in the reported database: co-authors without an account (user_id null), each with the institution typed for them.
+      await t.db.query(
+        `insert into submission_authors (submission_id, position, name, email, affiliation, country, is_corresponding)
+         values ($1, 1, 'Jatin Gohel', 'jatin@gr-conferences.example', 'Navgujarat, Gujarat, India', 'India', false),
+                ($1, 2, 'Shivam Vakil', 'shivam@gr-conferences.example', 'Delhi University, Delhi, India', 'India', false)`,
+        [s.submissionId],
+      );
+      const reviewerAt = async (
+        first: string,
+        email: string,
+        affiliation: string | null,
+        accept: boolean,
+      ) => {
+        const who = await person({
+          firstName: first,
+          lastName: 'Reviewer',
+          email,
+        });
+        await t.db.query('update profiles set affiliation = $2 where id = $1', [
+          who.id,
+          affiliation,
+        ]);
+        const member = await as(s.chair.token)
+          .post(`/conferences/${s.conferenceId}/members`, { email })
+          .expect(201);
+        if (accept) {
+          await as(who.token)
+            .post(`/invitations/${member.body.member.id}/accept`)
+            .expect(200);
+        }
+        return member.body.member.id as string;
+      };
+      const assign = (memberId: string) =>
+        as(s.chair.token).post(`/submissions/${s.submissionId}/assignments`, {
+          memberIds: [memberId],
+        });
+
+      // Same domain, other institution: allowed, while invited (queued) and once active.
+      const gaurav = await reviewerAt(
+        'Gaurav',
+        'gaurav@gr-conferences.example',
+        'ETH Zurich',
+        false,
+      );
+      await assign(gaurav).expect(200);
+      const active = await reviewerAt(
+        'Gita',
+        'gita@gr-conferences.example',
+        'ETH Zurich',
+        true,
+      );
+      await assign(active).expect(200);
+
+      // Same institution as a co-author, typed without the place and on another domain: refused.
+      const priya = await reviewerAt(
+        'Priya',
+        'priya@du.example',
+        'Delhi University',
+        true,
+      );
+      const same = await assign(priya).expect(422);
+      expect(same.body.message).toMatch(
+        /same institution as an author of this paper \(Shivam Vakil, Delhi University, Delhi, India\)/,
+      );
+
+      // No institution on the reviewer's profile: the email domain decides, and says so.
+      const noAff = await reviewerAt(
+        'Nina',
+        'nina@gr-conferences.example',
+        null,
+        true,
+      );
+      const byDomain = await assign(noAff).expect(422);
+      expect(byDomain.body.message).toMatch(
+        /same email domain as an author of this paper \(Jatin Gohel/,
+      );
     });
 
     it('takes a paper back from a reviewer, who is told', async () => {
@@ -378,6 +506,26 @@ describe('Peer review and decisions', () => {
         .put(`/assignments/${s.assignmentId}/review`, { ...form, submit: true })
         .expect(422);
       expect(locked.body.message).toMatch(/already has a decision/);
+    });
+
+    it('refuses to send a review that leaves required questions unanswered', async () => {
+      const s = await assigned();
+      const res = await as(s.reviewer.token)
+        .put(`/assignments/${s.assignmentId}/review`, {
+          ...form,
+          answers: { 'f-summary': '  ' },
+          submit: true,
+        })
+        .expect(400);
+      expect(res.body.message).toMatch(/required question/);
+      // A draft with the same gaps is fine.
+      await as(s.reviewer.token)
+        .put(`/assignments/${s.assignmentId}/review`, {
+          ...form,
+          answers: {},
+          submit: false,
+        })
+        .expect(200);
     });
 
     it("gives the reviewer the conference's own review form and instructions, and the decision only once it was sent", async () => {
@@ -879,10 +1027,18 @@ describe('Peer review and decisions', () => {
         .put(`/conferences/${s.conferenceId}/decision-types`, {
           types: [
             { id: used.id, label: 'Cleared', outcome: 'plagiarism_clear' },
-            { label: 'Strong accept', outcome: 'accept', color: '#16A34A' },
+            {
+              label: 'Strong accept',
+              outcome: 'accept',
+              color: '#16A34A',
+              authorLabel: '  Accepted — see you there  ',
+            },
           ],
         })
         .expect(200);
+      // The author's own wording is saved (trimmed) and the authors can read it.
+      expect(res.body[1].authorLabel).toBe('Accepted — see you there');
+      expect(res.body[0].authorLabel).toBeNull();
       expect(
         res.body.map((d: { label: string; position: number }) => [
           d.label,

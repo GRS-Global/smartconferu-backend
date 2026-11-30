@@ -55,6 +55,7 @@ import {
   type MemberRow,
   ReviewsRepository,
 } from './reviews.repository.js';
+import { appPaths } from '../../core/http/app-paths.js';
 
 /** The review form as stored: a save replaces the whole form, as the app sends it whole. */
 function reviewValues(dto: ReviewFieldsDto) {
@@ -67,6 +68,17 @@ function reviewValues(dto: ReviewFieldsDto) {
     answers: dto.answers ?? {},
   };
 }
+
+/** What the app's default review form asks for, used when a conference has not made its own. */
+const DEFAULT_REQUIRED_ANSWERS = [
+  { id: 'f-summary', label: 'Review of the submission' },
+  { id: 'f-originality', label: 'Originality' },
+  { id: 'f-technical', label: 'Technical quality' },
+  { id: 'f-clarity', label: 'Clarity & presentation' },
+  { id: 'f-relevance', label: 'Relevance to conference scope' },
+  { id: 'f-score', label: 'Overall recommendation' },
+  { id: 'f-confidence', label: 'Reviewer confidence' },
+];
 
 const endOfDay = (date: string | null | undefined) =>
   date ? new Date(`${date}T23:59:59Z`) : null;
@@ -391,6 +403,11 @@ export class ReviewsService {
         );
       }
       const authors = await this.reviews.authorAccounts(tx, submissionId);
+      const authorPeople = await this.reviews.authorPeople(tx, submissionId);
+      const accounts = await this.reviews.accountPeople(
+        tx,
+        members.flatMap((m) => (m.userId ? [m.userId] : [])),
+      );
       const now: MemberRow[] = [];
       const later: MemberRow[] = [];
       for (const member of members) {
@@ -403,6 +420,23 @@ export class ReviewsService {
         if (member.userId && authors.has(member.userId)) {
           throw AppException.businessRule(
             `${memberLabel(member)} is an author of this paper, so they can't review it.`,
+          );
+        }
+        // Same institution as an author (by the institutions they gave; by email domain only when one gave none): the web app blocks it too.
+        const account = member.userId ? accounts.get(member.userId) : undefined;
+        const clash = rules.institutionConflict(
+          {
+            email: account?.email ?? member.invitedEmail,
+            affiliation: account?.affiliation ?? null,
+          },
+          authorPeople,
+        );
+        if (clash) {
+          const who = clash.author.name || clash.author.email || 'an author';
+          throw AppException.businessRule(
+            clash.by === 'institution'
+              ? `${memberLabel(member)} is from the same institution as an author of this paper (${who}, ${clash.author.affiliation}), so they can't review it.`
+              : `${memberLabel(member)} has the same email domain as an author of this paper (${who}, ${clash.author.email}), so they can't review it.`,
           );
         }
         (kind === 'assign' && member.userId ? now : later).push(member);
@@ -744,7 +778,7 @@ export class ReviewsService {
         title: `${ctx.actor.name} asks for more time on ${pid}`,
         body: `Until ${dto.date}${dto.reason ? `: ${dto.reason}` : ''}`,
         submissionId: submission.id,
-        link: `/submissions/${pid}/chair/review`,
+        link: appPaths.chairPaper(ctx.conference.slug, pid, 'review'),
       });
       const chairs = await this.recipients.chairs(tx, submission.conferenceId);
       const me = (await this.recipients.people(tx, [user.id])).get(user.id);
@@ -1080,6 +1114,56 @@ export class ReviewsService {
    * The first time it is sent the assignment is done and the thank-you, chair and "ready for
    * decision" emails go out.
    */
+  /**
+   * A review is sent only with every required question of the conference's review form answered
+   * (the app's own form refuses it too; the API must not take less). The default form is used when
+   * the conference has none of its own.
+   */
+  private async requireRequiredAnswers(
+    executor: Executor,
+    conferenceId: string,
+    answers: Record<string, unknown>,
+  ): Promise<void> {
+    const [conference] = await executor
+      .select({ settings: conferences.settings })
+      .from(conferences)
+      .where(eq(conferences.id, conferenceId));
+    const form = obj(obj(conference?.settings).reviewForm);
+    const required: { id: string; label: string }[] = Array.isArray(
+      form.sections,
+    )
+      ? form.sections.flatMap((s: unknown) => {
+          const fields = obj(s).fields;
+          return Array.isArray(fields)
+            ? fields
+                .map((f) => obj(f))
+                .filter((f) => f.required === true && typeof f.id === 'string')
+                .map((f) => ({
+                  id: f.id as string,
+                  label:
+                    typeof f.label === 'string' ? f.label : (f.id as string),
+                }))
+            : [];
+        })
+      : DEFAULT_REQUIRED_ANSWERS;
+    const answered = (v: unknown) =>
+      Array.isArray(v)
+        ? v.length > 0
+        : typeof v === 'string'
+          ? v.trim() !== ''
+          : typeof v === 'number' || typeof v === 'boolean';
+    const missing = required.filter((f) => !answered(answers[f.id]));
+    if (missing.length) {
+      throw AppException.validation(
+        `Answer every required question before sending: ${missing.map((f) => f.label).join(', ')}.`,
+        missing.map((f) => ({
+          field: `answers.${f.id}`,
+          errors: ['This question is required.'],
+        })),
+      );
+    }
+  }
+
   async saveReview(
     user: AuthUser,
     assignmentId: string,
@@ -1116,6 +1200,13 @@ export class ReviewsService {
               : "This review can't be changed any more — the paper already has a decision.",
         );
       }
+      if (dto.submit) {
+        await this.requireRequiredAnswers(
+          tx,
+          access.conference.conferenceId,
+          dto.answers ?? {},
+        );
+      }
       const firstSubmit = dto.submit && existing?.status !== 'submitted';
       const values = {
         ...reviewValues(dto),
@@ -1148,7 +1239,7 @@ export class ReviewsService {
           title: `New review of ${pid}`,
           body: `${ctx.actor.name} sent a review of ${submission.title}`,
           submissionId: submission.id,
-          link: `/submissions/${pid}/chair/review`,
+          link: appPaths.chairPaper(ctx.conference.slug, pid, 'review'),
         });
         await this.emails.enqueue(
           tx,

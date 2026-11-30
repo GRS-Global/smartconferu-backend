@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { Env } from '../../config/env.js';
 import { AuditService } from '../../core/audit/audit.service.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
@@ -44,7 +46,13 @@ export class CfpsService {
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
     private readonly emails: ConferenceEmailsService,
-  ) {}
+    config: ConfigService<Env, true>,
+  ) {
+    this.autoApprove = config.get('CFP_AUTO_APPROVE', { infer: true });
+  }
+
+  /** Testing switch: publishing opens the CFP at once, no Super Admin approval. */
+  private readonly autoApprove: boolean;
 
   /** The team sees the CFP in any state. */
   async get(user: AuthUser, conferenceId: string): Promise<CfpResponse> {
@@ -70,13 +78,36 @@ export class CfpsService {
   ): Promise<CfpResponse> {
     return this.database.transaction(async (tx) => {
       const access = await this.requireEditor(tx, user, conferenceId);
-      if (access.status === 'rejected' || access.status === 'deleted') {
+      if (
+        access.status === 'rejected' ||
+        access.status === 'deleted' ||
+        access.status === 'cancelled'
+      ) {
         throw AppException.businessRule(
           'This conference was declined or deleted and can no longer be changed.',
         );
       }
+      // What was sent for approval is what the Super Admin reviews: no changes until they decide.
+      const current = await this.conferences.findCfp(tx, conferenceId);
+      if (current.status === 'in_review') {
+        throw AppException.businessRule(
+          "This Call for Papers is waiting for the Super Admin's approval and can't be changed until it is decided.",
+        );
+      }
       const values: Partial<CfpRow> = {};
-      if (dto.content !== undefined) values.content = dto.content;
+      if (dto.content !== undefined) {
+        const page = dto.content.publicSlug;
+        if (
+          typeof page === 'string' &&
+          page.trim() !== '' &&
+          (await this.conferences.cfpPageTaken(tx, page.trim(), conferenceId))
+        ) {
+          throw AppException.conflict(
+            'That page address is already used by another Call for Papers. Choose a different one.',
+          );
+        }
+        values.content = dto.content;
+      }
       if (dto.theme !== undefined) values.theme = dto.theme;
       if (Object.keys(values).length === 0) {
         return toCfp(await this.conferences.findCfp(tx, conferenceId));
@@ -115,6 +146,16 @@ export class CfpsService {
         });
         await this.record(tx, 'cfp.reopened', user, conferenceId, client);
         return toCfp(row);
+      }
+      if (this.autoApprove) {
+        const live = await this.conferences.updateCfp(tx, conferenceId, {
+          status: 'published',
+          submittedAt: now,
+          decidedAt: now,
+          adminNote: null,
+        });
+        await this.record(tx, 'cfp.approved', user, conferenceId, client);
+        return toCfp(live);
       }
       const row = await this.conferences.updateCfp(tx, conferenceId, {
         status: 'in_review',

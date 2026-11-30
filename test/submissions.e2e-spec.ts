@@ -89,15 +89,31 @@ describe('Submissions, screening and the email queue', () => {
     return id;
   }
 
+  /** Every author must give affiliation and country: fill in a default where a test leaves them out. */
+  const withPlace = <T extends object>(authors: T[]) =>
+    authors.map((a) => ({
+      affiliation: 'Test University',
+      city: 'Pune',
+      country: 'India',
+      ...a,
+    }));
   const paper = (
-    authors: { name: string; email: string; corresponding?: boolean }[],
+    authors: {
+      name: string;
+      email: string;
+      corresponding?: boolean;
+      affiliation?: string;
+      department?: string;
+      city?: string;
+      country?: string;
+    }[],
     extra: object = {},
   ) => ({
     title: 'Graph networks for protein folding',
     abstract: 'We show that graph networks fold proteins.',
     keywords: ['GNN', 'proteins'],
     track: 'AI Track',
-    authors,
+    authors: withPlace(authors),
     ...extra,
   });
 
@@ -130,7 +146,15 @@ describe('Submissions, screening and the email queue', () => {
       .post(
         `/conferences/${conferenceId}/submissions`,
         paper([
-          { name: 'Ada Author', email: author.email, corresponding: true },
+          {
+            name: 'Ada Author',
+            email: author.email,
+            corresponding: true,
+            affiliation: 'IIT Bombay',
+            department: 'Department of Computer Science',
+            city: 'Mumbai',
+            country: 'India',
+          },
           { name: 'Cole Coauthor', email: coAuthor.email.toUpperCase() },
           { name: 'Nina New', email: 'nina@new.example' },
         ]),
@@ -154,7 +178,14 @@ describe('Submissions, screening and the email queue', () => {
         can: { editDetails: true, editAuthors: true, withdraw: true },
       });
       expect(submission.authors).toEqual([
-        expect.objectContaining({ email: author.email, hasAccount: true }),
+        expect.objectContaining({
+          email: author.email,
+          hasAccount: true,
+          affiliation: 'IIT Bombay',
+          department: 'Department of Computer Science',
+          city: 'Mumbai',
+          country: 'India',
+        }),
         expect.objectContaining({ hasAccount: true, corresponding: false }),
         expect.objectContaining({
           email: 'nina@new.example',
@@ -200,6 +231,111 @@ describe('Submissions, screening and the email queue', () => {
       expect(await bell(coAuthor.id)).toEqual(['coauthor_added']);
     });
 
+    it('needs affiliation and country (not the city) from every author', async () => {
+      const chair = await person({ firstName: 'Carla', lastName: 'Chair' });
+      const author = await person({ firstName: 'Ada', lastName: 'Author' });
+      const conferenceId = await openConference(chair);
+      const place = {
+        affiliation: 'IIT Bombay',
+        city: 'Mumbai',
+        country: 'India',
+      };
+      const me = {
+        name: 'Ada Author',
+        email: author.email,
+        corresponding: true,
+      };
+      let n = 0;
+      const send = (authors: object[]) =>
+        as(author.token).post(`/conferences/${conferenceId}/submissions`, {
+          ...paper([]),
+          title: `Place rule paper ${++n}`,
+          authors,
+        });
+
+      const noCountry = await send([
+        { ...me, ...place },
+        {
+          name: 'Ben Two',
+          email: 'ben@two.example',
+          affiliation: 'MIT',
+        },
+      ]).expect(400);
+      expect(noCountry.body.message).toMatch(/Author 2 needs country/);
+
+      // The city is optional, even for the first two.
+      await send([
+        { ...me, affiliation: 'IIT Bombay', country: 'India' },
+        {
+          name: 'Ben Two',
+          email: 'ben@two.example',
+          affiliation: 'MIT',
+          country: 'USA',
+        },
+      ]).expect(201);
+
+      // The third author too: nobody may leave the affiliation out.
+      const third = await send([
+        { ...me, ...place },
+        { name: 'Ben Two', email: 'ben@two.example', ...place },
+        { name: 'Cy Three', email: 'cy@three.example' },
+      ]).expect(400);
+      expect(third.body.message).toMatch(/Author 3 needs affiliation, country/);
+      await send([
+        { ...me, ...place },
+        { name: 'Ben Two', email: 'ben@two.example', ...place },
+        { name: 'Cy Three', email: 'cy@three.example', ...place },
+      ]).expect(201);
+    });
+
+    it('keeps one entry per author with all of their affiliations (primary first)', async () => {
+      const chair = await person({ firstName: 'Carla', lastName: 'Chair' });
+      const author = await person({ firstName: 'Ada', lastName: 'Author' });
+      const conferenceId = await openConference(chair);
+      const created = await as(author.token)
+        .post(`/conferences/${conferenceId}/submissions`, {
+          ...paper([]),
+          title: 'Two affiliations',
+          authors: [
+            {
+              name: 'Ada Author',
+              email: author.email,
+              corresponding: true,
+              affiliation: 'IIT Bombay',
+              country: 'India',
+              otherAffiliations: [
+                { affiliation: 'MIT', city: 'Boston', country: 'USA' },
+                { affiliation: '   ' },
+              ],
+            },
+            {
+              name: 'Ben Two',
+              email: 'ben@two.example',
+              affiliation: 'MIT',
+              country: 'USA',
+            },
+          ],
+        })
+        .expect(201);
+      const shown = await as(author.token)
+        .get(`/submissions/${created.body.id}`)
+        .expect(200);
+      expect(shown.body.authors).toHaveLength(2);
+      expect(shown.body.authors[0]).toMatchObject({
+        name: 'Ada Author',
+        affiliation: 'IIT Bombay',
+        otherAffiliations: [
+          {
+            affiliation: 'MIT',
+            department: null,
+            city: 'Boston',
+            country: 'USA',
+          },
+        ],
+      });
+      expect(shown.body.authors[1].otherAffiliations).toEqual([]);
+    });
+
     it('numbers papers per conference', async () => {
       const { conferenceId, author } = await submitted();
       const second = await as(author.token)
@@ -213,7 +349,7 @@ describe('Submissions, screening and the email queue', () => {
       expect(second.body.paperId).toBe('ICX-2');
     });
 
-    it('refuses everyone, chairs included, while the CFP is not published', async () => {
+    it('refuses authors while the CFP is not published; a chair may still submit on their behalf', async () => {
       const chair = await person();
       const author = await person();
       const conferenceId = await openConference(chair, { publish: false });
@@ -224,12 +360,110 @@ describe('Submissions, screening and the email queue', () => {
         .post(`/conferences/${conferenceId}/submissions`, body)
         .expect(422);
       expect(refused.body.message).toMatch(/Call for Papers isn't published/);
+      // A chair never sends their own paper to their conference (on anyone's behalf only).
+      await as(chair.token)
+        .post(`/conferences/${conferenceId}/submissions`, body)
+        .expect(403);
       await as(chair.token)
         .post(`/conferences/${conferenceId}/submissions`, {
           ...body,
           onBehalf: true,
         })
-        .expect(422);
+        .expect(201);
+    });
+
+    it("refuses a chair's own paper to their conference (the CFP link); on behalf still works", async () => {
+      const chair = await person();
+      const author = await person();
+      const conferenceId = await openConference(chair);
+      const url = `/conferences/${conferenceId}/submissions`;
+      const own = await as(chair.token)
+        .post(
+          url,
+          paper([
+            { name: 'Carla Chair', email: chair.email, corresponding: true },
+          ]),
+        )
+        .expect(403);
+      expect(own.body).toMatchObject({
+        code: 'OWN_CONFERENCE',
+        message:
+          "You're a chair of this conference, so you can't submit your own paper to it. To add a paper for an author, use Submit on behalf.",
+      });
+      const count = async () =>
+        (
+          await t.db.query<{ n: number }>(
+            'select count(*)::int n from submissions where conference_id = $1',
+            [conferenceId],
+          )
+        ).rows[0].n;
+      expect(await count()).toBe(0);
+
+      const forAuthor = paper([
+        { name: 'Ada', email: author.email, corresponding: true },
+      ]);
+      await as(chair.token)
+        .post(url, { ...forAuthor, onBehalf: true })
+        .expect(201);
+      await as(author.token)
+        .post(url, { ...forAuthor, title: 'An author’s own paper' })
+        .expect(201);
+      expect(await count()).toBe(2);
+    });
+
+    it('lets a chair submit on behalf in an archived conference with a closed CFP, but not in one never approved', async () => {
+      const chair = await person({ firstName: 'Carla', lastName: 'Chair' });
+      const author = await person();
+      const conferenceId = await openConference(chair, {
+        deadline: '2020-01-01T00:00:00Z',
+      });
+      await as(chair.token)
+        .post(`/conferences/${conferenceId}/cfp/close`)
+        .expect(200);
+      await as(chair.token)
+        .post(`/conferences/${conferenceId}/archive`)
+        .expect(200);
+      const body = paper([
+        { name: 'Ada', email: author.email, corresponding: true },
+      ]);
+      // The author cannot, the chair on their behalf can.
+      await as(author.token)
+        .post(`/conferences/${conferenceId}/submissions`, body)
+        .expect((r) => expect([404, 422]).toContain(r.status));
+      const behalf = await as(chair.token)
+        .post(`/conferences/${conferenceId}/submissions`, {
+          ...body,
+          onBehalf: true,
+        })
+        .expect(201);
+      expect(behalf.body).toMatchObject({ view: 'chair' });
+      // The form (tracks, types) of an archived conference is still there for that.
+      const slug = (
+        await t.db.query<{ slug: string }>(
+          'select slug from conferences where id = $1',
+          [conferenceId],
+        )
+      ).rows[0].slug;
+      await http()
+        .get(api(`/public/conferences/${slug}/submission-form`))
+        .expect(200);
+
+      // A conference still waiting for approval takes no paper, not even from its chair.
+      const waiting = await as(chair.token)
+        .post('/conferences', {
+          acronym: 'WAIT 2027',
+          title: 'Waiting Conference 2027',
+          startDate: '2027-06-01',
+          endDate: '2027-06-03',
+        })
+        .expect(201);
+      const no = await as(chair.token)
+        .post(`/conferences/${waiting.body.id}/submissions`, {
+          ...body,
+          onBehalf: true,
+        })
+        .expect((r) => expect([404, 422]).toContain(r.status));
+      expect(no.status).not.toBe(201);
     });
 
     it('closes for authors at the deadline; a chair may still submit on their behalf', async () => {
@@ -252,7 +486,12 @@ describe('Submissions, screening and the email queue', () => {
           onBehalf: true,
         })
         .expect(201);
-      expect(behalf.body).toMatchObject({ view: 'chair', mySubmission: true });
+      // The chair submitted it for the author: it isn't one of the chair's own papers.
+      expect(behalf.body).toMatchObject({
+        view: 'chair',
+        mySubmission: false,
+        myPaper: false,
+      });
       await t.sendQueuedEmails();
       expect(await templatesTo(author.email)).toEqual([
         { template_key: 'submittedOnBehalf', status: 'sent' },
@@ -408,6 +647,27 @@ describe('Submissions, screening and the email queue', () => {
         keywords: ['GNN'],
       });
 
+      // The track can be changed here too; left out, it stays.
+      const before = edited.body.track;
+      const moved = await as(coAuthor.token)
+        .patch(`/submissions/${submission.id}`, {
+          title: 'A better title',
+          abstract: 'Shorter.',
+          keywords: ['GNN'],
+          track: 'Machine Learning',
+        })
+        .expect(200);
+      expect(moved.body.track).toBe('Machine Learning');
+      expect(before).not.toBe('Machine Learning');
+      const kept = await as(coAuthor.token)
+        .patch(`/submissions/${submission.id}`, {
+          title: 'A better title',
+          abstract: 'Shorter.',
+          keywords: ['GNN'],
+        })
+        .expect(200);
+      expect(kept.body.track).toBe('Machine Learning');
+
       const types = await t.db.query<{ id: string; outcome: string }>(
         'select id, outcome from decision_types where conference_id = $1',
         [submission.conferenceId],
@@ -419,7 +679,11 @@ describe('Submissions, screening and the email queue', () => {
         })
         .expect(200);
       const late = await as(coAuthor.token)
-        .patch(`/submissions/${submission.id}`, { title: 'x', abstract: 'y' })
+        .patch(`/submissions/${submission.id}`, {
+          title: 'x',
+          abstract: 'y',
+          keywords: ['test'],
+        })
         .expect(422);
       expect(late.body.message).toBe('This paper can no longer be changed.');
       // The chair hasn't sent the decision: the author still sees "under review".
@@ -452,6 +716,7 @@ describe('Submissions, screening and the email queue', () => {
         .patch(`/submissions/${id}`, {
           title: 'Fixed title',
           abstract: 'Fixed.',
+          keywords: ['test'],
         })
         .expect(200);
       // Una registers: the paper is linked to her account, and now it's hers to edit.
@@ -461,10 +726,18 @@ describe('Submissions, screening and the email queue', () => {
         [una.id],
       );
       await as(chair.token)
-        .patch(`/submissions/${id}`, { title: 'Again', abstract: 'Again.' })
+        .patch(`/submissions/${id}`, {
+          title: 'Again',
+          abstract: 'Again.',
+          keywords: ['test'],
+        })
         .expect(403);
       await as(await t.tokenFor(una.id))
-        .patch(`/submissions/${id}`, { title: 'Mine now', abstract: 'Mine.' })
+        .patch(`/submissions/${id}`, {
+          title: 'Mine now',
+          abstract: 'Mine.',
+          keywords: ['test'],
+        })
         .expect(200);
     });
 
@@ -475,9 +748,28 @@ describe('Submissions, screening and the email queue', () => {
       const res = await as(author.token)
         .put(`/submissions/${submission.id}/authors`, {
           authors: [
-            { name: 'Ada Author', email: author.email, corresponding: true },
-            { name: 'Cole Coauthor', email: coAuthor.email },
-            { name: 'Pia Plus', email: 'pia@new.example', corresponding: true },
+            {
+              affiliation: 'Test University',
+              city: 'Pune',
+              country: 'India',
+              name: 'Ada Author',
+              email: author.email,
+              corresponding: true,
+            },
+            {
+              affiliation: 'Test University',
+              city: 'Pune',
+              country: 'India',
+              name: 'Cole Coauthor',
+              email: coAuthor.email,
+            },
+            {
+              affiliation: 'Test University',
+              country: 'India',
+              name: 'Pia Plus',
+              email: 'pia@new.example',
+              corresponding: true,
+            },
           ],
         })
         .expect(200);
@@ -501,7 +793,14 @@ describe('Submissions, screening and the email queue', () => {
       await as(coAuthor.token)
         .put(`/submissions/${submission.id}/authors`, {
           authors: [
-            { name: 'Cole', email: coAuthor.email, corresponding: true },
+            {
+              affiliation: 'Test University',
+              city: 'Pune',
+              country: 'India',
+              name: 'Cole',
+              email: coAuthor.email,
+              corresponding: true,
+            },
           ],
         })
         .expect(403);
@@ -692,6 +991,222 @@ describe('Submissions, screening and the email queue', () => {
       } finally {
         transport.send = original;
       }
+    });
+  });
+  describe('author emails, duplicate titles and on-behalf papers', () => {
+    const url = (id: string) => `/conferences/${id}/submissions`;
+    const none = null as unknown as string;
+
+    it('needs the submitter and one co-author email; the others can come later', async () => {
+      const chair = await person();
+      const author = await person();
+      const conferenceId = await openConference(chair);
+      const only = (emails: string[]) =>
+        paper(
+          emails.map((email, i) => ({
+            name: `Author ${i + 1}`,
+            email,
+            corresponding: i === 0,
+          })),
+        );
+
+      // A paper with co-authors: one co-author email at least, as well as the submitter's.
+      const short = await as(author.token)
+        .post(url(conferenceId), only([author.email, none, none]))
+        .expect(400);
+      expect(short.body.message).toBe(
+        'Give the email of at least one co-author as well as your own. The others can be added later.',
+      );
+      const made = await as(author.token)
+        .post(url(conferenceId), only([author.email, 'b@x.example', none]))
+        .expect(201);
+      expect(made.body.authors.map((a: { email: unknown }) => a.email)).toEqual(
+        [author.email, 'b@x.example', null],
+      );
+
+      // A one-author paper needs only the author's own email.
+      await as(author.token)
+        .post(url(conferenceId), {
+          ...only([author.email]),
+          title: 'A paper written alone',
+        })
+        .expect(201);
+
+      // Nobody is emailed at an address that isn't there.
+      await t.sendQueuedEmails();
+      expect(t.outbox().every((m) => typeof m.to === 'string' && m.to)).toBe(
+        true,
+      );
+    });
+
+    it('needs a chosen corresponding author, with an email', async () => {
+      const chair = await person();
+      const author = await person();
+      const conferenceId = await openConference(chair);
+      const nobody = await as(author.token)
+        .post(
+          url(conferenceId),
+          paper([
+            { name: 'Ada', email: author.email },
+            { name: 'Bo', email: 'bo@x.example' },
+          ]),
+        )
+        .expect(400);
+      expect(nobody.body.message).toBe('Choose the corresponding author.');
+
+      const noEmail = await as(chair.token)
+        .post(url(conferenceId), {
+          ...paper([{ name: 'Ada', email: none, corresponding: true }]),
+          onBehalf: true,
+        })
+        .expect(400);
+      expect(noEmail.body.message).toBe(
+        'Author 1 is a corresponding author, so they need an email.',
+      );
+    });
+
+    it("on behalf: only the corresponding author needs an email, and the paper is not the chair's", async () => {
+      const chair = await person();
+      const author = await person();
+      const conferenceId = await openConference(chair);
+      const made = await as(chair.token)
+        .post(url(conferenceId), {
+          ...paper([
+            { name: 'Ada', email: author.email, corresponding: true },
+            { name: 'Bo', email: none },
+            { name: 'Cy', email: none },
+          ]),
+          onBehalf: true,
+        })
+        .expect(201);
+      expect(made.body).toMatchObject({ mySubmission: false, myPaper: false });
+
+      // Not in the chair's own papers, their author role or their author activity log...
+      expect(
+        (await as(chair.token).get('/submissions').expect(200)).body,
+      ).toEqual([]);
+      const conferences = await as(chair.token)
+        .get('/me/conferences')
+        .expect(200);
+      expect(JSON.stringify(conferences.body)).not.toMatch(/"author"/);
+      expect(
+        (
+          await as(chair.token)
+            .get(`/conferences/${conferenceId}/my-activity?role=author`)
+            .expect(200)
+        ).body,
+      ).toEqual([]);
+
+      // ...but the author's.
+      const authorView = await as(author.token).get('/submissions').expect(200);
+      expect(authorView.body).toHaveLength(1);
+      expect(authorView.body[0]).toMatchObject({ myPaper: true });
+      const log = await as(author.token)
+        .get(`/conferences/${conferenceId}/my-activity?role=author`)
+        .expect(200);
+      expect(
+        (log.body as { description: string }[]).map((e) => e.description),
+      ).toContain('Submitted ICX-1.');
+    });
+
+    it("a co-author's email added later links their account and tells them", async () => {
+      const chair = await person();
+      const author = await person();
+      const later = await person({ firstName: 'Lena', lastName: 'Later' });
+      const conferenceId = await openConference(chair);
+      const made = await as(author.token)
+        .post(
+          url(conferenceId),
+          paper([
+            { name: 'Ada', email: author.email, corresponding: true },
+            { name: 'Bo', email: 'bo@x.example' },
+            { name: 'Lena Later', email: none },
+          ]),
+        )
+        .expect(201);
+      await t.sendQueuedEmails();
+      t.outbox().length = 0;
+      expect(
+        (await as(later.token).get('/submissions').expect(200)).body,
+      ).toEqual([]);
+
+      const authors = (
+        made.body.authors as {
+          name: string;
+          email: string | null;
+          corresponding: boolean;
+        }[]
+      ).map((a) => ({
+        name: a.name,
+        email: a.name === 'Lena Later' ? later.email : (a.email as string),
+        corresponding: a.corresponding,
+      }));
+      await as(author.token)
+        .put(`/submissions/${made.body.id}/authors`, {
+          authors: withPlace(authors),
+        })
+        .expect(200);
+      await t.sendQueuedEmails();
+      expect(t.outbox().map((m) => m.to)).toEqual([later.email]);
+      expect(
+        (await as(later.token).get('/submissions').expect(200)).body,
+      ).toHaveLength(1);
+    });
+
+    it('refuses a title another paper of the conference already has, on submit and on edit', async () => {
+      const chair = await person();
+      const author = await person();
+      const conferenceId = await openConference(chair);
+      const two = (title: string) => ({
+        ...paper([
+          { name: 'Ada', email: author.email, corresponding: true },
+          { name: 'Bo', email: 'bo@x.example' },
+        ]),
+        title,
+      });
+      const first = await as(author.token)
+        .post(url(conferenceId), two('Graph networks for protein folding'))
+        .expect(201);
+      const again = await as(author.token)
+        .post(url(conferenceId), two('GRAPH networks, for protein-folding!'))
+        .expect(409);
+      expect(again.body).toMatchObject({
+        code: 'DUPLICATE_TITLE',
+        message:
+          'A paper with this title is already submitted to this conference. Please use a different title.',
+        details: [
+          { field: 'title', errors: ['already used by another paper'] },
+        ],
+      });
+
+      const second = await as(author.token)
+        .post(url(conferenceId), two('Another paper'))
+        .expect(201);
+      await as(author.token)
+        .patch(`/submissions/${second.body.id}`, {
+          title: 'Graph Networks for Protein Folding',
+          abstract: 'x',
+          keywords: ['test'],
+        })
+        .expect(409);
+      // A paper keeps its own title, and a withdrawn paper's title is free again.
+      await as(author.token)
+        .patch(`/submissions/${first.body.id}`, {
+          title: 'Graph networks for protein folding',
+          abstract: 'Shorter.',
+          keywords: ['test'],
+        })
+        .expect(200);
+      await as(author.token)
+        .post(`/submissions/${first.body.id}/withdraw`, {})
+        .expect(200);
+      await as(author.token)
+        .patch(`/submissions/${second.body.id}`, {
+          title: 'Graph networks for protein folding',
+          abstract: 'x',
+          keywords: ['test'],
+        })
+        .expect(200);
     });
   });
 });

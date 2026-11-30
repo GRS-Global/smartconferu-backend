@@ -4,6 +4,7 @@ import {
   type TestApp,
   type TestUser,
 } from './support/test-app.js';
+import { DEFAULT_SUBMISSION_GUIDELINES } from '../src/modules/conferences/default-guidelines.js';
 
 /** The endpoints added for the frontend: slug-or-UUID, paper labels, dashboard, chair overview, uploads. */
 describe('Frontend connection helpers', () => {
@@ -47,10 +48,13 @@ describe('Frontend connection helpers', () => {
         .send(body ?? {}),
   });
 
-  async function openConference(chair: { token: string }) {
+  async function openConference(
+    chair: { token: string },
+    acronym = 'ICX 2027',
+  ) {
     const created = await as(chair.token)
       .post('/conferences', {
-        acronym: 'ICX 2027',
+        acronym,
         title: 'International Conference X 2027',
         startDate: '2027-06-01',
         endDate: '2027-06-03',
@@ -80,7 +84,14 @@ describe('Frontend connection helpers', () => {
         keywords: ['GNN'],
         track: 'AI Track',
         authors: [
-          { name: 'Ada Author', email: author.email, corresponding: true },
+          {
+            affiliation: 'Test University',
+            city: 'Pune',
+            country: 'India',
+            name: 'Ada Author',
+            email: author.email,
+            corresponding: true,
+          },
         ],
       })
       .expect(201);
@@ -115,9 +126,10 @@ describe('Frontend connection helpers', () => {
         .expect(200);
       expect(bare.body).toEqual({
         tracks: [],
+        tracksOn: true,
         presentationTypes: [],
         extras: [],
-        guidelines: '',
+        guidelines: DEFAULT_SUBMISSION_GUIDELINES,
       });
       await http()
         .patch(api(`/conferences/${conf.id}/settings`))
@@ -153,6 +165,17 @@ describe('Frontend connection helpers', () => {
       ]);
       expect(form.body.extras).toHaveLength(1);
       expect(form.body.guidelines).toBe('Max 10 pages.');
+      expect(form.body.tracksOn).toBe(true);
+      // Tracks switched off: the form says so.
+      await http()
+        .patch(api(`/conferences/${conf.id}/settings`))
+        .set('Authorization', `Bearer ${chair.token}`)
+        .send({ settings: { submissionPolicy: { tracksOn: false } } })
+        .expect(200);
+      const off = await http()
+        .get(api(`/public/conferences/${conf.slug}/submission-form`))
+        .expect(200);
+      expect(off.body.tracksOn).toBe(false);
       // The conference record itself stays closed to someone with no part in it, so this public route is how an author reads the form.
       const stranger = await person();
       await as(stranger.token).get(`/conferences/${conf.slug}`).expect(404);
@@ -598,7 +621,7 @@ describe('Frontend connection helpers', () => {
     it('moves papers to another track and deletes them, for chairs of that conference only', async () => {
       const { chair, author, conf, paper } = await setup();
       const stranger = await person();
-      const otherConf = await openConference(stranger);
+      const otherConf = await openConference(stranger, 'OTHR 2027');
       const track = (token: string, body: object) =>
         send('patch', token, `/conferences/${conf.id}/submissions/track`, body);
       await track(author.token, {

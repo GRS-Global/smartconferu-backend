@@ -122,9 +122,21 @@ describe('Registration links, receipts, participants and import', () => {
           .post(`/conferences/${conferenceId}/submissions`, {
             title,
             abstract: 'An abstract.',
+            keywords: ['test'],
             authors: [
-              { name: 'Ada Author', email: author.email, corresponding: true },
-              { name: 'Ben Second', email: 'Ben.Second@uni.example' },
+              {
+                affiliation: 'Test University',
+                country: 'India',
+                name: 'Ada Author',
+                email: author.email,
+                corresponding: true,
+              },
+              {
+                affiliation: 'Test University',
+                country: 'India',
+                name: 'Ben Second',
+                email: 'Ben.Second@uni.example',
+              },
             ],
           })
           .expect(201)

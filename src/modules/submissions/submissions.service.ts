@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable } from '@nestjs/common';
 import { AuditService } from '../../core/audit/audit.service.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
@@ -6,7 +6,7 @@ import type { Executor, Tx } from '../../core/database/database.types.js';
 import { EmailQueueService } from '../../core/email/email-queue.service.js';
 import { EmailRecipientsService } from '../../core/email/email-recipients.service.js';
 import { emailDate, stripTags } from '../../core/email/email-render.js';
-import { AppException } from '../../core/errors/app.exception.js';
+import { AppException, ErrorCode } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import { NotificationsService } from '../../core/notifications/notifications.service.js';
 import * as rules from '../../core/rbac/access-rules.js';
@@ -40,11 +40,26 @@ import {
   type PaperBundle,
   SubmissionsRepository,
 } from './submissions.repository.js';
+import { appPaths } from '../../core/http/app-paths.js';
 
-/** One email per author, at least one corresponding. */
-function checkAuthors(authors: readonly AuthorDto[]): NewAuthor[] {
+/** How many authors must give an email when an author submits (fewer when the paper has fewer authors). Same number in the frontend. */
+const AUTHOR_EMAILS_REQUIRED = 2;
+
+/**
+ * The author list's rules. Each email once; at least one corresponding author, each with an email;
+ * every author with their affiliation and country. Other emails may come later ("Will add later"), but an
+ * author submitting gives at least two (their own and a co-author's) when the paper has co-authors.
+ * A chair submitting on an author's behalf needs only the corresponding authors' emails.
+ */
+function checkAuthors(
+  authors: readonly AuthorDto[],
+  { onBehalf }: { onBehalf: boolean },
+): NewAuthor[] {
   const seen = new Set<string>();
   for (const author of authors) {
+    if (!author.email) {
+      continue;
+    }
     const email = author.email.toLowerCase();
     if (seen.has(email)) {
       throw AppException.validation(
@@ -54,13 +69,47 @@ function checkAuthors(authors: readonly AuthorDto[]): NewAuthor[] {
     seen.add(email);
   }
   if (!authors.some((a) => a.corresponding)) {
-    throw AppException.validation('Mark at least one corresponding author.');
+    throw AppException.validation('Choose the corresponding author.');
   }
+  const noEmail = authors.findIndex((a) => a.corresponding && !a.email);
+  if (noEmail >= 0) {
+    throw AppException.validation(
+      `Author ${noEmail + 1} is a corresponding author, so they need an email.`,
+    );
+  }
+  const needed = Math.min(AUTHOR_EMAILS_REQUIRED, authors.length);
+  if (!onBehalf && seen.size < needed) {
+    throw AppException.validation(
+      'Give the email of at least one co-author as well as your own. The others can be added later.',
+    );
+  }
+  // Every author must say where they are: affiliation and country (the city is optional).
+  authors.forEach((a, i) => {
+    const missing = [
+      a.affiliation?.trim() ? null : 'affiliation',
+      a.country?.trim() ? null : 'country',
+    ].filter((x): x is string => x !== null);
+    if (missing.length > 0) {
+      throw AppException.validation(
+        `Author ${i + 1} needs ${missing.join(', ')} — every author must give their affiliation and country (the city is optional).`,
+      );
+    }
+  });
   return authors.map((a) => ({
     name: a.name,
-    email: a.email,
+    email: a.email ?? null,
     affiliation: a.affiliation ?? null,
+    department: a.department ?? null,
+    city: a.city ?? null,
     country: a.country ?? null,
+    otherAffiliations: (a.otherAffiliations ?? [])
+      .map((p) => ({
+        affiliation: p.affiliation ?? null,
+        department: p.department ?? null,
+        city: p.city ?? null,
+        country: p.country ?? null,
+      }))
+      .filter((p) => p.affiliation !== null),
     corresponding: a.corresponding ?? false,
   }));
 }
@@ -107,7 +156,9 @@ export class SubmissionsService {
     dto: CreateSubmissionDto,
     client: ClientInfo,
   ): Promise<SubmissionResponse> {
-    const authors = checkAuthors(dto.authors);
+    const authors = checkAuthors(dto.authors, {
+      onBehalf: dto.onBehalf === true,
+    });
     return this.database.transaction(async (tx) => {
       const { access, info } = await this.openConference(
         tx,
@@ -120,7 +171,22 @@ export class SubmissionsService {
           'Only a chair of this conference can submit on behalf of an author.',
         );
       }
+      // A chair submitting for an author is not held by the Call for Papers or its deadline, and works in an archived conference too.
+      if (onBehalf && !rules.canSubmitOnBehalf(access)) {
+        throw AppException.businessRule(
+          "This conference isn't approved, so no paper can be added to it.",
+        );
+      }
+      // The people running a conference don't send their own papers to it.
+      if (!onBehalf && rules.organizesConference(access)) {
+        throw new AppException(
+          HttpStatus.FORBIDDEN,
+          ErrorCode.OWN_CONFERENCE,
+          "You're a chair of this conference, so you can't submit your own paper to it. To add a paper for an author, use Submit on behalf.",
+        );
+      }
       if (
+        !onBehalf &&
         !rules.canSubmit(access, {
           cfpStatus: info.cfpStatus,
           submissionDeadline: info.submissionDeadline,
@@ -128,11 +194,15 @@ export class SubmissionsService {
         })
       ) {
         throw AppException.businessRule(
-          info.cfpStatus !== 'published'
-            ? "This conference isn't taking submissions: its Call for Papers isn't published."
-            : 'The submission deadline has passed.',
+          access.status === 'archived'
+            ? 'This conference is archived, so authors can no longer submit papers. A chair can still add a paper for you.'
+            : info.cfpStatus !== 'published'
+              ? "This conference isn't taking submissions: its Call for Papers isn't published."
+              : 'The submission deadline has passed.',
         );
       }
+
+      await this.refuseDuplicateTitle(tx, user, conferenceId, dto.title);
 
       const submission = await this.submissions.insert(tx, {
         conferenceId,
@@ -167,7 +237,7 @@ export class SubmissionsService {
         body: submission.title,
         conferenceId,
         submissionId: submission.id,
-        link: `/submissions/${pid}/chair`,
+        link: appPaths.chairPaper(ctx.conference.slug, pid),
       });
       await this.notifyCoAuthors(tx, ctx, added, user.id);
 
@@ -274,7 +344,7 @@ export class SubmissionsService {
     client: ClientInfo,
   ): Promise<SubmissionResponse> {
     return this.database.transaction(async (tx) => {
-      const { access } = await this.lock(tx, user, submissionId);
+      const { access, submission } = await this.lock(tx, user, submissionId);
       if (!rules.isOpenForChanges(access)) {
         throw AppException.businessRule('This paper can no longer be changed.');
       }
@@ -283,11 +353,21 @@ export class SubmissionsService {
           'Only the authors of this paper can change its details (a chair can until an author claims it).',
         );
       }
+      await this.refuseDuplicateTitle(
+        tx,
+        user,
+        submission.conferenceId,
+        dto.title,
+        submissionId,
+      );
       await this.submissions.update(tx, submissionId, {
         title: dto.title,
         abstract: dto.abstract,
         keywords: dto.keywords ?? [],
       });
+      if (dto.track) {
+        await this.submissions.setTrack(tx, [submissionId], dto.track);
+      }
       await this.record(
         tx,
         user,
@@ -309,7 +389,6 @@ export class SubmissionsService {
     authors: readonly AuthorDto[],
     client: ClientInfo,
   ): Promise<SubmissionResponse> {
-    const list = checkAuthors(authors);
     return this.database.transaction(async (tx) => {
       const { access, submission } = await this.lock(tx, user, submissionId);
       if (!rules.isOpenForChanges(access)) {
@@ -320,6 +399,9 @@ export class SubmissionsService {
           'Only the person who submitted this paper can change its authors (a chair can until an author claims it).',
         );
       }
+      const onBehalf =
+        (submission.details as Record<string, unknown>).onBehalf === true;
+      const list = checkAuthors(authors, { onBehalf });
       const added = await this.submissions.replaceAuthors(
         tx,
         submissionId,
@@ -331,8 +413,6 @@ export class SubmissionsService {
       ))!;
       const ctx = await this.context(tx, user, info, submissionId);
       await this.notifyCoAuthors(tx, ctx, added, user.id);
-      const onBehalf =
-        (submission.details as Record<string, unknown>).onBehalf === true;
       await this.emails.enqueue(
         tx,
         'paper_authors_updated',
@@ -569,6 +649,9 @@ export class SubmissionsService {
       const ctx = await this.context(tx, user, info, submissionId);
       const known = new Map<string, { email: string; name: string }>();
       for (const a of ctx.authors) {
+        if (!a.email) {
+          continue;
+        }
         known.set(a.email.trim().toLowerCase(), {
           email: a.email.trim(),
           name: a.name,
@@ -718,6 +801,35 @@ export class SubmissionsService {
   }
 
   /** The paper locked for a change, and the user's standing on it (404 if they can't see it). */
+  /**
+   * One paper per title in a conference (withdrawn papers aside): the same check as the New
+   * Submission page's warning, ignoring case, spaces and punctuation. Answers 409 with the title
+   * field named, so the form can show it there.
+   */
+  private async refuseDuplicateTitle(
+    tx: Tx,
+    user: AuthUser,
+    conferenceId: string,
+    title: string,
+    exceptId?: string,
+  ) {
+    const { found } = await this.submissions.duplicate(
+      tx,
+      conferenceId,
+      title,
+      user.id,
+      exceptId,
+    );
+    if (found) {
+      throw new AppException(
+        HttpStatus.CONFLICT,
+        ErrorCode.DUPLICATE_TITLE,
+        'A paper with this title is already submitted to this conference. Please use a different title.',
+        [{ field: 'title', errors: ['already used by another paper'] }],
+      );
+    }
+  }
+
   private async lock(tx: Tx, user: AuthUser, submissionId: string) {
     const submission = await this.submissions.findForUpdate(tx, submissionId);
     if (!submission) {
@@ -779,7 +891,7 @@ export class SubmissionsService {
         body: ctx.submission.title,
         conferenceId: ctx.conference.id,
         submissionId: ctx.submission.id,
-        link: `/submissions/${pid}/author`,
+        link: appPaths.authorPaper(ctx.conference.slug, pid),
       },
     );
   }

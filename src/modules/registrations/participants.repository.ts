@@ -150,7 +150,8 @@ export class ParticipantsRepository {
       ...r,
       authorEmails: authors
         .filter((a) => a.submissionId === r.id)
-        .map((a) => a.email.toLowerCase()),
+        // An author added without an email has nothing to match a participant on.
+        .flatMap((a) => (a.email ? [a.email.toLowerCase()] : [])),
     }));
   }
 
