@@ -9,6 +9,7 @@ import {
   EmailTransport,
   LogTransport,
   ResendTransport,
+  SmtpTransport,
 } from './email.transport.js';
 
 /**
@@ -23,12 +24,23 @@ import {
     {
       provide: EmailTransport,
       inject: [ConfigService],
-      useFactory: (config: ConfigService<Env, true>) =>
-        config.get('EMAIL_TRANSPORT', { infer: true }) === 'resend'
+      useFactory: (config: ConfigService<Env, true>) => {
+        const kind = config.get('EMAIL_TRANSPORT', { infer: true });
+        if (kind === 'smtp') {
+          return new SmtpTransport({
+            host: config.get('SMTP_HOST', { infer: true }) ?? '',
+            port: config.get('SMTP_PORT', { infer: true }),
+            secure: config.get('SMTP_SECURE', { infer: true }),
+            user: config.get('SMTP_USER', { infer: true }) ?? '',
+            pass: config.get('SMTP_PASS', { infer: true }) ?? '',
+          });
+        }
+        return kind === 'resend'
           ? new ResendTransport(
               config.get('RESEND_API_KEY', { infer: true }) ?? '',
             )
-          : new LogTransport(),
+          : new LogTransport();
+      },
     },
     EmailService,
     EmailQueueService,

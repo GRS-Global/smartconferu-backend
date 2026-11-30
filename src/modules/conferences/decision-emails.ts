@@ -18,11 +18,11 @@ export const DECISION_FALLBACKS: Record<
   conferenceApproved: {
     label: 'Conference approved',
     subject: '{{conference_acronym}} is approved',
-    body: '<p>Dear {{first_name}},</p><p>Your request to host {{conference_acronym}} ({{conference_name}}) on Smartconferu has been approved. Open your conference to add the call for papers, tracks, deadlines and reviewers:</p><p>{{dashboard_link}}</p>',
+    body: '<p>Dear {{first_name}},</p><p>Your request to host {{conference_acronym}} ({{conference_name}}) has been approved. Open your conference to add the call for papers, tracks, deadlines and reviewers:</p><p>{{dashboard_link}}</p>',
   },
   conferenceDeclined: {
     label: 'Conference request declined',
     subject: 'Your request for {{conference_acronym}}',
-    body: "<p>Dear {{first_name}},</p><p>Thank you for your interest in hosting {{conference_acronym}} on Smartconferu. We weren't able to approve the request:</p><p>“{{reason}}”</p><p>You can send a new request any time from My Conferences.</p>",
+    body: "<p>Dear {{first_name}},</p><p>Thank you for your interest in hosting {{conference_acronym}}. We weren't able to approve the request:</p><p>“{{reason}}”</p><p>You can send a new request any time from My Conferences.</p>",
   },
 };

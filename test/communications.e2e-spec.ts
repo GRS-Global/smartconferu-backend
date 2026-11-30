@@ -78,6 +78,15 @@ describe('Notifications, email templates, Email Logs and custom emails', () => {
     return { chair, admin, conferenceId };
   }
 
+  it('has no platform name in the default email templates', async () => {
+    const rows = await t.db.query(
+      `select key from email_templates
+       where label ~* 'smartconferu' or trigger_text ~* 'smartconferu'
+          or subject ~* 'smartconferu' or body ~* 'smartconferu'`,
+    );
+    expect(rows.rows).toEqual([]);
+  });
+
   describe('the bell', () => {
     it('pages my notifications newest first and marks them read', async () => {
       const me = await person();

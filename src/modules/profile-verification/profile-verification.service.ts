@@ -320,7 +320,7 @@ export class ProfileVerificationService {
             ? 'Your profile is verified'
             : 'Your profile could not be verified',
           body: outcome.approved
-            ? `${hi}<p>Good news: our team verified your Smartconferu profile. The green tick now shows next to your name.</p>${link}`
+            ? `${hi}<p>Good news: our team verified your profile. The green tick now shows next to your name.</p>${link}`
             : `${hi}<p>We could not verify your profile this time:</p><p>“${escapeHtml(outcome.reason)}”</p><p>You can update your profile and ask again.</p>${link}`,
         };
       });

@@ -10,7 +10,6 @@ import {
   emailTemplates,
 } from '../database/schema/index.js';
 import {
-  emailLogoUrl,
   frameEmail,
   htmlToText,
   renderTemplate,
@@ -77,17 +76,10 @@ interface Template {
  */
 @Injectable()
 export class EmailQueueService {
-  /** Public URL of the logo the emails carry (undefined on a private address). */
-  readonly logoUrl: string | undefined;
-
   /** EMAIL_ONLY_TO_ROLES (testing): the recipient types that are sent, lower case; null = everyone. */
   private readonly onlyTo: Set<string> | null;
 
   constructor(config: ConfigService<Env, true>) {
-    this.logoUrl = emailLogoUrl(
-      config.get('APP_URL', { infer: true }),
-      config.get('EMAIL_LOGO_URL', { infer: true }),
-    );
     const only = (config.get('EMAIL_ONLY_TO_ROLES', { infer: true }) ?? '')
       .split(',')
       .map((r) => r.trim().toLowerCase())
@@ -163,9 +155,8 @@ export class EmailQueueService {
           title: label,
           conferenceName: email.conference?.title,
           conferenceAcronym: email.conference?.acronym,
-          logoUrl: this.logoUrl,
         }),
-        text: `${htmlToText(body)}\n\n— The Smartconferu Team`,
+        text: htmlToText(body),
         replyTo:
           email.conference?.contactEmail &&
           VALID_EMAIL.test(email.conference.contactEmail)

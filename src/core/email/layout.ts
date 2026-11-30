@@ -21,7 +21,7 @@ const escape = (value: string) =>
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
 
-/** The Smartconferu email layout, as HTML and plain text. */
+/** The layout of the account emails (codes, links), as HTML and plain text: no logo, platform name, sign-off or footer. */
 export function renderEmail(content: EmailContent): EmailMessage {
   const paragraphs = content.paragraphs
     .map((p) => `<p>${escape(p)}</p>`)
@@ -45,9 +45,7 @@ export function renderEmail(content: EmailContent): EmailMessage {
     button +
     code +
     footnote +
-    '<p style="margin:24px 0 0;color:#64748B;font-size:13px">— The Smartconferu team</p>' +
     '</div>' +
-    '<p style="max-width:600px;margin:12px auto 0;text-align:center;color:#94A3B8;font-size:12px">Smartconferu · Conference Management System</p>' +
     '</body></html>';
 
   const text = [
@@ -56,7 +54,6 @@ export function renderEmail(content: EmailContent): EmailMessage {
     content.button ? `${content.button.label}: ${content.button.url}` : '',
     content.code ? `Your code: ${content.code}` : '',
     content.footnote ?? '',
-    '— The Smartconferu team',
   ]
     .filter(Boolean)
     .join('\n\n');

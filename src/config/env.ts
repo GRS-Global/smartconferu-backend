@@ -94,11 +94,22 @@ const envSchema = z.object({
   /** https://orcid.org, or https://sandbox.orcid.org for testing. */
   ORCID_ISSUER: z.url().default('https://orcid.org'),
 
-  /** `log` writes emails to the log instead of sending them (development and tests). */
-  EMAIL_TRANSPORT: z.enum(['resend', 'log']).default('log'),
-  RESEND_API_KEY: z.string().optional(),
   /**
-   * "Name <address>" or a bare address, e.g. "Smartconferu <no-reply@smartconferu.com>". Checked
+   * How emails go out: `smtp` (any SMTP server, e.g. Gmail), `resend` (Resend's HTTP API) or `log`
+   * (written to the log instead of sent: development and tests).
+   */
+  EMAIL_TRANSPORT: z.enum(['smtp', 'resend', 'log']).default('log'),
+  RESEND_API_KEY: z.string().optional(),
+  /** SMTP server (EMAIL_TRANSPORT=smtp). Gmail: smtp.gmail.com, port 587, SMTP_SECURE=false (STARTTLS). */
+  SMTP_HOST: z.string().trim().min(1).optional(),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  /** true = TLS from the first byte (port 465); false = STARTTLS after connecting (port 587). */
+  SMTP_SECURE: bool.default(false),
+  SMTP_USER: z.string().trim().min(1).optional(),
+  /** For Gmail an App Password (spaces do not matter). */
+  SMTP_PASS: z.string().min(1).optional(),
+  /**
+   * "Name <address>" or a bare address, e.g. "SmartCom <support@example.com>". Checked
    * here because the email provider refuses any other shape (every email would fail).
    */
   EMAIL_FROM: z
@@ -108,13 +119,7 @@ const envSchema = z.object({
       /^(?:[^<>@\s][^<>@]*\s)?<[^<>@\s]+@[^<>@\s]+\.[^<>@\s]+>$|^[^<>@\s]+@[^<>@\s]+\.[^<>@\s]+$/,
       'must be "Name <address@domain>" or "address@domain" (put the address in < > when there is a name)',
     )
-    .default('Smartconferu <no-reply@localhost.test>'),
-  /**
-   * Public URL of the logo shown at the top of emails. Empty: the app's own /smartconferu-lockup.png when
-   * APP_URL is a public address; on localhost / a private address the name is written out instead (a mail
-   * client cannot load an image from your computer).
-   */
-  EMAIL_LOGO_URL: z.url().optional(),
+    .default('no-reply@localhost.test'),
   /** Send the email queue from this process (off in tests, which send it on demand). */
   EMAIL_QUEUE_ENABLED: bool.default(true),
   /** How often the queue is checked for emails to send. */
@@ -202,6 +207,17 @@ export type Env = z.infer<typeof envSchema>;
 export function validateEnv(raw: Record<string, unknown>): Env {
   const result = envSchema
     .superRefine((env, ctx) => {
+      if (env.EMAIL_TRANSPORT === 'smtp') {
+        for (const name of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS'] as const) {
+          if (!env[name]) {
+            ctx.addIssue({
+              code: 'custom',
+              path: [name],
+              message: 'is required when EMAIL_TRANSPORT=smtp',
+            });
+          }
+        }
+      }
       if (env.EMAIL_TRANSPORT === 'resend' && !env.RESEND_API_KEY) {
         ctx.addIssue({
           code: 'custom',

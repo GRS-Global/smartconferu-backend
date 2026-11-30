@@ -125,7 +125,7 @@ export class EmailRecipientsService {
   }
 
   /**
-   * The "Welcome to Smartconferu" email for people just invited or added (as a reviewer, a
+   * The "Welcome" email for people just invited or added (as a reviewer, a
    * co-author) who have no account yet and were never welcomed, so someone added to ten papers is
    * welcomed once.
    */

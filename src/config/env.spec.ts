@@ -33,6 +33,24 @@ describe('validateEnv', () => {
     expect(env.REFRESH_COOKIE_SECURE).toBeUndefined();
   });
 
+  it('needs the SMTP server, user and password when emails go by SMTP', () => {
+    expect(() => validateEnv({ ...minimal, EMAIL_TRANSPORT: 'smtp' })).toThrow(
+      /SMTP_HOST/,
+    );
+    const env = validateEnv({
+      ...minimal,
+      EMAIL_TRANSPORT: 'smtp',
+      SMTP_HOST: 'smtp.gmail.com',
+      SMTP_USER: 'support@example.com',
+      SMTP_PASS: 'abcd efgh ijkl mnop',
+    });
+    expect(env).toMatchObject({
+      EMAIL_TRANSPORT: 'smtp',
+      SMTP_PORT: 587,
+      SMTP_SECURE: false,
+    });
+  });
+
   it('parses lists, numbers and booleans from strings', () => {
     const env = validateEnv({
       ...minimal,

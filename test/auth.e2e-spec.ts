@@ -120,7 +120,7 @@ describe('/api/v1/auth', () => {
         'Check your email to confirm your address.',
       );
       expect(lastEmail().subject).toBe(
-        'You already have a Smartconferu account',
+        'You already have an account',
       );
 
       const { rows } = await t.db.query('select count(*)::int as n from users');
