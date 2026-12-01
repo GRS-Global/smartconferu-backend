@@ -688,6 +688,8 @@ export class ReviewsRepository {
           details: submissions.details,
           status: submissions.status,
           outcome: submissions.outcome,
+          reviewRound: submissions.reviewRound,
+          reviewRoundVersion: submissions.reviewRoundVersion,
           conferenceId: submissions.conferenceId,
         },
         conference: {

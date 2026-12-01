@@ -4,6 +4,7 @@ import { ScreeningNoticeService } from './screening-notice.service.js';
 import { PaymentReceiptsService } from './payment-receipts.service.js';
 import { ScreeningRemindersService } from './screening/screening-reminders.service.js';
 import { RegistrationService } from './registration.service.js';
+import { ScreeningHooks } from './screening-hooks.js';
 import { ScreeningService } from './screening.service.js';
 import { AutoInitialCheckService } from './screening/auto-initial-check.service.js';
 import { SubmissionEmailsService } from './submission-emails.service.js';
@@ -26,6 +27,7 @@ import { SubmissionsService } from './submissions.service.js';
   providers: [
     SubmissionsRepository,
     SubmissionsService,
+    ScreeningHooks,
     ScreeningService,
     RegistrationService,
     PaymentReceiptsService,
@@ -41,6 +43,7 @@ import { SubmissionsService } from './submissions.service.js';
     SubmissionsService,
     SubmissionEmailsService,
     ScreeningService,
+    ScreeningHooks,
     PaymentReceiptsService,
     ScreeningRemindersService,
   ],

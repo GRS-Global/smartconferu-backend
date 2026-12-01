@@ -407,7 +407,15 @@ describe('Frontend connection helpers', () => {
         .get(`/conferences/${conf.slug}/review-board`)
         .expect(200);
       expect(empty.body.papers).toEqual([
-        { submissionId: paper.id, assignments: [], pending: [] },
+        {
+          submissionId: paper.id,
+          assignments: [],
+          pending: [],
+          reviewRound: 1,
+          reviewRoundVersion: null,
+          roundPending: false,
+          rounds: [],
+        },
       ]);
 
       const reviewer = await person({

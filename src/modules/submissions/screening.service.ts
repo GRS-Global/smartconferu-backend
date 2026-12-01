@@ -18,6 +18,7 @@ import type {
   ScreeningSettingsResponse,
   UpdateScreeningSettingsDto,
 } from './dto/screening.dto.js';
+import { ScreeningHooks } from './screening-hooks.js';
 import { ScreeningNoticeService } from './screening-notice.service.js';
 import { AutoInitialCheckService } from './screening/auto-initial-check.service.js';
 import { validateScreeningRecord } from './screening/screening-record.js';
@@ -46,6 +47,7 @@ export class ScreeningService {
     private readonly autoCheck: AutoInitialCheckService,
     private readonly audit: AuditService,
     private readonly plan: PlanService,
+    private readonly hooks: ScreeningHooks,
   ) {}
 
   // Settings --------------------------------------------------------------------------------------
@@ -221,6 +223,8 @@ export class ScreeningService {
           [String(version)]: own,
         },
       });
+      // A revised paper may now have cleared its checks: its next review round can start.
+      await this.hooks.afterScreening(tx, submissionId, user);
       return this.papers.view(tx, user, submissionId);
     });
   }
@@ -320,6 +324,7 @@ export class ScreeningService {
         },
         tx,
       );
+      await this.hooks.afterScreening(tx, submissionId, user);
       return this.papers.view(tx, user, submissionId);
     });
   }

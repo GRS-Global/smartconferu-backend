@@ -43,11 +43,13 @@ import type {
   SaveReviewResponse,
 } from './dto/review.dto.js';
 import { ReviewEmailsService } from './review-emails.service.js';
+import { ReviewRoundsRepository } from './review-rounds.repository.js';
 import {
   summarize,
   toAssignment,
   toAuthorReviews,
   toPending,
+  toRound,
   toReview,
 } from './review.mapper.js';
 import {
@@ -109,6 +111,7 @@ export class ReviewsService {
     private readonly reviewEmails: ReviewEmailsService,
     private readonly audit: AuditService,
     private readonly rag: PaperRagService,
+    private readonly rounds: ReviewRoundsRepository,
   ) {}
 
   // Reading -----------------------------------------------------------------------------------
@@ -127,12 +130,21 @@ export class ReviewsService {
       submissionId,
       executor,
     );
+    const round = (await this.rounds.stateOf(executor, [submissionId])).get(
+      submissionId,
+    ) ?? { reviewRound: 1, reviewRoundVersion: null, roundPending: false };
+    const finished =
+      (await this.rounds.roundsOf(executor, [submissionId])).get(
+        submissionId,
+      ) ?? [];
     if (rules.canManageReviews(access)) {
       const bundles = await this.reviews.assignmentsOf(executor, {
         submissionId,
       });
       return {
         submissionId,
+        ...round,
+        rounds: finished.map((r) => toRound(r, null)),
         view: 'chair',
         assignments: bundles.map((b) =>
           toAssignment(b, b.assignment.reviewerId === user.id ? access : null),
@@ -147,6 +159,8 @@ export class ReviewsService {
     if (rules.isAuthorOf(access)) {
       return {
         submissionId,
+        ...round,
+        rounds: [],
         view: 'author',
         assignments: [],
         pending: [],
@@ -162,6 +176,8 @@ export class ReviewsService {
     });
     return {
       submissionId,
+      ...round,
+      rounds: finished.map((r) => toRound(r, user.id)),
       view: 'reviewer',
       assignments: own.map((b) => toAssignment(b, access)),
       pending: [],
@@ -187,10 +203,19 @@ export class ReviewsService {
       this.reviews.assignmentsOfConference(db, conferenceId),
       this.reviews.pendingOfConference(db, conferenceId),
     ]);
+    const [states, finished] = await Promise.all([
+      this.rounds.stateOf(db, ids),
+      this.rounds.roundsOf(db, ids),
+    ]);
     return {
       conferenceId,
       papers: ids.map((submissionId) => ({
         submissionId,
+        reviewRound: states.get(submissionId)?.reviewRound ?? 1,
+        reviewRoundVersion:
+          states.get(submissionId)?.reviewRoundVersion ?? null,
+        roundPending: states.get(submissionId)?.roundPending ?? false,
+        rounds: (finished.get(submissionId) ?? []).map((r) => toRound(r, null)),
         assignments: assignments
           .filter((b) => b.assignment.submissionId === submissionId)
           .map((b) => toAssignment(b, null)),
@@ -231,6 +256,8 @@ export class ReviewsService {
         Object.assign(toAssignment(bundle, access), {
           paper: {
             id: row.submission.id,
+            round: row.submission.reviewRound,
+            paperVersion: row.submission.reviewRoundVersion,
             paperId: paperId(row.conference.acronym, row.submission.paperNo),
             title: row.submission.title,
             abstract: row.submission.abstract,
@@ -330,7 +357,19 @@ export class ReviewsService {
         color: type?.color ?? null,
       };
     }
+    const roundState = (
+      await this.rounds.stateOf(db, [bundle.assignment.submissionId])
+    ).get(bundle.assignment.submissionId);
+    const earlier =
+      (await this.rounds.roundsOf(db, [bundle.assignment.submissionId])).get(
+        bundle.assignment.submissionId,
+      ) ?? [];
     return {
+      round: roundState?.reviewRound ?? 1,
+      paperVersion: roundState?.reviewRoundVersion ?? null,
+      previousRounds: earlier.map((r) =>
+        toRound(r, bundle.assignment.reviewerId),
+      ),
       form: Array.isArray(form.sections) ? form : null,
       instructions: {
         text: typeof instructions.text === 'string' ? instructions.text : '',
@@ -472,6 +511,16 @@ export class ReviewsService {
             }),
           );
         }
+      }
+      // The first reviewers on the paper: round 1 reviews the version that exists now.
+      if (submission.reviewRoundVersion === null && now.length > 0) {
+        const version = await this.submissions.paperVersionCount(
+          tx,
+          submissionId,
+        );
+        await this.submissions.update(tx, submissionId, {
+          reviewRoundVersion: version || null,
+        });
       }
       for (const member of later) {
         await this.reviews.upsertPending(tx, {

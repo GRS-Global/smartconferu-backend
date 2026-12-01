@@ -538,6 +538,9 @@ describe('Peer review and decisions', () => {
         form: null,
         instructions: { text: '', mode: 'html', pdf: null },
         decision: null,
+        round: 1,
+        paperVersion: null,
+        previousRounds: [],
       });
       await as(s.chair.token)
         .patch(`/conferences/${s.conferenceId}/settings`, {

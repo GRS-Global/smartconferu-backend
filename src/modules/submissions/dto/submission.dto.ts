@@ -533,6 +533,11 @@ export class PaperFileResponse {
   @ApiProperty({ nullable: true, type: Number }) sizeBytes: number | null;
   @ApiProperty() uploadedAt: string;
   @ApiProperty({
+    description:
+      "The file was added by a chair of the conference on the authors' behalf (e.g. the revised paper after a Revision), not by an author. Chairs and authors only.",
+  })
+  addedByChair: boolean;
+  @ApiProperty({
     nullable: true,
     type: 'object',
     additionalProperties: true,

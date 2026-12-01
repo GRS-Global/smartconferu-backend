@@ -69,6 +69,12 @@ export const submissions = pgTable(
     ),
     notifiedNote: text('notified_note'),
     notifiedAt: timestamptz('notified_at'),
+    /** The review round the paper is in: 1, then 2 ... each time a revised version goes back to the reviewers. */
+    reviewRound: integer('review_round').notNull().default(1),
+    /** The paper version the current round reviews (null: no reviewer was ever given the paper). */
+    reviewRoundVersion: integer('review_round_version'),
+    /** A new version arrived after a Revision decision: it is being screened, and the next round starts when it clears. */
+    roundPending: boolean('round_pending').notNull().default(false),
     withdrawnAt: timestamptz('withdrawn_at'),
     withdrawnBy: text('withdrawn_by'),
     submittedAt: timestamptz('submitted_at').notNull().defaultNow(),

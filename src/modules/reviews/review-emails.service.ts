@@ -81,6 +81,28 @@ export class ReviewEmailsService {
     }));
   }
 
+  /** "Revised paper to review": the reviewers of the earlier version get the new version for a new round. */
+  revised(
+    ctx: PaperContext,
+    reviewers: readonly { person: Person; dueAt: Date | null }[],
+    version: number,
+  ): TemplateEmail[] {
+    return reviewers.map(({ person, dueAt }) => ({
+      ...this.base(ctx),
+      template: 'reviewRevisedPaper',
+      recipientType: 'Reviewer',
+      to: person,
+      values: {
+        first_name: firstName(person.name, person.email),
+        paper_title: ctx.submission.title,
+        submission_id: this.pid(ctx),
+        paper_version: version,
+        review_deadline: emailDate(dueAt) || 'the date the chair set',
+        review_link: this.reviewerLink(ctx),
+      },
+    }));
+  }
+
   /** "Removed from your queue": a chair took the paper back before the review was sent. */
   removed(ctx: PaperContext, reviewer: Person): TemplateEmail {
     return {

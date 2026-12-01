@@ -74,6 +74,19 @@ export class AssignReviewersDto {
   dueDate?: string | null;
 }
 
+export class StartRoundDto {
+  @ApiPropertyOptional({
+    nullable: true,
+    type: String,
+    example: '2027-03-31',
+    description:
+      "The review deadline of the new round (end of that day, UTC). Without it: the conference's review days from today.",
+  })
+  @IsOptional()
+  @Matches(DATE, { message: 'dueDate must be a date (YYYY-MM-DD)' })
+  dueDate?: string | null;
+}
+
 export class RespondToAssignmentDto {
   @ApiProperty({
     description: 'true to accept the paper, false to decline it.',
@@ -340,7 +353,87 @@ export class ReviewSummary {
   complete: boolean;
 }
 
+/** A review as it was when its round ended. */
+export class RoundReviewSnapshotResponse {
+  @ApiProperty() status: string;
+  @ApiProperty({ nullable: true, type: Number }) score: number | null;
+  @ApiProperty({ nullable: true, type: String }) confidence: string | null;
+  @ApiProperty({ nullable: true, type: String }) recommendation: string | null;
+  @ApiProperty({ nullable: true, type: String }) commentsToAuthor:
+    string | null;
+  @ApiProperty({ nullable: true, type: String }) commentsToChair: string | null;
+  @ApiProperty({ type: 'object', additionalProperties: true })
+  answers: Record<string, unknown>;
+  @ApiProperty({ nullable: true, type: String, format: 'date-time' })
+  submittedAt: string | null;
+}
+
+/** One reviewer's part in a finished round. */
+export class RoundReviewerResponse {
+  @ApiProperty({ format: 'uuid' }) reviewerId: string;
+  @ApiProperty() name: string;
+  @ApiProperty({ nullable: true, type: String }) email: string | null;
+  @ApiProperty({ enum: assignmentStatus.enumValues })
+  assignmentStatus: string;
+  @ApiProperty({ nullable: true, type: String, format: 'date-time' })
+  dueAt: string | null;
+  @ApiProperty({ nullable: true, type: RoundReviewSnapshotResponse })
+  review: RoundReviewSnapshotResponse | null;
+}
+
+/** A finished review round of a paper (read only). */
+export class ReviewRoundResponse {
+  @ApiProperty({ example: 1 }) round: number;
+  @ApiProperty({ nullable: true, type: Number }) paperVersion: number | null;
+  @ApiProperty({ nullable: true, type: String, format: 'date-time' })
+  startedAt: string | null;
+  @ApiProperty({ format: 'date-time' }) endedAt: string;
+  @ApiProperty({ nullable: true, enum: decisionOutcome.enumValues })
+  outcome: DecisionOutcome | null;
+  @ApiProperty({ nullable: true, type: String }) decisionLabel: string | null;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    description: "The chair's note with the decision (chairs only).",
+  })
+  decisionNote: string | null;
+  @ApiProperty({ nullable: true, type: Number }) averageScore: number | null;
+  @ApiProperty({ description: 'Reviews that were sent in this round.' })
+  submitted: number;
+  @ApiProperty({ type: [RoundReviewerResponse] })
+  reviewers: RoundReviewerResponse[];
+}
+
+/** What a chair's "send to the earlier reviewers" did. */
+export class RoundStartResponse {
+  @ApiProperty() round: number;
+  @ApiProperty() paperVersion: number;
+  @ApiProperty() sent: { reviewerId: string; name: string }[];
+  @ApiProperty() skipped: {
+    reviewerId: string;
+    name: string;
+    reason: string;
+  }[];
+}
+
 export class PaperReviewsResponse {
+  @ApiProperty({
+    description: 'The review round the paper is in (1, then 2 ...).',
+  })
+  reviewRound: number;
+  @ApiProperty({ nullable: true, type: Number })
+  reviewRoundVersion: number | null;
+  @ApiProperty({
+    description:
+      'A revised version is being screened: the next round starts when it clears.',
+  })
+  roundPending: boolean;
+  @ApiProperty({
+    type: [ReviewRoundResponse],
+    description:
+      'The finished rounds, oldest first (chairs: all; reviewers: their own part).',
+  })
+  rounds: ReviewRoundResponse[];
   @ApiProperty({ format: 'uuid' }) submissionId: string;
   @ApiProperty({ enum: ['chair', 'reviewer', 'author'] })
   view: 'chair' | 'reviewer' | 'author';
@@ -366,6 +459,16 @@ export class PaperReviewsResponse {
 
 export class ReviewPaperSummary {
   @ApiProperty({ format: 'uuid' }) id: string;
+  @ApiProperty({
+    description: 'The review round the paper is in (1, then 2 ...).',
+  })
+  round: number;
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description: 'The version this round reviews.',
+  })
+  paperVersion: number | null;
   @ApiProperty({ example: 'ICX-12' }) paperId: string;
   @ApiProperty() title: string;
   @ApiProperty() abstract: string;
@@ -384,6 +487,11 @@ export class ReviewPaperSummary {
 /** One paper's reviewers on the chair's review board. */
 export class ReviewBoardPaperResponse {
   @ApiProperty({ format: 'uuid' }) submissionId: string;
+  @ApiProperty() reviewRound: number;
+  @ApiProperty({ nullable: true, type: Number })
+  reviewRoundVersion: number | null;
+  @ApiProperty() roundPending: boolean;
+  @ApiProperty({ type: [ReviewRoundResponse] }) rounds: ReviewRoundResponse[];
   @ApiProperty({
     type: [AssignmentResponse],
     description:
@@ -484,6 +592,21 @@ export class ReviewFormResponse {
       'The decision the chair has sent to the authors (reviewers hear it when the authors do); null before.',
   })
   decision: SentDecisionResponse | null;
+  @ApiProperty({
+    description: 'The review round of this assignment (1, 2 ...).',
+  })
+  round: number;
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description: 'The version of the paper this round reviews.',
+  })
+  paperVersion: number | null;
+  @ApiProperty({
+    type: [ReviewRoundResponse],
+    description: "The reviewer's own part in the earlier rounds (read only).",
+  })
+  previousRounds: ReviewRoundResponse[];
 }
 
 export class RequestExtensionDto {

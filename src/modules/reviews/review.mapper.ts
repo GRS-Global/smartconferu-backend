@@ -6,8 +6,13 @@ import type {
   DecisionTypeResponse,
   PendingAssignmentResponse,
   ReviewResponse,
+  ReviewRoundResponse,
   ReviewSummary,
 } from './dto/review.dto.js';
+import type {
+  RoundBundle,
+  ReviewSnapshot,
+} from './review-rounds.repository.js';
 import type {
   AssignmentBundle,
   DecisionTypeRow,
@@ -75,6 +80,66 @@ export function toAssignment(
           ? rules.canEditOwnReview(access)
           : rules.canWriteReview(access) && rules.canEditOwnReview(access)),
     },
+  };
+}
+
+/**
+ * A finished round. A chair sees everyone's part and the decision note; a reviewer only their own part
+ * (`onlyReviewer`) and no note.
+ */
+export function toRound(
+  b: RoundBundle,
+  onlyReviewer: string | null,
+): ReviewRoundResponse {
+  const parts = b.reviewers.filter(
+    (r) => onlyReviewer === null || r.row.reviewerId === onlyReviewer,
+  );
+  const sent = parts.flatMap((r) => {
+    const review = r.row.review as ReviewSnapshot | null;
+    return review?.status === 'submitted' &&
+      r.row.assignmentStatus !== 'declined' &&
+      r.row.assignmentStatus !== 'removed'
+      ? [review]
+      : [];
+  });
+  const scores = sent
+    .map((r) => r.score)
+    .filter((s): s is number => typeof s === 'number');
+  return {
+    round: b.round.round,
+    paperVersion: b.round.paperVersion,
+    startedAt: iso(b.round.startedAt),
+    endedAt: b.round.endedAt.toISOString(),
+    outcome: b.round.outcome,
+    decisionLabel: b.decisionLabel,
+    decisionNote: onlyReviewer === null ? b.round.decisionNote : null,
+    averageScore: scores.length
+      ? Math.round((scores.reduce((a, c) => a + c, 0) / scores.length) * 10) /
+        10
+      : null,
+    submitted: sent.length,
+    reviewers: parts.map((r) => {
+      const review = r.row.review as ReviewSnapshot | null;
+      return {
+        reviewerId: r.row.reviewerId,
+        name: r.name,
+        email: onlyReviewer === null ? r.email : null,
+        assignmentStatus: r.row.assignmentStatus,
+        dueAt: iso(r.row.dueAt),
+        review: review
+          ? {
+              status: review.status,
+              score: review.score,
+              confidence: review.confidence,
+              recommendation: review.recommendation,
+              commentsToAuthor: review.commentsToAuthor,
+              commentsToChair: review.commentsToChair,
+              answers: review.answers,
+              submittedAt: review.submittedAt,
+            }
+          : null,
+      };
+    }),
   };
 }
 

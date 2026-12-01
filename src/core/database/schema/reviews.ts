@@ -4,6 +4,7 @@ import {
   check,
   date,
   index,
+  integer,
   jsonb,
   pgTable,
   smallint,
@@ -136,6 +137,54 @@ export const reviews = pgTable(
       sql`${t.recommendation} in ('accept', 'revise', 'reject')`,
     ),
   ],
+);
+
+/**
+ * A finished review round of a paper (round 1 ended when the chair asked for a revision, and so on): the version that was
+ * reviewed and the decision that closed it. The reviewers' work of that round is in `review_round_reviews`; the live
+ * assignments and reviews always hold the current round only.
+ */
+export const reviewRounds = pgTable(
+  'review_rounds',
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    submissionId: uuid('submission_id')
+      .notNull()
+      .references(() => submissions.id, { onDelete: 'cascade' }),
+    round: integer().notNull(),
+    paperVersion: integer('paper_version'),
+    startedAt: timestamptz('started_at'),
+    endedAt: timestamptz('ended_at').notNull().defaultNow(),
+    outcome: decisionOutcome(),
+    decisionTypeId: uuid('decision_type_id').references(
+      () => decisionTypes.id,
+      { onDelete: 'set null' },
+    ),
+    decisionNote: text('decision_note'),
+  },
+  (t) => [
+    unique('review_rounds_submission_round_key').on(t.submissionId, t.round),
+  ],
+);
+
+/** One reviewer's part in a finished round: the state of their assignment and a copy of their review (read only). */
+export const reviewRoundReviews = pgTable(
+  'review_round_reviews',
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    roundId: uuid('round_id')
+      .notNull()
+      .references(() => reviewRounds.id, { onDelete: 'cascade' }),
+    reviewerId: uuid('reviewer_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    assignmentStatus: text('assignment_status').notNull(),
+    assignedAt: timestamptz('assigned_at'),
+    dueAt: timestamptz('due_at'),
+    /** The review as it was (score, recommendation, comments, answers ...), or null when none was written. */
+    review: jsonb(),
+  },
+  (t) => [index('review_round_reviews_round_idx').on(t.roundId)],
 );
 
 /** Every decision ever recorded on a submission, newest last. */

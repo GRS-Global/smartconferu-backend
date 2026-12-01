@@ -11,8 +11,26 @@ export class ChairOverviewPaperResponse extends SubmissionResponse {
   })
   reviewersAssigned: number;
 
-  @ApiProperty({ description: 'Reviews sent.' })
+  @ApiProperty({ description: 'Reviews sent (in the current round).' })
   reviewsReceived: number;
+
+  @ApiProperty({
+    description: 'The review round the paper is in (1, then 2 ...).',
+  })
+  reviewRound: number;
+
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description: 'The version of the paper the current round reviews.',
+  })
+  reviewRoundVersion: number | null;
+
+  @ApiProperty({
+    description:
+      'A revised version is being screened: the paper is not in peer review until it clears and the next round starts.',
+  })
+  roundPending: boolean;
 
   @ApiProperty({
     nullable: true,
