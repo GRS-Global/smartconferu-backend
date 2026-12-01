@@ -373,67 +373,123 @@ How it works:
 **Conference settings** (`PATCH /conferences/{id}`, chairs): `registrationUrl` (where authors of
 accepted papers register and pay), `participantRegistrationUrl` (for participants without a paper;
 shown for reference only), `registrationDeadline` and `currency` (ISO 4217, e.g. `INR`; sent in any
-case). Amounts are kept without a currency, so the currency can't change once any amount is recorded
-(422). **Acceptances can't be sent without `registrationUrl`** (422); the acceptance email fills in
-`{{registration_link}}` and `{{registration_deadline}}`.
+case). An amount recorded without its own currency is in the conference's, so the currency can't
+change once such an amount exists (422). **Acceptances can't be sent without `registrationUrl`**
+(422); the acceptance email fills in `{{registration_link}}` and `{{registration_deadline}}`.
 
-**Paper registration**: a chair records it by hand, per accepted paper (decision `accept` or
-`registered`): `PUT /submissions/{id}/registration` with `payment` (`not_paid` | `paid` | `waived`),
-the payment details `amount`, `method` (`bank_transfer` | `online` | `card` | `cash` | `other`),
-`paidOn`, `transactionRef`, `payerName`, plus `attendance` (`physical` | `virtual` | `null` = not known
-yet), `presenterEmail` (one of the paper's authors, or `null`) and a private `note`. Every field is
-sent each time.
+**Paper attendance**: a chair records it by hand, per accepted paper (decision `accept` or
+`registered`): `PUT /submissions/{id}/registration` with `attendance` (`physical` | `virtual` |
+`null` = not known yet), `presenterEmail` (one of the paper's authors, or `null`) and a private
+`note`. Kept in `submission_registrations`, one row per paper; the presenter is kept by email, so
+editing the author list never loses it. The paper (and the chair's list) carries `registration`:
+chairs see it while the paper is accepted; authors once told it is accepted, without the note. A
+paper no longer accepted keeps its row, hidden. No email is sent. **Payments are not on the paper:**
+every author pays on their own (below).
 
-- **Payment rules** (`submissions/payment.ts`, shared by papers, participants and the import): Paid
-  needs an amount (> 0, 2 decimals) and a conference currency; the details are allowed only when
-  Paid (send `null` otherwise); the payment date can't be in the future (one day of slack) or before
-  2000.
-- Kept in `submission_registrations`, one row per paper (`registration.service.ts`). A paper
-  without a row is "not paid", attendance not known. The presenter is kept by email, so editing
-  the author list never loses it.
-- The paper (and the chair's list) carries `registration` (with `currency` and `receipt`): chairs see
-  it while the paper is accepted; authors once they were told it is accepted, without the note;
-  reviewers never. A paper no longer accepted keeps its row, hidden; it shows again if accepted
-  again. Withdrawn papers and papers not accepted are refused (422).
-- No email is sent.
+**Registrations and payments** (`modules/registrations`, chairs only, `canManageParticipants`):
+`conference_participants`, one record per person with their own payment. `category` is:
 
-**Receipts** (PDF, JPG, PNG or WebP, 10 MB, checked by their first bytes): chairs upload with
-`POST /submissions/{id}/registration/receipt` (multipart `file`; the fee must be Paid; replaces the
-current one) and remove with `DELETE …/receipt`. `GET …/receipt` downloads it: chairs, and authors
-once told the paper is accepted. A fee that stops being Paid loses its receipt. Old files stay in
-storage (`…/registration/receipt-{id}.{ext}` in the paper's folder).
+- `author`: an author (main or co-author) of an accepted paper, linked by `submissionId`; a paper
+  with five authors has five records, all under the same paper id. `authorId` is the author line
+  (matched by email; null when not on the list, `onAuthorList: false` flags it).
+- `standard` / `student`: a participant without a paper.
 
-**Participants** (`modules/registrations`, chairs only, `canManageParticipants`): people registered on
-the conference's site without a paper of their own. `category` is `standard`, `student` or
-`co_author`; a co-author is linked to an accepted paper by `submissionId` (`onAuthorList: false` flags
-an email that isn't on that paper's author list). Each has name, email, affiliation, country,
-attendance, a note and the same payment fields and rules.
+Each record has name, email, affiliation, country, attendance, `registered` (yes/no, as the chair
+records it), the payment (`payment` `not_paid` | `paid` | `waived`, `amount`, `currency` (null: the
+conference's), `method` (the form offers `online` | `offline`; `bank_transfer` | `card` | `cash` |
+`other` come from older records and imports), `paidOn`, `transactionRef`, `payerName`), the
+`signatureId` printed on its receipt (the conference's signature library; null: its default) and a
+private note.
 
-- `GET|POST /conferences/{id}/participants`, `PUT|DELETE …/participants/{participantId}`, and
-  `POST|DELETE|GET …/participants/{participantId}/receipt`.
-- One email per conference (case-insensitive), or one per paper for co-authors (409 otherwise).
-- The paper page shows its co-author participants (`participants`): chairs see all while the paper
-  is accepted; an author only their own, once told it is accepted.
-  `GET /submissions/{id}/participants/{participantId}/receipt` lets them download their receipt.
-- Kept in `conference_participants`; filters and the CSV export are done in the browser.
+- `GET|POST /conferences/{id}/participants`, `PUT|DELETE …/participants/{participantId}`.
+- **Payment rules** (`submissions/payment.ts`, shared with the import): Paid needs an amount (> 0,
+  2 decimals) and a currency (its own or the conference's); the details are allowed only when Paid;
+  the payment date can't be in the future (one day of slack) or before 2000.
+- One email per conference (case-insensitive), or one per paper for authors (409 otherwise).
+- **Receipt number:** the first time a fee is recorded as Paid it gets the conference's next number
+  (1, 2, 3…, `receiptNo`), under an advisory lock so two at once never clash. It never changes, even
+  if the fee stops being Paid and is paid again.
+- The paper page shows its authors' records (`participants`, with `receiptNo`, `receiptSentAt` and
+  the `participation` form in short): chairs see all while the paper is accepted; an author only
+  their own, once told it is accepted.
+- **Attached files** (proof of payment; PDF, JPG, PNG or WebP, 10 MB): `POST|DELETE|GET
+  …/participants/{participantId}/receipt` (the fee must be Paid; a fee that stops being Paid loses
+  it); the author downloads theirs with `GET /submissions/{id}/participants/{participantId}/receipt`.
+
+**Registration settings** (`GET|PUT /conferences/{id}/registration-settings`, chairs;
+`registration_settings`, defaults until the first save): `organiserName` and `organiserLogoId` (a
+picture of the conference's certificate picture library; both null: no organiser block),
+`participationFormOpen`, and `activeDesignId` (read only: the receipt design in use).
+
+**Receipt designs** (`receipt_designs`, chairs): made in the web app's design studio (the one certificates
+use); `design` is the studio's JSON document (paper and orientation, A5 landscape by default; elements whose
+text uses receipt fields such as `{{receiptNo}}` and `{{amountInWords}}`; picture slots `slot:signature`,
+`slot:organiserLogo`, `slot:conferenceLogo` filled per receipt), `templateKey` the built-in template it started
+from (10 in the web app: classic, modern, minimal, corporate, elegant, bold-band, ticket-stub,
+registration-summary, academic, soft; no products or quantities).
+
+- `GET|POST /conferences/{id}/receipt-designs`, `PATCH|DELETE …/receipt-designs/{designId}`,
+  `POST …/receipt-designs/{designId}/use`. The first design of a conference is the one in use; the web app
+  makes the conference's Default (Classic) design on the first visit. The design in use can't be deleted (422).
+  A document is at most 2 MB and must have an `elements` list.
+- Every receipt (preview, PDF, emailed link) is drawn with the design in use: the receipt data carries it as
+  `design` (null while none was made: the web app draws Classic).
+- Activity Logs: a design added, renamed, deleted or put in use (the studio's autosaves are not logged).
+
+**Receipts** are drawn by the web app with the design in use from
+`GET …/participants/{participantId}/receipt-data` (chairs) or
+`GET /submissions/{id}/participants/{participantId}/receipt-data` (chairs, and that author): number,
+date (the payment date), amount, currency, `amountInWords` ("Two Hundred And Sixty"; lakh and crore
+for INR), method label, reference, the name printed (the participation form's receipt name, else the
+payer, else the person), paper id and title, the conference (title, acronym, dates, venue, logo
+path), the organiser, the signature, the registration category and attendance, and the design in use. Only a
+Paid fee with a number has one (404 otherwise).
+
+- **Send** (`POST /conferences/{id}/receipts/send` `{ participantIds }`, at most 500): one email per
+  receipt ("Your payment receipt: APME 2026 receipt no. 12") with a link to `<APP_URL>/receipt/<token>`;
+  the random `receiptToken` is made on the first send and kept. The web app reads it with the public
+  `GET /receipts/{token}`. Fees that aren't Paid are listed in `notSent` with the reason.
+
+**Participation form** (`participation_forms`, one per author record): once the chair opened it, an
+author whose own fee is Paid or Waived fills it in on their paper page.
+
+- `GET /submissions/{id}/participation`: `open`, `canFill` and the `reason` when they can't, the
+  paper id and title, the conference year and dates, a `prefill` from the author line and the `form`
+  as sent.
+- `PUT /submissions/{id}/participation` (multipart): `mode` (`physical` | `virtual` = Digital),
+  `conferenceDate` (within the conference's dates), `fullName`, `email`, `organization`,
+  `designation`, `country`, `contactNumber`, `receiptName`, `travellingFrom` (Physical only) and
+  `photo` (JPG, PNG or WebP, 25 MB; needed the first time). It can be changed later. It sets the
+  record's attendance; `receiptName` is printed on the receipt.
+- `GET /submissions/{id}/participation/photo` (the author); chairs read every form with
+  `GET …/participants/{participantId}/participation` and `…/participation/photo`.
 
 **Excel / CSV import** (`POST /conferences/{id}/registrations/import`, chairs): the browser reads
 the sheet and sends `{ kind, rows, apply }`. `rows` holds cell text keyed by column (at most 2,000;
-request bodies may be up to 2 MB).
+request bodies may be up to 3 MB).
 
-- `kind: "papers"`: `paperId` (`ICX-12`, `12` or `#12`), `payment`, `amount`, `method`, `paidOn`,
-  `transactionRef`, `payerName`, `note`. Matched by paper id; the paper must be accepted.
-- `kind: "participants"`: `category`, `name`, `email`, `affiliation`, `country`, `attendance`,
-  `paperId` (co-authors) and the payment columns. Matched by email (and paper for co-authors).
-- Everyday words are accepted ("Not paid", "UPI", "Digital", "Co-author"…), dates as YYYY-MM-DD or
-  DD/MM/YYYY, amounts with a currency sign or thousands separators. An amount that could be read
-  two ways ("1,50", "1.250,00") is an error, never guessed. A column left out keeps its value.
+- Columns: `category`, `paperId` (authors: `ICX-12`, `12` or `#12`), `name`, `email`,
+  `affiliation`, `country`, `attendance`, `registered` (Yes / No), `payment`, `amount`, `currency`,
+  `method`, `paidOn`, `transactionRef`, `payerName`, `note`. Matched by email, and by paper for
+  authors. `kind: "papers"` is the same with Author as the category when the sheet has none; an
+  author's name comes from the author list when the sheet has none.
+- Everyday words are accepted ("Not paid", "UPI", "Offline", "Digital", "Co-author"…), dates as
+  YYYY-MM-DD or DD/MM/YYYY, amounts with a currency sign or thousands separators. An amount that
+  could be read two ways ("1,50", "1.250,00") is an error, never guessed. A column left out keeps
+  its value; `registered` left out is Yes for a paid or waived fee.
 - `apply: false` is the preview: every row comes back as `new`, `update` (with each change
   `from` → `to`), `unchanged` or `error` (with reasons), plus warnings. `apply: true` saves all rows in
-  one transaction, or none while any row has an error (`applied: false`).
+  one transaction, or none while any row has an error (`applied: false`). A fee that becomes Paid
+  gets its receipt number.
 
-**Activity Logs**: payment changes (with amount and method), receipts, participant changes and
-each import (module "Registration" or "Participants"; changes from an import say so).
+**Activity Logs**: attendance, record changes (with amount and method), attached files, imports,
+receipts sent, registration settings and participation forms (module "Registration" or
+"Participants"; changes from an import say so).
+
+**Migration 0033** moved each paper-level payment to one of its authors (the presenter, else the
+corresponding author, else the first with an email), turned co-author participants into author
+records, numbered every paid fee in payment order and dropped the payment columns from
+`submission_registrations`.
 
 ## Notifications and live events (core/notifications, core/realtime, modules/notifications)
 

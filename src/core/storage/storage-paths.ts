@@ -31,6 +31,9 @@ export const storagePaths = {
 
   certificateSignature: (conferenceId: string, id: string, ext: string) =>
     `conferences/${conferenceId}/certificates/signatures/${id}.${ext}`,
+  /** A signature printed on the conference's payment receipts. */
+  receiptSignature: (conferenceId: string, id: string, ext: string) =>
+    `conferences/${conferenceId}/receipts/signatures/${id}.${ext}`,
   certificatePicture: (conferenceId: string, id: string, ext: string) =>
     `conferences/${conferenceId}/certificates/pictures/${id}.${ext}`,
 
@@ -67,4 +70,12 @@ export const storagePaths = {
     ext: string,
   ) =>
     `conferences/${conferenceId}/participants/${participantId}/receipt-${id}.${ext}`,
+  /** An author's participation-form photograph (every upload is kept). */
+  participationPhoto: (
+    conferenceId: string,
+    participantId: string,
+    id: string,
+    ext: string,
+  ) =>
+    `conferences/${conferenceId}/participants/${participantId}/photo-${id}.${ext}`,
 };

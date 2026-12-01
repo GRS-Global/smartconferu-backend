@@ -1,4 +1,5 @@
 import {
+  amountInWords,
   parseAmount,
   parseAttendance,
   parseCategory,
@@ -6,6 +7,7 @@ import {
   parseMethod,
   parsePaperNo,
   parsePayment,
+  parseYesNo,
   paymentProblems,
   receiptType,
   type PaymentValues,
@@ -47,13 +49,12 @@ describe('paymentProblems', () => {
     expect(fields({ ...none, payment: 'waived' }, null)).toEqual({});
   });
 
-  it('needs an amount and a conference currency for a paid fee', () => {
+  it('needs an amount and a currency (its own or the conference’s) for a paid fee', () => {
     expect(fields(paid({ amount: null }))).toEqual({
       amount: ['Enter the amount paid.'],
     });
-    expect(fields(paid(), null).amount?.[0]).toMatch(
-      /Set the conference currency/,
-    );
+    expect(fields(paid(), null).currency?.[0]).toMatch(/Choose the currency/);
+    expect(fields(paid({ currency: 'USD' }), null)).toEqual({});
   });
 
   it('refuses a zero, negative, too large or over-precise amount', () => {
@@ -76,9 +77,17 @@ describe('paymentProblems', () => {
       paidOn: '2026-11-01',
       transactionRef: 'x',
       payerName: 'y',
+      currency: 'USD',
     });
     expect(Object.keys(problems).sort()).toEqual(
-      ['amount', 'method', 'paidOn', 'payerName', 'transactionRef'].sort(),
+      [
+        'amount',
+        'currency',
+        'method',
+        'paidOn',
+        'payerName',
+        'transactionRef',
+      ].sort(),
     );
   });
 
@@ -107,7 +116,13 @@ describe('reading an import', () => {
     expect(parseMethod('cheque')).toBeUndefined();
     expect(parseAttendance('Digital')).toBe('virtual');
     expect(parseAttendance('In person')).toBe('physical');
-    expect(parseCategory('Co-author')).toBe('co_author');
+    expect(parseCategory('Co-author')).toBe('author');
+    expect(parseCategory('Main author')).toBe('author');
+    expect(parseCategory('Offline')).toBeUndefined();
+    expect(parseMethod('Offline payment')).toBe('offline');
+    expect(parseYesNo('YES')).toBe(true);
+    expect(parseYesNo('not registered')).toBe(false);
+    expect(parseYesNo('maybe')).toBeUndefined();
     expect(parseCategory('Student Participant')).toBe('student');
   });
 
@@ -155,5 +170,26 @@ describe('receiptType', () => {
     ).toEqual({ mime: 'image/jpeg', ext: 'jpg' });
     expect(receiptType('r.pdf', Buffer.from('<html>'))).toBeNull();
     expect(receiptType('r.exe', Buffer.from('%PDF-1.7'))).toBeNull();
+  });
+});
+
+describe('amountInWords', () => {
+  it('writes the sum the way the receipt says it', () => {
+    expect(amountInWords(260, 'USD')).toBe('Two Hundred And Sixty');
+    expect(amountInWords(1005, 'USD')).toBe('One Thousand And Five');
+    expect(amountInWords(1250.5, 'USD')).toBe(
+      'One Thousand Two Hundred And Fifty And Fifty Cents',
+    );
+    expect(amountInWords(2_500_000, 'EUR')).toBe(
+      'Two Million Five Hundred Thousand',
+    );
+    expect(amountInWords(0.99, 'GBP')).toBe('Zero And Ninety Nine Pence');
+  });
+
+  it('uses lakh and crore for rupees', () => {
+    expect(amountInWords(125000, 'INR')).toBe('One Lakh Twenty Five Thousand');
+    expect(amountInWords(12_345_678.25, 'INR')).toBe(
+      'One Crore Twenty Three Lakh Forty Five Thousand Six Hundred And Seventy Eight And Twenty Five Paise',
+    );
   });
 });

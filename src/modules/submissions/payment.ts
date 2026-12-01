@@ -25,6 +25,7 @@ export const MAX_AMOUNT = 1_000_000_000;
 
 export interface PaymentValues {
   payment: PaymentStatus;
+  currency?: string | null;
   amount: number | null;
   method: PaymentMethod | null;
   /** YYYY-MM-DD. */
@@ -40,6 +41,7 @@ export interface FieldProblem {
 
 const DETAIL_FIELDS = [
   'amount',
+  'currency',
   'method',
   'paidOn',
   'transactionRef',
@@ -66,15 +68,15 @@ export function paymentProblems(
   if (values.payment === 'paid') {
     if (values.amount === null) {
       add('amount', 'Enter the amount paid.');
-    } else if (!currency) {
+    } else if (!(values.currency ?? currency)) {
       add(
-        'amount',
-        'Set the conference currency (conference details) before recording amounts.',
+        'currency',
+        'Choose the currency, or set the conference currency (conference details).',
       );
     }
   } else {
     for (const field of DETAIL_FIELDS) {
-      if (values[field] !== null) {
+      if ((values[field] ?? null) !== null) {
         add(
           field,
           'Payment details can be filled in only when the fee is Paid.',
@@ -151,6 +153,8 @@ const METHOD_WORDS: Record<string, PaymentMethod> = {
   rtgs: 'bank_transfer',
   online: 'online',
   'online payment': 'online',
+  offline: 'offline',
+  'offline payment': 'offline',
   upi: 'online',
   paypal: 'online',
   card: 'card',
@@ -173,10 +177,13 @@ const CATEGORY_WORDS: Record<string, ParticipantCategory> = {
   delegate: 'standard',
   student: 'student',
   'student participant': 'student',
-  'co author': 'co_author',
-  coauthor: 'co_author',
-  'co author participant': 'co_author',
-  'coauthor participant': 'co_author',
+  author: 'author',
+  'main author': 'author',
+  'paper author': 'author',
+  'co author': 'author',
+  coauthor: 'author',
+  'co author participant': 'author',
+  'coauthor participant': 'author',
 };
 
 const pick =
@@ -280,3 +287,136 @@ export function receiptContentType(fileName: string): string {
     'application/octet-stream'
   );
 }
+
+// Receipts' amount in words -----------------------------------------------------------------------
+
+const ONES = [
+  '',
+  'One',
+  'Two',
+  'Three',
+  'Four',
+  'Five',
+  'Six',
+  'Seven',
+  'Eight',
+  'Nine',
+  'Ten',
+  'Eleven',
+  'Twelve',
+  'Thirteen',
+  'Fourteen',
+  'Fifteen',
+  'Sixteen',
+  'Seventeen',
+  'Eighteen',
+  'Nineteen',
+];
+const TENS = [
+  '',
+  '',
+  'Twenty',
+  'Thirty',
+  'Forty',
+  'Fifty',
+  'Sixty',
+  'Seventy',
+  'Eighty',
+  'Ninety',
+];
+
+/** 0–999 in words ("Two Hundred And Sixty"); '' for 0. */
+function hundreds(n: number): string {
+  const parts: string[] = [];
+  if (n >= 100) parts.push(`${ONES[Math.floor(n / 100)]} Hundred`);
+  const rest = n % 100;
+  const tail =
+    rest < 20
+      ? ONES[rest]
+      : [TENS[Math.floor(rest / 10)], ONES[rest % 10]]
+          .filter(Boolean)
+          .join(' ');
+  if (tail) parts.push(parts.length > 0 ? `And ${tail}` : tail);
+  return parts.join(' ');
+}
+
+/** Words of a whole number, Indian grouping for INR (Lakh, Crore), international for the rest. */
+function wholeInWords(n: number, indian: boolean): string {
+  if (n === 0) return 'Zero';
+  const groups: [number, string][] = indian
+    ? [
+        [10_000_000, 'Crore'],
+        [100_000, 'Lakh'],
+        [1000, 'Thousand'],
+      ]
+    : [
+        [1_000_000_000, 'Billion'],
+        [1_000_000, 'Million'],
+        [1000, 'Thousand'],
+      ];
+  const parts: string[] = [];
+  let rest = n;
+  for (const [size, name] of groups) {
+    if (rest >= size) {
+      const count = Math.floor(rest / size);
+      // A crore count can itself be over 999 (e.g. 1,000 crore): written in words again.
+      parts.push(
+        `${count >= 1000 ? wholeInWords(count, indian) : hundreds(count)} ${name}`,
+      );
+      rest %= size;
+    }
+  }
+  if (rest > 0) {
+    const words = hundreds(rest);
+    parts.push(parts.length > 0 && rest < 100 ? `And ${words}` : words);
+  }
+  return parts.join(' ');
+}
+
+/** The minor unit of a currency, for the words after the point ("And Fifty Cents"). */
+const MINOR_UNITS: Record<string, string> = {
+  USD: 'Cents',
+  EUR: 'Cents',
+  AUD: 'Cents',
+  CAD: 'Cents',
+  SGD: 'Cents',
+  NZD: 'Cents',
+  HKD: 'Cents',
+  GBP: 'Pence',
+  INR: 'Paise',
+  THB: 'Satang',
+  MYR: 'Sen',
+  IDR: 'Sen',
+  JPY: '',
+  CNY: 'Fen',
+  AED: 'Fils',
+};
+
+/**
+ * A receipt's amount in words: 260 USD → "Two Hundred And Sixty"; 1250.5 USD → "One Thousand Two
+ * Hundred And Fifty And Fifty Cents"; 125000 INR → "One Lakh Twenty Five Thousand".
+ */
+export function amountInWords(amount: number, currency: string): string {
+  const cents = Math.round(amount * 100);
+  const whole = Math.floor(cents / 100);
+  const minor = cents % 100;
+  const words = wholeInWords(whole, currency === 'INR');
+  if (minor === 0) return words;
+  const unit = MINOR_UNITS[currency] ?? 'Cents';
+  return `${words} And ${hundreds(minor)}${unit ? ` ${unit}` : ''}`;
+}
+
+const YES_NO: Record<string, boolean> = {
+  yes: true,
+  y: true,
+  true: true,
+  registered: true,
+  no: false,
+  n: false,
+  false: false,
+  'not registered': false,
+};
+
+/** "Yes" / "No" (and the like) as typed in a sheet; undefined when unreadable. */
+export const parseYesNo = (text: string): boolean | undefined =>
+  YES_NO[words(text)];

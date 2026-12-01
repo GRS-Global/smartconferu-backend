@@ -12,15 +12,16 @@ import type {
   SubmissionResponse,
   SubmissionView,
 } from './dto/submission.dto.js';
-import type {
-  PaperBundle,
-  ParticipantRow,
-  RegistrationRow,
-} from './submissions.repository.js';
+import type { PaperBundle, ParticipantRow } from './submissions.repository.js';
 
 type PaymentRow = Pick<
-  RegistrationRow | ParticipantRow,
+  ParticipantRow,
+  | 'registered'
   | 'payment'
+  | 'currency'
+  | 'receiptNo'
+  | 'signatureId'
+  | 'receiptSentAt'
   | 'amount'
   | 'method'
   | 'paidOn'
@@ -43,7 +44,7 @@ export const STAGE_OUTCOMES = [
 export const ACCEPTED_OUTCOMES: readonly string[] = ['accept', 'registered'];
 
 /**
- * An accepted paper's payment and attendance: the chair sees it once the paper is accepted, an
+ * An accepted paper's attendance and presenter: the chair sees it once the paper is accepted, an
  * author once they were told so; nobody sees it on a paper that isn't (or is no longer) accepted.
  */
 function registrationOf(
@@ -64,28 +65,36 @@ function registrationOf(
         (a) => a.email?.toLowerCase() === presenterEmail.toLowerCase(),
       )
     : undefined;
+  // Each author pays on their own: how far the paper's authors are (an author without a record: not paid).
+  const records = bundle.participants;
   return {
-    ...paymentOf(r, bundle.currency),
     attendance: r?.attendance ?? null,
     presenterEmail,
     presenterName: presenter?.name ?? null,
     note: view === 'chair' ? (r?.note ?? null) : null,
     updatedAt: iso(r?.updatedAt ?? null),
+    payments: {
+      authors: authors.length,
+      paid: records.filter((p) => p.payment === 'paid').length,
+      waived: records.filter((p) => p.payment === 'waived').length,
+      registered: records.filter((p) => p.registered).length,
+    },
   };
 }
 
 /** The fields of PaymentResponse as a plain object type, so it can be spread into a response. */
 type PaymentFields = { [K in keyof PaymentResponse]: PaymentResponse[K] };
 
-/** The payment part of a registration or a participant (a missing row: not paid). */
+/** The payment part of an author or a participant (a missing row: not registered, not paid). */
 export function paymentOf(
   row: PaymentRow | null,
   currency: string | null,
 ): PaymentFields {
   return {
+    registered: row?.registered ?? false,
     payment: row?.payment ?? 'not_paid',
     amount: row?.amount ?? null,
-    currency,
+    currency: row?.currency ?? currency,
     method: row?.method ?? null,
     paidOn: row?.paidOn ?? null,
     transactionRef: row?.transactionRef ?? null,
@@ -98,13 +107,21 @@ export function paymentOf(
             uploadedAt: iso(row.receiptUploadedAt),
           }
         : null,
+    receiptNo: row?.receiptNo ?? null,
+    signatureId: row?.signatureId ?? null,
+    receiptSentAt: iso(row?.receiptSentAt ?? null),
   };
 }
 
+/** A receipt can be drawn for a fee recorded as Paid (it has its number then). */
+export const hasReceipt = (
+  row: Pick<ParticipantRow, 'payment' | 'receiptNo'>,
+) => row.payment === 'paid' && row.receiptNo !== null;
+
 /**
- * The paper's co-authors registered as participants: chairs see them all while the paper is
- * accepted; an author sees only their own (an author line linked to their account with that
- * email) once told the paper is accepted.
+ * The paper's authors' own registrations and payments: chairs see them all while the paper is
+ * accepted; an author sees only their own (an author line linked to their account) once told the
+ * paper is accepted.
  */
 function participantsOf(
   bundle: PaperBundle,
@@ -122,22 +139,50 @@ function participantsOf(
   ) {
     return [];
   }
-  const mine = new Set(
-    authors
-      .filter((a) => a.userId === userId)
-      .flatMap((a) => (a.email ? [a.email.toLowerCase()] : [])),
-  );
   return bundle.participants
-    .filter((p) => view === 'chair' || mine.has(p.email.toLowerCase()))
-    .map((p) => ({
-      id: p.id,
-      name: p.name,
-      email: p.email,
-      attendance: p.attendance,
-      ...paymentOf(p, bundle.currency),
-      note: view === 'chair' ? p.note : null,
-      updatedAt: p.updatedAt.toISOString(),
-    }));
+    .filter((p) => view === 'chair' || isOwnRecord(p, authors, userId))
+    .map((p) => {
+      const form = bundle.forms.find((f) => f.participantId === p.id);
+      return {
+        id: p.id,
+        authorId: p.authorId,
+        name: p.name,
+        email: p.email,
+        attendance: p.attendance,
+        ...paymentOf(p, bundle.currency),
+        note: view === 'chair' ? p.note : null,
+        participation: form
+          ? {
+              mode: form.mode,
+              conferenceDate: form.conferenceDate,
+              submittedAt: form.createdAt.toISOString(),
+              updatedAt: form.updatedAt.toISOString(),
+            }
+          : null,
+        updatedAt: p.updatedAt.toISOString(),
+      };
+    });
+}
+
+/**
+ * An author's own record on a paper: its author line is linked to the user's account, or (a line
+ * taken off the list, or not linked) its email is one of the user's author lines' emails.
+ */
+export function isOwnRecord(
+  record: Pick<ParticipantRow, 'authorId' | 'email'>,
+  authors: readonly Pick<
+    PaperBundle['authors'][number],
+    'id' | 'userId' | 'email'
+  >[],
+  userId: string,
+): boolean {
+  const mine = authors.filter((a) => a.userId === userId);
+  return mine.some(
+    (a) =>
+      a.id === record.authorId ||
+      (a.email !== null &&
+        a.email.toLowerCase() === record.email.toLowerCase()),
+  );
 }
 
 /** "ISBM 2026-27" → "ISBM": the prefix of a conference's paper ids. */

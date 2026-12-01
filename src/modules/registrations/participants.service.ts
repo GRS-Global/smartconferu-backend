@@ -28,6 +28,7 @@ import {
 import {
   SubmissionsRepository,
   type ConferenceInfo,
+  type FormSummaryRow,
   type ParticipantRow,
 } from '../submissions/submissions.repository.js';
 import type {
@@ -40,9 +41,9 @@ import {
 } from './participants.repository.js';
 
 export const CATEGORY_LABELS: Record<ParticipantRow['category'], string> = {
+  author: 'Author',
   standard: 'Standard',
   student: 'Student',
-  co_author: 'Co-author',
 };
 
 /** What the Activity Logs keep of a participant (the note stays out of it). */
@@ -53,8 +54,11 @@ export function participantAudit(
     | 'email'
     | 'category'
     | 'attendance'
+    | 'registered'
     | 'payment'
     | 'amount'
+    | 'currency'
+    | 'receiptNo'
     | 'method'
     | 'paidOn'
     | 'transactionRef'
@@ -69,7 +73,7 @@ export function participantAudit(
     category: row.category,
     paperId: paper ? paperId(conference.acronym, paper.paperNo) : null,
     attendance: row.attendance,
-    currency: conference.currency,
+    currency: row.currency ?? conference.currency,
     ...paymentAudit(row),
   };
 }
@@ -78,11 +82,13 @@ export function toParticipant(
   row: ParticipantRow,
   conference: Pick<ConferenceInfo, 'acronym' | 'currency'>,
   paper: PaperRef | undefined,
+  form?: FormSummaryRow,
 ): ParticipantResponse {
   return {
     id: row.id,
     category: row.category,
     submissionId: row.submissionId,
+    authorId: row.authorId,
     paperId: paper ? paperId(conference.acronym, paper.paperNo) : null,
     paperTitle: paper?.title ?? null,
     paperStatus: paper
@@ -102,16 +108,24 @@ export function toParticipant(
     attendance: row.attendance,
     ...paymentOf(row, conference.currency),
     note: row.note,
+    participation: form
+      ? {
+          mode: form.mode,
+          conferenceDate: form.conferenceDate,
+          submittedAt: form.createdAt.toISOString(),
+          updatedAt: form.updatedAt.toISOString(),
+        }
+      : null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
 }
 
 /**
- * The conference's participants without a paper of their own (Standard, Student) and the
- * co-authors who register for an accepted paper, each with their own payment. Chairs add them by
- * hand (or import them) after they registered on the conference's site. No email goes out;
- * every change is in the Activity Logs.
+ * The conference's registrations, each with its own payment: every author of an accepted paper
+ * (main author and co-authors, all under the same paper) and the participants without a paper
+ * (Standard, Student). Chairs record them by hand (or import them). No email goes out; every
+ * change is in the Activity Logs. A fee first recorded as Paid gets its receipt number.
  */
 @Injectable()
 export class ParticipantsService {
@@ -134,11 +148,13 @@ export class ParticipantsService {
     const papers = await this.participants.papers(db, conferenceId, [
       ...new Set(rows.flatMap((r) => (r.submissionId ? [r.submissionId] : []))),
     ]);
+    const forms = await this.participants.formSummaries(db, conferenceId);
     return rows.map((r) =>
       toParticipant(
         r,
         conference,
         papers.find((p) => p.id === r.submissionId),
+        forms.find((f) => f.participantId === r.id),
       ),
     );
   }
@@ -154,7 +170,11 @@ export class ParticipantsService {
       const paper = await this.check(tx, conference, dto, null);
       const row = await this.participants.insert(tx, {
         conferenceId,
-        ...this.values(dto),
+        ...this.values(dto, paper),
+        receiptNo:
+          dto.payment === 'paid'
+            ? await this.participants.nextReceiptNo(tx, conferenceId)
+            : null,
         createdBy: user.id,
         updatedBy: user.id,
       });
@@ -198,8 +218,14 @@ export class ParticipantsService {
         : undefined;
       // A receipt belongs to a paid fee: it goes when the fee is no longer paid (the file stays in storage).
       const receiptRemoved = dto.payment !== 'paid' && !!before.receiptPath;
+      // The receipt number is given once, the first time the fee is Paid, and never changes.
+      const receiptNo =
+        dto.payment === 'paid' && before.receiptNo === null
+          ? await this.participants.nextReceiptNo(tx, conferenceId)
+          : before.receiptNo;
       const row = await this.participants.update(tx, participantId, {
-        ...this.values(dto),
+        ...this.values(dto, paper),
+        receiptNo,
         ...(receiptRemoved ? NO_RECEIPT : {}),
         updatedBy: user.id,
       });
@@ -401,10 +427,15 @@ export class ParticipantsService {
       : undefined;
   }
 
-  private values(dto: SaveParticipantDto) {
+  private values(dto: SaveParticipantDto, paper: PaperRef | undefined) {
+    const author = paper?.authors.find(
+      (a) => a.email === dto.email.toLowerCase(),
+    );
     return {
       category: dto.category,
-      submissionId: dto.category === 'co_author' ? dto.submissionId : null,
+      submissionId: dto.category === 'author' ? dto.submissionId : null,
+      authorId: author?.id ?? null,
+      registered: dto.registered,
       name: dto.name,
       email: dto.email,
       affiliation: dto.affiliation ?? null,
@@ -412,18 +443,21 @@ export class ParticipantsService {
       attendance: dto.attendance ?? null,
       payment: dto.payment,
       amount: dto.amount ?? null,
+      currency: dto.currency ?? null,
       method: dto.method ?? null,
       paidOn: dto.paidOn ?? null,
       transactionRef: dto.transactionRef ?? null,
       payerName: dto.payerName ?? null,
+      signatureId: dto.payment === 'paid' ? (dto.signatureId ?? null) : null,
       note: dto.note ?? null,
     };
   }
 
   /**
-   * The rules of a participant: a co-author comes with an accepted paper of this conference and
-   * the other categories with none, the payment follows the payment rules, and the email isn't
-   * registered already (in the conference, or on that paper for a co-author).
+   * The rules of a record: an author comes with an accepted paper of this conference and the
+   * other categories with none, the payment follows the payment rules, the signature is one of the
+   * conference's, and the email isn't registered already (in the conference, or on that paper for
+   * an author).
    */
   private async check(
     tx: Tx,
@@ -432,10 +466,10 @@ export class ParticipantsService {
     current: ParticipantRow | null,
   ): Promise<PaperRef | undefined> {
     let paper: PaperRef | undefined;
-    if (dto.category === 'co_author') {
+    if (dto.category === 'author') {
       if (!dto.submissionId) {
-        throw AppException.validation('Choose the paper of this co-author.', [
-          { field: 'submissionId', errors: ['required for a co-author'] },
+        throw AppException.validation('Choose the paper of this author.', [
+          { field: 'submissionId', errors: ['required for an author'] },
         ]);
       }
       paper = (
@@ -446,7 +480,7 @@ export class ParticipantsService {
           { field: 'submissionId', errors: ['not a paper of this conference'] },
         ]);
       }
-      // A co-author kept on a paper that stopped being accepted can still be edited.
+      // An author kept on a paper that stopped being accepted can still be edited.
       const samePaper = current?.submissionId === paper.id;
       if (
         !samePaper &&
@@ -454,20 +488,20 @@ export class ParticipantsService {
           !ACCEPTED_OUTCOMES.includes(paper.outcome))
       ) {
         throw AppException.businessRule(
-          'Co-authors can register for accepted papers only.',
+          'Authors can register for accepted papers only.',
         );
       }
     } else if (dto.submissionId) {
-      throw AppException.validation(
-        'Only a co-author participant is linked to a paper.',
-        [{ field: 'submissionId', errors: ['only for co-authors'] }],
-      );
+      throw AppException.validation('Only an author is linked to a paper.', [
+        { field: 'submissionId', errors: ['only for authors'] },
+      ]);
     }
     assertPayment(
       paymentProblems(
         {
           payment: dto.payment,
           amount: dto.amount ?? null,
+          currency: dto.currency ?? null,
           method: dto.method ?? null,
           paidOn: dto.paidOn ?? null,
           transactionRef: dto.transactionRef ?? null,
@@ -477,6 +511,33 @@ export class ParticipantsService {
         todayUtc(),
       ),
     );
+    // A fee is recorded only for someone registered.
+    if (dto.payment !== 'not_paid' && !dto.registered) {
+      throw AppException.validation(
+        'Mark them as Registered before recording a payment.',
+        [
+          {
+            field: 'registered',
+            errors: ['must be on for a Paid or Waived fee'],
+          },
+        ],
+      );
+    }
+    if (
+      dto.payment === 'paid' &&
+      dto.signatureId &&
+      !(await this.participants.signatureOf(tx, conference.id, dto.signatureId))
+    ) {
+      throw AppException.validation(
+        'Choose a signature of this conference’s signature library.',
+        [
+          {
+            field: 'signatureId',
+            errors: ['not a signature of this conference'],
+          },
+        ],
+      );
+    }
     const taken = await this.participants.findByKey(
       tx,
       conference.id,
@@ -486,7 +547,7 @@ export class ParticipantsService {
     if (taken && taken.id !== current?.id) {
       throw AppException.conflict(
         paper
-          ? `${taken.email} is already registered as a co-author of ${paperId(conference.acronym, paper.paperNo)}.`
+          ? `${taken.email} already has a record as an author of ${paperId(conference.acronym, paper.paperNo)}.`
           : `${taken.email} is already registered as a participant.`,
       );
     }

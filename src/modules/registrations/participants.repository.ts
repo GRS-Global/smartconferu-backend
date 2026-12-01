@@ -2,12 +2,15 @@ import { Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Executor, Tx } from '../../core/database/database.types.js';
 import {
+  receiptSignatures,
   conferenceParticipants,
+  participationForms,
   submissionAuthors,
   submissionRegistrations,
   submissions,
 } from '../../core/database/schema/index.js';
 import type {
+  FormSummaryRow,
   ParticipantRow,
   RegistrationRow,
 } from '../submissions/submissions.repository.js';
@@ -27,6 +30,8 @@ export interface PaperRef {
   outcome: (typeof submissions.$inferSelect)['outcome'];
   /** The authors' emails, lower case. */
   authorEmails: string[];
+  /** The author lines that have an email (lower case), in author order. */
+  authors: { id: string; email: string; name: string }[];
 }
 
 @Injectable()
@@ -61,7 +66,7 @@ export class ParticipantsRepository {
     return row;
   }
 
-  /** Who already holds this email: in the conference (no paper) or on that paper (co-authors). */
+  /** Who already holds this email: in the conference (no paper) or on that paper (authors). */
   async findByKey(
     executor: Executor,
     conferenceId: string,
@@ -136,6 +141,8 @@ export class ParticipantsRepository {
     if (rows.length === 0) return [];
     const authors = await executor
       .select({
+        id: submissionAuthors.id,
+        name: submissionAuthors.name,
         submissionId: submissionAuthors.submissionId,
         email: submissionAuthors.email,
       })
@@ -145,14 +152,35 @@ export class ParticipantsRepository {
           submissionAuthors.submissionId,
           rows.map((r) => r.id),
         ),
+      )
+      .orderBy(asc(submissionAuthors.position));
+    return rows.map((r) => {
+      // An author added without an email has nothing to match a record on.
+      const lines = authors.flatMap((a) =>
+        a.submissionId === r.id && a.email
+          ? [{ id: a.id, email: a.email.toLowerCase(), name: a.name }]
+          : [],
       );
-    return rows.map((r) => ({
-      ...r,
-      authorEmails: authors
-        .filter((a) => a.submissionId === r.id)
-        // An author added without an email has nothing to match a participant on.
-        .flatMap((a) => (a.email ? [a.email.toLowerCase()] : [])),
-    }));
+      return { ...r, authorEmails: lines.map((a) => a.email), authors: lines };
+    });
+  }
+
+  /**
+   * The next receipt number of the conference (1, 2, 3…: how many fees were recorded as Paid).
+   * Holds a lock on the conference's numbering until the transaction ends, so two fees recorded
+   * at once never get the same number.
+   */
+  async nextReceiptNo(tx: Tx, conferenceId: string): Promise<number> {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${'receipt-no:' + conferenceId}, 0))`,
+    );
+    const [row] = await tx
+      .select({
+        last: sql<number | null>`max(${conferenceParticipants.receiptNo})`,
+      })
+      .from(conferenceParticipants)
+      .where(eq(conferenceParticipants.conferenceId, conferenceId));
+    return Number(row?.last ?? 0) + 1;
   }
 
   /** The recorded registrations of these papers. */
@@ -165,5 +193,40 @@ export class ParticipantsRepository {
       .select()
       .from(submissionRegistrations)
       .where(inArray(submissionRegistrations.submissionId, [...submissionIds]));
+  }
+
+  /** The participation forms of the conference, in short. */
+  formSummaries(
+    executor: Executor,
+    conferenceId: string,
+  ): Promise<FormSummaryRow[]> {
+    return executor
+      .select({
+        participantId: participationForms.participantId,
+        mode: participationForms.mode,
+        conferenceDate: participationForms.conferenceDate,
+        createdAt: participationForms.createdAt,
+        updatedAt: participationForms.updatedAt,
+      })
+      .from(participationForms)
+      .innerJoin(
+        conferenceParticipants,
+        eq(conferenceParticipants.id, participationForms.participantId),
+      )
+      .where(eq(conferenceParticipants.conferenceId, conferenceId));
+  }
+
+  /** A signature of the conference's library (undefined: not one of its). */
+  async signatureOf(executor: Executor, conferenceId: string, id: string) {
+    const [row] = await executor
+      .select()
+      .from(receiptSignatures)
+      .where(
+        and(
+          eq(receiptSignatures.id, id),
+          eq(receiptSignatures.conferenceId, conferenceId),
+        ),
+      );
+    return row;
   }
 }

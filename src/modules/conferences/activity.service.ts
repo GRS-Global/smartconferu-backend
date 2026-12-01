@@ -58,11 +58,13 @@ const METHODS: Record<string, string> = {
   online: 'Online',
   card: 'Card',
   cash: 'Cash',
+  offline: 'Offline',
   other: 'Other',
 };
 const CATEGORIES: Record<string, string> = {
   standard: 'Standard',
   student: 'Student',
+  author: 'Author',
   co_author: 'Co-author',
 };
 const asData = (v: unknown) => (typeof v === 'object' && v ? v : {}) as Data;
@@ -107,6 +109,21 @@ const num = (v: unknown) => (typeof v === 'number' ? v : 0);
 const count = (v: unknown) => (Array.isArray(v) ? v.length : 0);
 const plural = (n: number, one: string, many = `${one}s`) =>
   `${n} ${n === 1 ? one : many}`;
+/** "Physical" / "Digital": how the participation form names the attendance. */
+const participationMode = (d: Data) =>
+  d.mode === 'virtual' ? 'Digital' : 'Physical';
+/** "G R Scholastic LLP · Participation form open" */
+const registrationSettingsText = (v: unknown) => {
+  const r = asData(v);
+  return [
+    text(r.organiserName),
+    r.participationFormOpen === true
+      ? 'Participation form open'
+      : 'Participation form closed',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+};
 
 /**
  * What each recorded action looks like in Settings › Activity Logs. Actions not listed here
@@ -192,7 +209,7 @@ const SHOWN: Record<
   'submission.registration_updated': (d, f, s) => ({
     module: 'Registration',
     action: 'Updated',
-    description: `Recorded payment and attendance for ${f.paper(s)}${d.source === 'import' ? ' (import)' : ''}.`,
+    description: `Recorded the attendance of ${f.paper(s)}${d.source === 'import' ? ' (import)' : ''}.`,
     previousValue: registrationText(d.before, d.currency) || undefined,
     newValue: registrationText(d.after, d.currency) || undefined,
   }),
@@ -240,6 +257,71 @@ const SHOWN: Record<
     action: 'Deleted',
     description: `Removed the payment receipt of ${text(d.name)}.`,
     previousValue: text(d.fileName) || undefined,
+  }),
+  'participant.receipts_sent': (d) => ({
+    module: 'Registration',
+    action: 'Sent',
+    description: `Emailed ${plural(num(d.count), 'payment receipt')}.`,
+    newValue: Array.isArray(d.receiptNos)
+      ? `Receipt ${d.receiptNos.map((n) => `no. ${String(n)}`).join(', ')}`
+      : undefined,
+  }),
+  'participation.submitted': (d) => ({
+    module: 'Registration',
+    action: 'Created',
+    description: `${text(d.name)} confirmed their participation in ${text(d.paperId)} (${participationMode(d)}).`,
+    newValue: text(d.conferenceDate) || undefined,
+  }),
+  'participation.updated': (d) => ({
+    module: 'Registration',
+    action: 'Updated',
+    description: `${text(d.name)} changed their participation form for ${text(d.paperId)} (${participationMode(d)}).`,
+    newValue: text(d.conferenceDate) || undefined,
+  }),
+  'receipt.design_created': (d) => ({
+    module: 'Registration',
+    action: 'Created',
+    description: `Added the receipt design "${text(d.name)}".`,
+  }),
+  'receipt.design_renamed': (d) => ({
+    module: 'Registration',
+    action: 'Updated',
+    description: `Renamed the receipt design "${text(d.before)}".`,
+    previousValue: text(d.before) || undefined,
+    newValue: text(d.name) || undefined,
+  }),
+  'receipt.design_deleted': (d) => ({
+    module: 'Registration',
+    action: 'Deleted',
+    description: `Deleted the receipt design "${text(d.name)}".`,
+  }),
+  'receipt.design_used': (d) => ({
+    module: 'Registration',
+    action: 'Updated',
+    description: `Receipts now use the design "${text(d.name)}".`,
+  }),
+  'receipt.signature_added': (d) => ({
+    module: 'Registration',
+    action: 'Created',
+    description: `Added the receipt signature of ${text(d.name)}.`,
+    newValue: text(d.designation) || undefined,
+  }),
+  'receipt.signature_default': (d) => ({
+    module: 'Registration',
+    action: 'Updated',
+    description: `Made the receipt signature of ${text(d.name)} the default.`,
+  }),
+  'receipt.signature_removed': (d) => ({
+    module: 'Registration',
+    action: 'Deleted',
+    description: `Removed the receipt signature of ${text(d.name)}.`,
+  }),
+  'registration.settings_updated': (d) => ({
+    module: 'Registration',
+    action: 'Updated',
+    description: 'Updated the registration settings.',
+    previousValue: registrationSettingsText(d.before) || undefined,
+    newValue: registrationSettingsText(d.after) || undefined,
   }),
   'conference.registrations_imported': (d) => ({
     module: d.kind === 'participants' ? 'Participants' : 'Registration',

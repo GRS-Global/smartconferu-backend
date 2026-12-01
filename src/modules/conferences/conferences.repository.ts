@@ -27,7 +27,6 @@ import {
   decisionTypes,
   emailTemplates,
   profiles,
-  submissionRegistrations,
   submissions,
   users,
 } from '../../core/database/schema/index.js';
@@ -184,15 +183,12 @@ export class ConferencesRepository {
 
   /** Whether any registration fee of the conference has an amount (in its currency). */
   async hasRecordedAmounts(tx: Executor, id: string): Promise<boolean> {
-    const [row] = await tx.execute<{ found: boolean }>(sql`select (
-      exists (
-        select 1 from ${submissionRegistrations}
-        join ${submissions} on ${submissions.id} = ${submissionRegistrations.submissionId}
-        where ${submissions.conferenceId} = ${id} and ${submissionRegistrations.amount} is not null
-      ) or exists (
-        select 1 from ${conferenceParticipants}
-        where ${conferenceParticipants.conferenceId} = ${id} and ${conferenceParticipants.amount} is not null
-      )
+    // An amount recorded without its own currency is in the conference's currency.
+    const [row] = await tx.execute<{ found: boolean }>(sql`select exists (
+      select 1 from ${conferenceParticipants}
+      where ${conferenceParticipants.conferenceId} = ${id}
+        and ${conferenceParticipants.amount} is not null
+        and ${conferenceParticipants.currency} is null
     ) as found`);
     return Boolean(row?.found);
   }

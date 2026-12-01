@@ -95,23 +95,27 @@ export const attendanceMode = pgEnum('attendance_mode', [
   'virtual',
 ]);
 
-/** How a registration fee was paid (recorded by the chair; the payment itself happens outside). */
+/**
+ * How a registration fee was paid (recorded by the chair; the payment itself happens outside).
+ * The chair's form offers Online and Offline; the others come from older records and imports.
+ */
 export const paymentMethod = pgEnum('payment_method', [
   'bank_transfer',
   'online',
   'card',
   'cash',
   'other',
+  'offline',
 ]);
 
-/** A conference participant without a paper of their own (registered on the conference's site). */
+/** Who a conference participant is: an author of an accepted paper, or a delegate without one. */
 export const participantCategory = pgEnum('participant_category', [
   /** A delegate attending sessions without presenting a paper. */
   'standard',
   /** A full-time student (student ID on request). */
   'student',
-  /** A co-author of an accepted paper attending to support the presenting author. */
-  'co_author',
+  /** An author of an accepted paper (main or co-author): each author pays and registers on their own. */
+  'author',
 ]);
 
 export const fileKind = pgEnum('file_kind', [

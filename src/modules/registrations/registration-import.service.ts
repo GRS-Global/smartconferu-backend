@@ -9,6 +9,7 @@ import {
   parseAmount,
   parseAttendance,
   parseCategory,
+  parseYesNo,
   parseDate,
   parseMethod,
   parsePaperNo,
@@ -19,7 +20,6 @@ import {
   type ParticipantCategory,
   type PaymentValues,
 } from '../submissions/payment.js';
-import { paymentAudit } from '../submissions/registration.service.js';
 import {
   ACCEPTED_OUTCOMES,
   paperId,
@@ -29,7 +29,6 @@ import {
   SubmissionsRepository,
   type ConferenceInfo,
   type ParticipantRow,
-  type RegistrationRow,
 } from '../submissions/submissions.repository.js';
 import type {
   ImportChange,
@@ -89,7 +88,7 @@ function readPayment(
   const method = methodText ? parseMethod(methodText) : null;
   if (methodText && !method)
     errors.push(
-      `Method "${methodText}" isn't known: use Bank transfer, Online, Card, Cash or Other.`,
+      `Method "${methodText}" isn't known: use Online or Offline (or Bank transfer, Card, Cash, Other).`,
     );
 
   const dateText = cell(row, 'paidOn');
@@ -99,6 +98,12 @@ function readPayment(
       `Payment date "${dateText}" isn't a date: use YYYY-MM-DD or DD/MM/YYYY.`,
     );
 
+  const currencyText = cell(row, 'currency').toUpperCase();
+  const currency = currencyText || null;
+  if (currency && !/^[A-Z]{3}$/.test(currency))
+    errors.push(
+      `Currency "${currencyText}" isn't a 3-letter code (e.g. USD, INR).`,
+    );
   const transactionRef = cell(row, 'transactionRef') || null;
   const payerName = cell(row, 'payerName') || null;
   if ((transactionRef?.length ?? 0) > 200)
@@ -109,6 +114,7 @@ function readPayment(
   return {
     payment,
     amount,
+    currency,
     method: method ?? null,
     paidOn,
     transactionRef,
@@ -117,8 +123,10 @@ function readPayment(
 }
 
 const PAYMENT_FIELDS = [
+  'registered',
   'payment',
   'amount',
+  'currency',
   'method',
   'paidOn',
   'transactionRef',
@@ -138,13 +146,6 @@ function changesOf(
   });
 }
 
-interface PaperPlan {
-  result: ImportRowResult;
-  paper?: PaperRef;
-  before?: RegistrationRow;
-  values?: PaymentValues & { note: string | null };
-}
-
 interface ParticipantPlan {
   result: ImportRowResult;
   paper?: PaperRef;
@@ -152,6 +153,8 @@ interface ParticipantPlan {
   values?: {
     category: ParticipantCategory;
     submissionId: string | null;
+    authorId: string | null;
+    registered: boolean;
     name: string;
     email: string;
     affiliation: string | null;
@@ -165,11 +168,10 @@ interface ParticipantPlan {
  * Registration payments from a sheet: first a preview (every row checked and compared with what's
  * recorded), then saved all at once, only when no row has an error.
  *
- * - Paper payments are matched by paper ID. A row replaces the paper's payment (status, amount,
- *   method, date, transaction ID, payer); attendance and presenter stay; a note replaces the
- *   chair's note only when the cell has one.
- * - Participants are matched by email, and by paper ID too for co-authors. A row sets the
- *   participant's payment; their other details change only where a cell has a value.
+ * Rows are matched by email, and by paper ID too for authors (each author of a paper has their own
+ * record). A row sets the payment; the other details change only where a cell has a value. The
+ * "papers" sheet is the same, with Author as the category when the sheet has none.
+ * A fee that becomes Paid gets its receipt number.
  */
 @Injectable()
 export class RegistrationImportService {
@@ -214,105 +216,59 @@ export class RegistrationImportService {
       const today = todayUtc();
       for (const plan of plans) {
         if (plan.result.status === 'unchanged' || !plan.values) continue;
-        if (dto.kind === 'papers') {
-          const p = plan as PaperPlan;
-          const before = p.before;
-          const values = p.values!;
-          await this.submissions.saveRegistration(
-            tx,
-            p.paper!.id,
-            {
-              ...values,
-              note: values.note ?? before?.note ?? null,
-              attendance: before?.attendance ?? null,
-              presenterEmail: before?.presenterEmail ?? null,
-            },
-            user.id,
-          );
+        const p = plan;
+        const v = p.values!;
+        const receiptNo =
+          v.payment === 'paid' && !p.before?.receiptNo
+            ? await this.participants.nextReceiptNo(tx, conferenceId)
+            : undefined;
+        if (p.before) {
           const receiptRemoved =
-            values.payment !== 'paid' && Boolean(before?.receiptPath);
-          if (receiptRemoved) {
-            await this.submissions.setRegistrationReceipt(
-              tx,
-              p.paper!.id,
-              NO_RECEIPT,
-              user.id,
-            );
-          }
+            v.payment !== 'paid' && Boolean(p.before.receiptPath);
+          const row = await this.participants.update(tx, p.before.id, {
+            ...v,
+            ...(receiptNo ? { receiptNo } : {}),
+            ...(receiptRemoved ? NO_RECEIPT : {}),
+            updatedBy: user.id,
+          });
           await this.audit.record(
             {
-              action: 'submission.registration_updated',
+              action: 'participant.updated',
               actorId: user.id,
-              entityType: 'submission',
-              entityId: p.paper!.id,
+              entityType: 'conference_participant',
+              entityId: row.id,
               client,
               data: {
                 source: 'import',
-                currency: conference.currency,
-                before: {
-                  ...paymentAudit(before ?? null),
-                  attendance: before?.attendance ?? null,
-                  presenterEmail: before?.presenterEmail ?? null,
-                },
-                after: {
-                  ...paymentAudit(values),
-                  attendance: before?.attendance ?? null,
-                  presenterEmail: before?.presenterEmail ?? null,
-                },
+                ...participantAudit(row, conference, p.paper),
+                before: participantAudit(p.before, conference, p.paper),
                 ...(receiptRemoved ? { receiptRemoved: true } : {}),
               },
             },
             tx,
           );
         } else {
-          const p = plan as ParticipantPlan;
-          const v = p.values!;
-          if (p.before) {
-            const receiptRemoved =
-              v.payment !== 'paid' && Boolean(p.before.receiptPath);
-            const row = await this.participants.update(tx, p.before.id, {
-              ...v,
-              ...(receiptRemoved ? NO_RECEIPT : {}),
-              updatedBy: user.id,
-            });
-            await this.audit.record(
-              {
-                action: 'participant.updated',
-                actorId: user.id,
-                entityType: 'conference_participant',
-                entityId: row.id,
-                client,
-                data: {
-                  source: 'import',
-                  ...participantAudit(row, conference, p.paper),
-                  before: participantAudit(p.before, conference, p.paper),
-                  ...(receiptRemoved ? { receiptRemoved: true } : {}),
-                },
+          const row = await this.participants.insert(tx, {
+            conferenceId,
+            ...v,
+            ...(receiptNo ? { receiptNo } : {}),
+            createdBy: user.id,
+            updatedBy: user.id,
+          });
+          await this.audit.record(
+            {
+              action: 'participant.created',
+              actorId: user.id,
+              entityType: 'conference_participant',
+              entityId: row.id,
+              client,
+              data: {
+                source: 'import',
+                ...participantAudit(row, conference, p.paper),
               },
-              tx,
-            );
-          } else {
-            const row = await this.participants.insert(tx, {
-              conferenceId,
-              ...v,
-              createdBy: user.id,
-              updatedBy: user.id,
-            });
-            await this.audit.record(
-              {
-                action: 'participant.created',
-                actorId: user.id,
-                entityType: 'conference_participant',
-                entityId: row.id,
-                client,
-                data: {
-                  source: 'import',
-                  ...participantAudit(row, conference, p.paper),
-                },
-              },
-              tx,
-            );
-          }
+            },
+            tx,
+          );
         }
       }
       const response = this.respond(dto.kind, true, results);
@@ -352,91 +308,15 @@ export class RegistrationImportService {
     executor: Executor,
     conference: ConferenceInfo,
     dto: RegistrationImportDto,
-  ): Promise<Array<PaperPlan | ParticipantPlan>> {
+  ): Promise<ParticipantPlan[]> {
     const papers = await this.participants.papers(executor, conference.id);
-    return dto.kind === 'papers'
-      ? this.planPapers(executor, conference, papers, dto.rows)
-      : this.planParticipants(executor, conference, papers, dto.rows);
-  }
-
-  private async planPapers(
-    executor: Executor,
-    conference: ConferenceInfo,
-    papers: PaperRef[],
-    rows: Record<string, unknown>[],
-  ): Promise<PaperPlan[]> {
-    const prefix = paperPrefix(conference.acronym);
-    const byNo = new Map(papers.map((p) => [p.paperNo, p]));
-    const registrations = new Map(
-      (
-        await this.participants.registrations(
-          executor,
-          papers.map((p) => p.id),
-        )
-      ).map((r) => [r.submissionId, r]),
+    return this.planParticipants(
+      executor,
+      conference,
+      papers,
+      dto.rows,
+      dto.kind === 'papers' ? 'author' : undefined,
     );
-    const seen = new Map<string, number>();
-    const today = todayUtc();
-    return rows.map((row, i) => {
-      const rowNo = rowNumber(row, i);
-      const errors: string[] = [];
-      const idText = cell(row, 'paperId');
-      const no = idText ? parsePaperNo(idText, prefix) : null;
-      const paper = no === null ? undefined : byNo.get(no);
-      if (!idText) errors.push('Paper ID is missing.');
-      else if (no === null)
-        errors.push(
-          `Paper ID "${idText}" isn't one of this conference's (e.g. ${prefix}-12 or 12).`,
-        );
-      else if (!paper) errors.push(`There is no paper ${prefix}-${no}.`);
-      else if (paper.status === 'withdrawn')
-        errors.push(`${prefix}-${no} has been withdrawn.`);
-      else if (!ACCEPTED_OUTCOMES.includes(paper.outcome))
-        errors.push(`${prefix}-${no} is not accepted.`);
-      const key = paper ? paperId(conference.acronym, paper.paperNo) : idText;
-      if (paper) {
-        const first = seen.get(paper.id);
-        if (first !== undefined)
-          errors.push(`${key} is already in row ${first}.`);
-        else seen.set(paper.id, rowNo);
-      }
-
-      const payment = readPayment(row, errors);
-      const note = cell(row, 'note') || null;
-      if ((note?.length ?? 0) > 1000)
-        errors.push('Note is longer than 1000 characters.');
-      if (payment) {
-        for (const p of paymentProblems(payment, conference.currency, today))
-          errors.push(...p.errors.map((e) => `${fieldLabel(p.field)}: ${e}`));
-      }
-
-      const result: ImportRowResult = {
-        row: rowNo,
-        status: 'error',
-        key,
-        label: paper?.title ?? '',
-        changes: [],
-        errors,
-        warnings: [],
-      };
-      if (errors.length > 0 || !paper || !payment) return { result };
-      const before = registrations.get(paper.id);
-      const after: Record<string, unknown> = { ...payment };
-      if (note) after.note = note;
-      result.changes = changesOf(
-        before ? { ...before, payment: before.payment } : null,
-        after,
-      );
-      if (!before) {
-        // No row yet means "not paid"; only a real change creates one.
-        result.changes = changesOf({ payment: 'not_paid' }, after);
-      }
-      result.status =
-        result.changes.length === 0 ? 'unchanged' : before ? 'update' : 'new';
-      if (before?.receiptPath && payment.payment !== 'paid')
-        result.warnings.push('Its receipt will be removed (no longer paid).');
-      return { result, paper, before, values: { ...payment, note } };
-    });
   }
 
   private async planParticipants(
@@ -444,6 +324,7 @@ export class RegistrationImportService {
     conference: ConferenceInfo,
     papers: PaperRef[],
     rows: Record<string, unknown>[],
+    defaultCategory?: ParticipantCategory,
   ): Promise<ParticipantPlan[]> {
     const prefix = paperPrefix(conference.acronym);
     const byNo = new Map(papers.map((p) => [p.paperNo, p]));
@@ -461,12 +342,14 @@ export class RegistrationImportService {
       const warnings: string[] = [];
 
       const categoryText = cell(row, 'category');
-      const category = categoryText ? parseCategory(categoryText) : undefined;
-      if (!categoryText)
-        errors.push('Category is missing (Standard, Student or Co-author).');
+      const category = categoryText
+        ? parseCategory(categoryText)
+        : defaultCategory;
+      if (!categoryText && !category)
+        errors.push('Category is missing (Author, Standard or Student).');
       else if (!category)
         errors.push(
-          `Category "${categoryText}" isn't known: use Standard, Student or Co-author.`,
+          `Category "${categoryText}" isn't known: use Author, Standard or Student.`,
         );
 
       const email = cell(row, 'email');
@@ -476,11 +359,10 @@ export class RegistrationImportService {
 
       let paper: PaperRef | undefined;
       const idText = cell(row, 'paperId');
-      if (category === 'co_author') {
+      if (category === 'author') {
         const no = idText ? parsePaperNo(idText, prefix) : null;
         paper = no === null ? undefined : byNo.get(no);
-        if (!idText)
-          errors.push('Paper ID is missing (needed for a co-author).');
+        if (!idText) errors.push('Paper ID is missing (needed for an author).');
         else if (no === null)
           errors.push(
             `Paper ID "${idText}" isn't one of this conference's (e.g. ${prefix}-12 or 12).`,
@@ -488,7 +370,7 @@ export class RegistrationImportService {
         else if (!paper) errors.push(`There is no paper ${prefix}-${no}.`);
       } else if (category && idText) {
         errors.push(
-          'Only a Co-author is linked to a paper: clear the paper ID or change the category.',
+          'Only an Author is linked to a paper: clear the paper ID or change the category.',
         );
       }
 
@@ -506,13 +388,17 @@ export class RegistrationImportService {
           `${paperId(conference.acronym, paper.paperNo)} is not an accepted paper.`,
         );
       }
-      if (paper && email && !paper.authorEmails.includes(email.toLowerCase()))
+      const author =
+        paper && email
+          ? paper.authors.find((a) => a.email === email.toLowerCase())
+          : undefined;
+      if (paper && email && !author)
         warnings.push(
           `${email} is not on the author list of ${paperId(conference.acronym, paper.paperNo)}.`,
         );
 
       const name = cell(row, 'name');
-      if (!name && !before) errors.push('Name is missing.');
+      if (!name && !before && !author) errors.push('Name is missing.');
       const text = (key: string, label: string, max: number) => {
         const value = cell(row, key);
         if (value.length > max)
@@ -532,10 +418,22 @@ export class RegistrationImportService {
           `Attendance "${attendanceText}" isn't known: use Physical or Virtual.`,
         );
 
+      const registeredText = cell(row, 'registered');
+      const registeredCell = registeredText
+        ? parseYesNo(registeredText)
+        : undefined;
+      if (registeredText && registeredCell === undefined)
+        errors.push(
+          `Registered "${registeredText}" isn't known: use Yes or No.`,
+        );
+
       const payment = readPayment(row, errors);
       if (payment) {
         for (const p of paymentProblems(payment, conference.currency, today))
           errors.push(...p.errors.map((e) => `${fieldLabel(p.field)}: ${e}`));
+        // A fee is recorded only for someone registered.
+        if (registeredCell === false && payment.payment !== 'not_paid')
+          errors.push('Registered is No, so the payment must be Not paid.');
       }
 
       const key = paper
@@ -552,7 +450,7 @@ export class RegistrationImportService {
         row: rowNo,
         status: 'error',
         key: key || `Row ${rowNo}`,
-        label: name || before?.name || '',
+        label: name || before?.name || author?.name || '',
         changes: [],
         errors,
         warnings,
@@ -562,7 +460,12 @@ export class RegistrationImportService {
       const values = {
         category,
         submissionId: paper?.id ?? null,
-        name: name || before!.name,
+        authorId: author?.id ?? before?.authorId ?? null,
+        // A paid or waived fee means registered; otherwise the sheet's Yes / No, else what was recorded.
+        registered:
+          payment.payment !== 'not_paid' ||
+          (registeredCell ?? before?.registered ?? false),
+        name: name || before?.name || author!.name,
         email: before && !name ? before.email : email,
         affiliation: affiliation ?? before?.affiliation ?? null,
         country: country ?? before?.country ?? null,
@@ -610,6 +513,7 @@ function rowNumber(row: Record<string, unknown>, index: number): number {
 
 const FIELD_LABELS: Record<string, string> = {
   amount: 'Amount',
+  currency: 'Currency',
   method: 'Method',
   paidOn: 'Payment date',
   transactionRef: 'Transaction ID',

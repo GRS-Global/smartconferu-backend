@@ -6,6 +6,7 @@ import {
   type AuthorPlace,
   cfps,
   conferenceParticipants,
+  participationForms,
   conferences,
   decisionEvents,
   decisionTypes,
@@ -24,19 +25,11 @@ export type RegistrationRow = typeof submissionRegistrations.$inferSelect;
 export type ParticipantRow = typeof conferenceParticipants.$inferSelect;
 export type RegistrationValues = Pick<
   RegistrationRow,
-  | 'payment'
-  | 'amount'
-  | 'method'
-  | 'paidOn'
-  | 'transactionRef'
-  | 'payerName'
-  | 'attendance'
-  | 'presenterEmail'
-  | 'note'
+  'attendance' | 'presenterEmail' | 'note'
 >;
-/** The current receipt of a registration (all null: none). */
+/** The current receipt file of a participant (all null: none). */
 export type ReceiptValues = Pick<
-  RegistrationRow,
+  ParticipantRow,
   'receiptPath' | 'receiptName' | 'receiptSize' | 'receiptUploadedAt'
 >;
 
@@ -68,16 +61,27 @@ export interface NewAuthor {
 }
 
 /**
- * What a paper needs to be shown: the row, its authors, its files, its registration (if recorded),
- * its co-authors registered as participants, and the conference's currency.
+ * What a paper needs to be shown: the row, its authors, its files, its attendance (if recorded),
+ * its authors' registrations and participation forms, and the conference's currency.
  */
 export interface PaperBundle {
   submission: SubmissionRow;
   authors: AuthorRow[];
   files: FileRow[];
   registration: RegistrationRow | null;
+  /** The authors' own registrations and payments. */
   participants: ParticipantRow[];
+  /** Their participation forms, in short. */
+  forms: FormSummaryRow[];
   currency: string | null;
+}
+
+export interface FormSummaryRow {
+  participantId: string;
+  mode: 'physical' | 'virtual';
+  conferenceDate: string;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 const lowerEmail = (email: string) => email.trim().toLowerCase();
@@ -147,19 +151,6 @@ export class SubmissionsRepository {
       .from(conferenceParticipants)
       .where(eq(conferenceParticipants.id, participantId));
     return row;
-  }
-
-  /** Sets (or clears) the paper's current receipt; the registration row exists already. */
-  async setRegistrationReceipt(
-    tx: Tx,
-    submissionId: string,
-    receipt: ReceiptValues,
-    updatedBy: string,
-  ): Promise<void> {
-    await tx
-      .update(submissionRegistrations)
-      .set({ ...receipt, updatedBy, updatedAt: new Date() })
-      .where(eq(submissionRegistrations.submissionId, submissionId));
   }
 
   async nextPaperNo(tx: Tx, conferenceId: string): Promise<number> {
@@ -386,7 +377,7 @@ export class SubmissionsRepository {
       .orderBy(asc(submissions.conferenceId), asc(submissions.paperNo));
     const ids = rows.map((r) => r.id);
     const conferenceIds = [...new Set(rows.map((r) => r.conferenceId))];
-    const [authors, files, registrations, participants, currencies] =
+    const [authors, files, registrations, participants, currencies, forms] =
       await Promise.all([
         ids.length === 0
           ? []
@@ -418,6 +409,23 @@ export class SubmissionsRepository {
               .select({ id: conferences.id, currency: conferences.currency })
               .from(conferences)
               .where(inArray(conferences.id, conferenceIds)),
+        ids.length === 0
+          ? []
+          : executor
+              .select({
+                participantId: participationForms.participantId,
+                submissionId: conferenceParticipants.submissionId,
+                mode: participationForms.mode,
+                conferenceDate: participationForms.conferenceDate,
+                createdAt: participationForms.createdAt,
+                updatedAt: participationForms.updatedAt,
+              })
+              .from(participationForms)
+              .innerJoin(
+                conferenceParticipants,
+                eq(conferenceParticipants.id, participationForms.participantId),
+              )
+              .where(inArray(conferenceParticipants.submissionId, ids)),
       ]);
     return rows.map((submission) => ({
       submission,
@@ -428,6 +436,7 @@ export class SubmissionsRepository {
       participants: participants.filter(
         (p) => p.submissionId === submission.id,
       ),
+      forms: forms.filter((f) => f.submissionId === submission.id),
       currency:
         currencies.find((c) => c.id === submission.conferenceId)?.currency ??
         null,

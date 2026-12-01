@@ -16,6 +16,7 @@ import {
 } from 'class-validator';
 import {
   ATTENDANCE_MODES,
+  ParticipationSummary,
   PaymentFieldsDto,
   PaymentResponse,
   type AttendanceMode,
@@ -38,7 +39,7 @@ export class SaveParticipantDto extends PaymentFieldsDto {
   @ApiProperty({
     enum: PARTICIPANT_CATEGORIES,
     description:
-      'standard: a delegate without a paper; student: a full-time student; co_author: a co-author of an accepted paper (needs submissionId).',
+      'author: an author (main or co-author) of an accepted paper (needs submissionId; each author has their own record); standard: a delegate without a paper; student: a full-time student.',
   })
   @IsIn(PARTICIPANT_CATEGORIES)
   category: ParticipantCategory;
@@ -48,12 +49,30 @@ export class SaveParticipantDto extends PaymentFieldsDto {
     type: String,
     format: 'uuid',
     description:
-      'The accepted paper of a co-author participant; null for the other categories.',
+      'The accepted paper of an author; null for the other categories.',
   })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @IsUUID()
   submissionId: string | null;
+
+  @ApiProperty({
+    description: 'Registered for the conference (the chair records it).',
+  })
+  @IsBoolean()
+  registered: boolean;
+
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    format: 'uuid',
+    description:
+      "The signature printed on the receipt, from the conference's signature library (Paid only); null: the library's default.",
+  })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsUUID()
+  signatureId: string | null;
 
   @ApiProperty({ maxLength: 200 })
   @Transform(trim)
@@ -112,7 +131,7 @@ export class RegistrationImportDto {
   @ApiProperty({
     enum: IMPORT_KINDS,
     description:
-      'papers: payments of accepted papers, matched by paper ID. participants: participants without a paper (and co-authors), matched by email (and paper ID for co-authors).',
+      'papers: authors of accepted papers (paper ID and the author’s email; the category is Author when the sheet has none). participants: authors and participants without a paper, matched by email (and paper ID for authors).',
   })
   @IsIn(IMPORT_KINDS)
   kind: ImportKind;
@@ -144,6 +163,14 @@ export class ParticipantResponse extends PaymentResponse {
   @ApiProperty({ enum: PARTICIPANT_CATEGORIES }) category: ParticipantCategory;
   @ApiProperty({ nullable: true, type: String, format: 'uuid' })
   submissionId: string | null;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    format: 'uuid',
+    description:
+      "An author's line on the paper (null: not on the author list, or not an author).",
+  })
+  authorId: string | null;
   @ApiProperty({ nullable: true, type: String, example: 'ICX-12' })
   paperId: string | null;
   @ApiProperty({ nullable: true, type: String }) paperTitle: string | null;
@@ -151,14 +178,14 @@ export class ParticipantResponse extends PaymentResponse {
     nullable: true,
     enum: ['accepted', 'not_accepted', 'withdrawn'],
     type: String,
-    description: "Where the co-author's paper stands now (null: no paper).",
+    description: "Where the author's paper stands now (null: no paper).",
   })
   paperStatus: 'accepted' | 'not_accepted' | 'withdrawn' | null;
   @ApiProperty({
     nullable: true,
     type: Boolean,
     description:
-      'A co-author whose email is on the paper’s author list (false: check it). null: no paper.',
+      'An author whose email is on the paper’s author list (false: check it). null: no paper.',
   })
   onAuthorList: boolean | null;
   @ApiProperty() name: string;
@@ -168,6 +195,12 @@ export class ParticipantResponse extends PaymentResponse {
   @ApiProperty({ enum: ATTENDANCE_MODES, nullable: true, type: String })
   attendance: AttendanceMode | null;
   @ApiProperty({ nullable: true, type: String }) note: string | null;
+  @ApiProperty({
+    nullable: true,
+    type: ParticipationSummary,
+    description: "An author's participation form, once filled in.",
+  })
+  participation: ParticipationSummary | null;
   @ApiProperty() createdAt: string;
   @ApiProperty() updatedAt: string;
 }

@@ -6,9 +6,6 @@ import {
 } from './support/test-app.js';
 
 interface Registration {
-  payment: string;
-  amount: number | null;
-  currency: string | null;
   attendance: string | null;
   presenterEmail: string | null;
   presenterName: string | null;
@@ -16,7 +13,7 @@ interface Registration {
   updatedAt: string | null;
 }
 
-describe('Payment and attendance of accepted papers', () => {
+describe('Attendance of accepted papers and each author’s payment', () => {
   let t: TestApp;
 
   beforeAll(async () => {
@@ -145,24 +142,44 @@ describe('Payment and attendance of accepted papers', () => {
     };
   }
 
-  const paid = {
-    payment: 'paid',
-    amount: 250,
-    method: 'bank_transfer',
-    paidOn: '2026-11-20',
-    transactionRef: 'TX-4411',
-    payerName: 'Ben Second',
+  const attendance = {
     attendance: 'physical',
     presenterEmail: 'ben.second@uni.example',
-    note: 'Paid by the university',
+    note: 'Presents in session 2',
   };
 
-  it('lets a chair record payment and attendance once a paper is accepted', async () => {
+  /** A record of one author of the paper, as the chair saves it. */
+  const authorRecord = (
+    submissionId: string,
+    who: { name: string; email: string },
+    over: Record<string, unknown> = {},
+  ) => ({
+    category: 'author',
+    submissionId,
+    name: who.name,
+    email: who.email,
+    affiliation: null,
+    country: null,
+    attendance: null,
+    registered: true,
+    payment: 'paid',
+    amount: 250,
+    currency: null,
+    method: 'online',
+    paidOn: '2026-11-20',
+    transactionRef: 'TX-4411',
+    payerName: who.name,
+    signatureId: null,
+    note: null,
+    ...over,
+  });
+
+  it("lets a chair record an accepted paper's attendance and presenter", async () => {
     const s = await setup();
 
     // Not before the paper is accepted.
     const early = await as(s.chair.token)
-      .put(`/submissions/${s.submissionId}/registration`, paid)
+      .put(`/submissions/${s.submissionId}/registration`, attendance)
       .expect(422);
     expect(early.body.message).toMatch(/once the paper is accepted/);
     const pending = await as(s.chair.token)
@@ -170,71 +187,43 @@ describe('Payment and attendance of accepted papers', () => {
       .expect(200);
     expect(pending.body.registration).toBeNull();
 
-    // Accepted: "not paid, attendance not known" until the chair records it.
     await s.decide(s.submissionId, 'accept');
     const accepted = await as(s.chair.token)
       .get(`/submissions/${s.submissionId}`)
       .expect(200);
     expect(accepted.body.registration).toEqual({
-      payment: 'not_paid',
-      amount: null,
-      currency: 'EUR',
-      method: null,
-      paidOn: null,
-      transactionRef: null,
-      payerName: null,
-      receipt: null,
       attendance: null,
       presenterEmail: null,
       presenterName: null,
       note: null,
       updatedAt: null,
+      payments: { authors: 2, paid: 0, waived: 0, registered: 0 },
     });
 
     const saved = await as(s.chair.token)
-      .put(`/submissions/${s.submissionId}/registration`, paid)
+      .put(`/submissions/${s.submissionId}/registration`, attendance)
       .expect(200);
     const registration = saved.body.registration as Registration;
     // The presenter is matched case-insensitively and kept as written on the paper.
     expect(registration).toMatchObject({
-      payment: 'paid',
-      amount: 250,
-      currency: 'EUR',
-      method: 'bank_transfer',
-      paidOn: '2026-11-20',
-      transactionRef: 'TX-4411',
-      payerName: 'Ben Second',
       attendance: 'physical',
       presenterEmail: 'Ben.Second@uni.example',
       presenterName: 'Ben Second',
-      note: 'Paid by the university',
+      note: 'Presents in session 2',
     });
     expect(registration.updatedAt).toEqual(expect.any(String));
 
-    // Changing it again replaces every field (attendance back to "not known").
-    const changed = await as(s.chair.token)
+    // A payment is no longer part of the paper.
+    await as(s.chair.token)
       .put(`/submissions/${s.submissionId}/registration`, {
-        payment: 'waived',
-        attendance: null,
-        presenterEmail: null,
-        note: null,
+        ...attendance,
+        payment: 'paid',
       })
-      .expect(200);
-    expect(changed.body.registration).toMatchObject({
-      payment: 'waived',
-      amount: null,
-      method: null,
-      transactionRef: null,
-      attendance: null,
-      presenterEmail: null,
-      note: null,
-    });
+      .expect(400);
 
     // No email goes to the authors.
     await t.sendQueuedEmails();
-    expect(
-      t.outbox().filter((m) => /payment|attendance/i.test(m.subject)),
-    ).toEqual([]);
+    expect(t.outbox().filter((m) => /attendance/i.test(m.subject))).toEqual([]);
 
     // The Activity Logs show the change.
     const log = await as(s.chair.token)
@@ -248,12 +237,11 @@ describe('Payment and attendance of accepted papers', () => {
         newValue: string | null;
       }>
     ).filter((e) => e.module === 'Registration');
-    expect(entries).toHaveLength(2);
-    expect(entries[1]).toMatchObject({
-      description: 'Recorded payment and attendance for ICX-1.',
-      previousValue: 'Not paid · Attendance not known',
-      newValue:
-        'Paid 250.00 EUR by Bank transfer · Physical · Ben.Second@uni.example',
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      description: 'Recorded the attendance of ICX-1.',
+      previousValue: 'Attendance not known',
+      newValue: 'Physical · Ben.Second@uni.example',
     });
   });
 
@@ -263,96 +251,170 @@ describe('Payment and attendance of accepted papers', () => {
     const path = `/submissions/${s.submissionId}/registration`;
 
     await as(s.chair.token)
-      .put(path, { ...paid, payment: 'half' })
-      .expect(400);
-    await as(s.chair.token)
-      .put(path, { ...paid, attendance: 'hybrid' })
+      .put(path, { ...attendance, attendance: 'hybrid' })
       .expect(400);
     const stranger = await as(s.chair.token)
-      .put(path, { ...paid, presenterEmail: 'someone@else.example' })
+      .put(path, { ...attendance, presenterEmail: 'someone@else.example' })
       .expect(400);
     expect(stranger.body.message).toMatch(/one of the paper/);
 
-    // The payment rules: an amount for Paid, details only for Paid, no future date.
-    const noAmount = await as(s.chair.token)
-      .put(path, { ...paid, amount: null })
-      .expect(400);
-    expect(noAmount.body.message).toBe('Enter the amount paid.');
-    const details = await as(s.chair.token)
-      .put(path, { ...paid, payment: 'not_paid' })
-      .expect(400);
-    expect(details.body.message).toMatch(/only when the fee is Paid/);
-    expect(
-      (details.body.details as Array<{ field: string }>).map((d) => d.field),
-    ).toEqual(
-      expect.arrayContaining(['amount', 'method', 'paidOn', 'transactionRef']),
-    );
-    const future = await as(s.chair.token)
-      .put(path, { ...paid, paidOn: '2099-01-01' })
-      .expect(400);
-    expect(future.body.message).toMatch(/can’t be in the future/);
-    await as(s.chair.token)
-      .put(path, { ...paid, method: 'cheque' })
-      .expect(400);
-    await as(s.chair.token)
-      .put(path, { ...paid, amount: 10.555 })
-      .expect(400);
-
-    // The author can't mark their own paper as paid; an outsider doesn't even see it.
-    await as(s.author.token).put(path, paid).expect(403);
-    await as(s.outsider.token).put(path, paid).expect(404);
-    const shown = await as(s.chair.token)
-      .get(`/submissions/${s.submissionId}`)
-      .expect(200);
-    expect(shown.body.registration.payment).toBe('not_paid');
+    await as(s.author.token).put(path, attendance).expect(403);
+    await as(s.outsider.token).put(path, attendance).expect(404);
   });
 
-  it('shows authors the payment and attendance only once told the paper is accepted, without the note', async () => {
+  it('keeps a payment for every author of the paper, under the same paper', async () => {
     const s = await setup();
     await s.decide(s.submissionId, 'accept');
-    await as(s.chair.token)
-      .put(`/submissions/${s.submissionId}/registration`, paid)
-      .expect(200);
+    const records = `/conferences/${s.conferenceId}/participants`;
+    const ada = await as(s.chair.token)
+      .post(
+        records,
+        authorRecord(s.submissionId, {
+          name: 'Ada Author',
+          email: s.author.email,
+        }),
+      )
+      .expect(201);
+    const ben = await as(s.chair.token)
+      .post(
+        records,
+        authorRecord(
+          s.submissionId,
+          { name: 'Ben Second', email: 'ben.second@uni.example' },
+          { amount: 120, currency: 'USD', method: 'offline' },
+        ),
+      )
+      .expect(201);
+    // Each paid fee gets the next receipt number of the conference; the currency is its own or the conference's.
+    expect(ada.body).toMatchObject({
+      category: 'author',
+      paperId: 'ICX-1',
+      registered: true,
+      currency: 'EUR',
+      receiptNo: 1,
+      onAuthorList: true,
+    });
+    expect(ada.body.authorId).toEqual(expect.any(String));
+    expect(ben.body).toMatchObject({ currency: 'USD', receiptNo: 2 });
 
+    // Both on the paper for the chair.
+    const chairView = await as(s.chair.token)
+      .get(`/submissions/${s.submissionId}`)
+      .expect(200);
+    expect(
+      (chairView.body.participants as Array<{ name: string }>).map(
+        (p) => p.name,
+      ),
+    ).toEqual(['Ada Author', 'Ben Second']);
+    expect(chairView.body.registration.payments).toEqual({
+      authors: 2,
+      paid: 2,
+      waived: 0,
+      registered: 2,
+    });
+
+    // The author sees only their own, once told the paper is accepted.
     const unsent = await as(s.author.token)
       .get(`/submissions/${s.submissionId}`)
       .expect(200);
-    expect(unsent.body.registration).toBeNull();
-
+    expect(unsent.body.participants).toEqual([]);
     await as(s.chair.token)
       .post(`/submissions/${s.submissionId}/decision/notify`)
       .expect(200);
     const told = await as(s.author.token)
       .get(`/submissions/${s.submissionId}`)
       .expect(200);
-    expect(told.body.registration).toMatchObject({
+    expect(told.body.participants).toHaveLength(1);
+    expect(told.body.participants[0]).toMatchObject({
+      name: 'Ada Author',
       payment: 'paid',
-      attendance: 'physical',
-      presenterName: 'Ben Second',
+      receiptNo: 1,
       note: null,
+      participation: null,
     });
-    const mine = await as(s.author.token).get('/submissions').expect(200);
-    expect(
-      (mine.body as Array<{ id: string; registration: unknown }>).find(
-        (p) => p.id === s.submissionId,
-      )?.registration,
-    ).toMatchObject({ payment: 'paid' });
+
+    // Not paid any more, then paid again: the receipt number stays.
+    const unpaid = await as(s.chair.token)
+      .put(
+        `${records}/${ada.body.id}`,
+        authorRecord(
+          s.submissionId,
+          { name: 'Ada Author', email: s.author.email },
+          {
+            payment: 'not_paid',
+            amount: null,
+            method: null,
+            paidOn: null,
+            transactionRef: null,
+            payerName: null,
+          },
+        ),
+      )
+      .expect(200);
+    expect(unpaid.body.receiptNo).toBe(1);
+    const again = await as(s.chair.token)
+      .put(
+        `${records}/${ada.body.id}`,
+        authorRecord(s.submissionId, {
+          name: 'Ada Author',
+          email: s.author.email,
+        }),
+      )
+      .expect(200);
+    expect(again.body.receiptNo).toBe(1);
+
+    // A fee is recorded only for someone registered.
+    const unregistered = await as(s.chair.token)
+      .put(
+        `${records}/${ada.body.id}`,
+        authorRecord(
+          s.submissionId,
+          { name: 'Ada Author', email: s.author.email },
+          { registered: false },
+        ),
+      )
+      .expect(400);
+    expect(unregistered.body.message).toBe(
+      'Mark them as Registered before recording a payment.',
+    );
+
+    // One record per author of a paper.
+    const twice = await as(s.chair.token)
+      .post(
+        records,
+        authorRecord(s.submissionId, {
+          name: 'Ada',
+          email: s.author.email.toUpperCase(),
+        }),
+      )
+      .expect(409);
+    expect(twice.body.message).toMatch(/already has a record/);
   });
 
-  it('keeps the record when the decision changes, hiding it until the paper is accepted again', async () => {
+  it('keeps the records when the decision changes, hiding them until the paper is accepted again', async () => {
     const s = await setup();
     await s.decide(s.submissionId, 'accept');
     await as(s.chair.token)
-      .put(`/submissions/${s.submissionId}/registration`, paid)
+      .put(`/submissions/${s.submissionId}/registration`, attendance)
       .expect(200);
+    await as(s.chair.token)
+      .post(
+        `/conferences/${s.conferenceId}/participants`,
+        authorRecord(s.submissionId, {
+          name: 'Ada Author',
+          email: s.author.email,
+        }),
+      )
+      .expect(201);
 
     await s.decide(s.submissionId, 'reject');
     const rejected = await as(s.chair.token)
       .get(`/submissions/${s.submissionId}`)
       .expect(200);
     expect(rejected.body.registration).toBeNull();
+    expect(rejected.body.participants).toEqual([]);
     await as(s.chair.token)
-      .put(`/submissions/${s.submissionId}/registration`, paid)
+      .put(`/submissions/${s.submissionId}/registration`, attendance)
       .expect(422);
 
     // "Registered" counts as accepted too.
@@ -360,22 +422,19 @@ describe('Payment and attendance of accepted papers', () => {
     const back = await as(s.chair.token)
       .get(`/submissions/${s.submissionId}`)
       .expect(200);
-    expect(back.body.registration).toMatchObject({
-      payment: 'paid',
-      attendance: 'physical',
-    });
+    expect(back.body.registration).toMatchObject({ attendance: 'physical' });
+    expect(back.body.participants[0]).toMatchObject({ payment: 'paid' });
   });
 
-  it("lists each paper's registration for the chair's filters, and follows the author's name", async () => {
+  it("lists each paper's attendance for the chair's filters, and follows the author's name", async () => {
     const s = await setup();
     await s.decide(s.submissionId, 'accept');
     await s.decide(s.otherId, 'accept');
     await as(s.chair.token)
-      .put(`/submissions/${s.submissionId}/registration`, paid)
+      .put(`/submissions/${s.submissionId}/registration`, attendance)
       .expect(200);
     await as(s.chair.token)
       .put(`/submissions/${s.otherId}/registration`, {
-        payment: 'not_paid',
         attendance: 'virtual',
         presenterEmail: s.author.email,
         note: null,
@@ -390,12 +449,8 @@ describe('Payment and attendance of accepted papers', () => {
         (p) => [p.id, p.registration],
       ),
     );
-    expect(byId[s.submissionId]).toMatchObject({
-      payment: 'paid',
-      attendance: 'physical',
-    });
+    expect(byId[s.submissionId]).toMatchObject({ attendance: 'physical' });
     expect(byId[s.otherId]).toMatchObject({
-      payment: 'not_paid',
       attendance: 'virtual',
       presenterName: 'Ada Author',
     });

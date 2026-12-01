@@ -23,10 +23,10 @@ export function setupApp(app: NestExpressApplication): void {
   app.set('trust proxy', 1);
   app.use(helmet());
   // helmet marks every response "same-origin only", which stops the web app (another origin) from showing a picture in an <img>. The pictures anyone
-  // may read by their address (profile photos and conference logos, signature and certificate pictures) are meant to be shown by the web app, so only
+  // may read by their address (profile photos and conference logos, signature and certificate pictures, receipt signatures) are meant to be shown by the web app, so only
   // those routes say "cross-origin"; everything else keeps the strict default.
   const PUBLIC_PICTURES =
-    /^\/api\/v1\/(?:files\/public|certificates\/(?:signature|asset)-image\/[^/]+)\/?$/;
+    /^\/api\/v1\/(?:files\/public|certificates\/(?:signature|asset)-image\/[^/]+|receipts\/signature-image\/[^/]+)\/?$/;
   app.use((req: Request, res: Response, next: NextFunction) => {
     if (req.method === 'GET' && PUBLIC_PICTURES.test(req.path)) {
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');

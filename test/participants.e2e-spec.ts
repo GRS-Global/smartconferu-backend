@@ -180,18 +180,6 @@ describe('Registration links, receipts, participants and import', () => {
     };
   }
 
-  const paid = {
-    payment: 'paid',
-    amount: 250,
-    method: 'card',
-    paidOn: '2026-11-20',
-    transactionRef: 'TX-1',
-    payerName: 'Ada Author',
-    attendance: 'physical',
-    presenterEmail: null,
-    note: null,
-  };
-
   const participant = (over: object = {}) => ({
     category: 'standard',
     submissionId: null,
@@ -200,15 +188,37 @@ describe('Registration links, receipts, participants and import', () => {
     affiliation: 'Uni of Delegates',
     country: 'India',
     attendance: 'virtual',
+    registered: true,
     payment: 'paid',
     amount: 100,
+    currency: null,
     method: 'online',
     paidOn: '2026-11-21',
     transactionRef: 'UPI-77',
     payerName: null,
+    signatureId: null,
     note: 'Early bird',
     ...over,
   });
+
+  /** The main author's own record on a paper, paid by card. */
+  const adaPaid = (submissionId: string, email: string, over: object = {}) =>
+    participant({
+      category: 'author',
+      submissionId,
+      name: 'Ada Author',
+      email,
+      affiliation: null,
+      country: null,
+      attendance: 'physical',
+      amount: 250,
+      method: 'card',
+      paidOn: '2026-11-20',
+      transactionRef: 'TX-1',
+      payerName: 'Ada Author',
+      note: null,
+      ...over,
+    });
 
   describe('conference settings', () => {
     it('checks the links, reads the currency code, and locks it once amounts are recorded', async () => {
@@ -227,10 +237,11 @@ describe('Registration links, receipts, participants and import', () => {
       await as(s.chair.token).patch(path, { currency: 'EURO' }).expect(400);
 
       // No currency yet: a paid amount can't be recorded.
+      const records = `/conferences/${s.conferenceId}/participants`;
       const noCurrency = await as(s.chair.token)
-        .put(`/submissions/${s.first}/registration`, paid)
+        .post(records, adaPaid(s.first, s.author.email))
         .expect(400);
-      expect(noCurrency.body.message).toMatch(/Set the conference currency/);
+      expect(noCurrency.body.message).toMatch(/Choose the currency/);
 
       const saved = await as(s.chair.token)
         .patch(path, {
@@ -249,8 +260,8 @@ describe('Registration links, receipts, participants and import', () => {
       await as(s.chair.token).patch(path, { currency: 'USD' }).expect(200);
 
       await as(s.chair.token)
-        .put(`/submissions/${s.first}/registration`, paid)
-        .expect(200);
+        .post(records, adaPaid(s.first, s.author.email))
+        .expect(201);
       const locked = await as(s.chair.token)
         .patch(path, { currency: 'EUR' })
         .expect(422);
@@ -262,73 +273,81 @@ describe('Registration links, receipts, participants and import', () => {
     });
   });
 
-  describe('paper receipts', () => {
-    it('lets a chair attach, replace and remove the receipt of a paid fee, and the author download it', async () => {
+  describe('attached files', () => {
+    it("lets a chair attach, replace and remove a file on an author's paid fee, and that author download it", async () => {
       const s = await setup();
-      const receipt = `/submissions/${s.first}/registration/receipt`;
+      const records = `/conferences/${s.conferenceId}/participants`;
+      const unpaidRecord = await as(s.chair.token)
+        .post(
+          records,
+          adaPaid(s.first, s.author.email, {
+            payment: 'not_paid',
+            amount: null,
+            method: null,
+            paidOn: null,
+            transactionRef: null,
+            payerName: null,
+          }),
+        )
+        .expect(201);
+      const id = unpaidRecord.body.id as string;
+      const file = `${records}/${id}/receipt`;
+      const fromPaper = `/submissions/${s.first}/participants/${id}/receipt`;
 
       const unpaid = await as(s.chair.token)
-        .upload(receipt, PDF, 'receipt.pdf')
+        .upload(file, PDF, 'receipt.pdf')
         .expect(422);
       expect(unpaid.body.message).toMatch(/Record the fee as Paid/);
 
       await as(s.chair.token)
-        .put(`/submissions/${s.first}/registration`, paid)
+        .put(`${records}/${id}`, adaPaid(s.first, s.author.email))
         .expect(200);
       await as(s.chair.token)
-        .upload(receipt, Buffer.from('<html>'), 'receipt.pdf')
+        .upload(file, Buffer.from('<html>'), 'receipt.pdf')
         .expect(400);
-      await as(s.author.token).upload(receipt, PDF, 'receipt.pdf').expect(403);
+      await as(s.author.token).upload(file, PDF, 'receipt.pdf').expect(403);
 
       const uploaded = await as(s.chair.token)
-        .upload(receipt, PDF, 'receipt.pdf')
+        .upload(file, PDF, 'receipt.pdf')
         .expect(200);
-      expect(uploaded.body.registration.receipt).toEqual({
+      expect(uploaded.body.receipt).toEqual({
         fileName: 'receipt.pdf',
         sizeBytes: PDF.length,
         uploadedAt: expect.any(String),
       });
-      await as(s.chair.token)
-        .upload(receipt, PDF, 'receipt-v2.pdf')
-        .expect(200);
+      await as(s.chair.token).upload(file, PDF, 'receipt-v2.pdf').expect(200);
 
-      // The author downloads it once told the paper is accepted.
-      await as(s.author.token).get(receipt).expect(404);
+      // The author downloads it from the paper once told the paper is accepted.
+      await as(s.author.token).get(fromPaper).expect(404);
       await as(s.chair.token)
         .post(`/submissions/${s.first}/decision/notify`)
         .expect(200);
-      const download = await as(s.author.token).get(receipt).expect(200);
+      const download = await as(s.author.token).get(fromPaper).expect(200);
       expect(download.headers['content-type']).toMatch(/application\/pdf/);
       expect(download.headers['content-disposition']).toContain(
         'receipt-v2.pdf',
       );
-      await as(s.outsider.token).get(receipt).expect(404);
+      await as(s.outsider.token).get(fromPaper).expect(404);
 
-      await as(s.chair.token).delete(receipt).expect(200);
-      await as(s.chair.token).delete(receipt).expect(404);
-      await as(s.chair.token)
-        .upload(receipt, PDF, 'receipt-v3.pdf')
-        .expect(200);
+      await as(s.chair.token).delete(file).expect(200);
+      await as(s.chair.token).delete(file).expect(404);
+      await as(s.chair.token).upload(file, PDF, 'receipt-v3.pdf').expect(200);
 
-      // The fee no longer paid: the receipt goes with it.
+      // The fee no longer paid: the file goes with it.
       const waived = await as(s.chair.token)
-        .put(`/submissions/${s.first}/registration`, {
-          payment: 'waived',
-          attendance: 'physical',
-          presenterEmail: null,
-          note: null,
-        })
+        .put(
+          `${records}/${id}`,
+          adaPaid(s.first, s.author.email, {
+            payment: 'waived',
+            amount: null,
+            method: null,
+            paidOn: null,
+            transactionRef: null,
+            payerName: null,
+          }),
+        )
         .expect(200);
-      expect(waived.body.registration.receipt).toBeNull();
-
-      const log = await s.activity('Registration');
-      expect(log.map((e) => e.description)).toEqual(
-        expect.arrayContaining([
-          'Uploaded the payment receipt of ICX-1.',
-          'Replaced the payment receipt of ICX-1.',
-          'Removed the payment receipt of ICX-1.',
-        ]),
-      );
+      expect(waived.body.receipt).toBeNull();
     });
   });
 
@@ -417,12 +436,12 @@ describe('Registration links, receipts, participants and import', () => {
       });
     });
 
-    it('links a co-author to an accepted paper, shown on that paper', async () => {
+    it('links an author to an accepted paper, shown on that paper', async () => {
       const s = await setup();
       const base = `/conferences/${s.conferenceId}/participants`;
       const coAuthor = (over: object = {}) =>
         participant({
-          category: 'co_author',
+          category: 'author',
           submissionId: s.first,
           name: 'Ben Second',
           email: 'ben.second@uni.example',
@@ -436,7 +455,7 @@ describe('Registration links, receipts, participants and import', () => {
         .post(base, coAuthor({ submissionId: s.pending }))
         .expect(422);
       expect(notAccepted.body.message).toBe(
-        'Co-authors can register for accepted papers only.',
+        'Authors can register for accepted papers only.',
       );
 
       const added = await as(s.chair.token).post(base, coAuthor()).expect(201);
@@ -465,7 +484,7 @@ describe('Registration links, receipts, participants and import', () => {
           .sort(),
       ).toEqual(['ben.second@uni.example', 'cy@else.example']);
 
-      // A participant's receipt works like a paper's.
+      // A file can be attached to their fee too.
       const receipt = `${base}/${added.body.id}/receipt`;
       const withReceipt = await as(s.chair.token)
         .upload(receipt, PDF, 'ben.pdf')
@@ -496,19 +515,43 @@ describe('Registration links, receipts, participants and import', () => {
         {
           row: 2,
           paperId: 'ICX-1',
+          email: s.author.email,
           payment: 'Paid',
           amount: '₹ 2,500',
           method: 'UPI',
           paidOn: '20/11/2026',
           transactionRef: 'UPI-1',
         },
-        { row: 3, paperId: '2', payment: 'Waived' },
-        { row: 4, paperId: 'ICX-3', payment: 'Paid', amount: '10' },
-        { row: 5, paperId: 'ICX-99', payment: 'Paid', amount: '10' },
-        { row: 6, paperId: 'ICX-1', payment: 'Not paid' },
+        {
+          row: 3,
+          paperId: '2',
+          email: 'ben.second@uni.example',
+          payment: 'Waived',
+        },
+        {
+          row: 4,
+          paperId: 'ICX-3',
+          email: s.author.email,
+          payment: 'Paid',
+          amount: '10',
+        },
+        {
+          row: 5,
+          paperId: 'ICX-99',
+          email: s.author.email,
+          payment: 'Paid',
+          amount: '10',
+        },
+        {
+          row: 6,
+          paperId: 'ICX-1',
+          email: s.author.email,
+          payment: 'Not paid',
+        },
         {
           row: 7,
           paperId: 'ICX-2',
+          email: s.author.email,
           payment: 'Paid',
           amount: '1.250,00',
           paidOn: '31/02/2026',
@@ -525,24 +568,31 @@ describe('Registration links, receipts, participants and import', () => {
       expect(preview.body).toMatchObject({
         kind: 'papers',
         applied: false,
-        // No payment recorded yet for either paper: both rows are new.
+        // No record yet for either author: both rows are new (the name comes from the author list).
         counts: { new: 2, update: 0, unchanged: 0, error: 4 },
       });
       const byRow = Object.fromEntries(
         (preview.body.rows as ImportRow[]).map((r) => [r.row, r]),
       );
-      expect(byRow[2]).toMatchObject({ status: 'new', key: 'ICX-1' });
+      expect(byRow[2]).toMatchObject({
+        status: 'new',
+        key: `${s.author.email} · ICX-1`,
+        label: 'Ada Author',
+      });
       expect(byRow[2].changes).toEqual(
         expect.arrayContaining([
-          { field: 'payment', from: 'not_paid', to: 'paid' },
+          { field: 'payment', from: null, to: 'paid' },
           { field: 'amount', from: null, to: '2500' },
           { field: 'method', from: null, to: 'online' },
           { field: 'paidOn', from: null, to: '2026-11-20' },
         ]),
       );
-      expect(byRow[4].errors).toEqual(['ICX-3 is not accepted.']);
-      expect(byRow[5].errors).toEqual(['There is no paper ICX-99.']);
-      expect(byRow[6].errors).toEqual(['ICX-1 is already in row 2.']);
+      expect(byRow[4].errors).toEqual(['ICX-3 is not an accepted paper.']);
+      expect(byRow[5].errors).toEqual([
+        'There is no paper ICX-99.',
+        'Name is missing.',
+      ]);
+      expect(byRow[6].errors).toEqual(['Already in row 2.']);
       expect(byRow[7].errors).toEqual(
         expect.arrayContaining([
           expect.stringMatching(/Amount "1.250,00" isn't a number/),
@@ -562,7 +612,7 @@ describe('Registration links, receipts, participants and import', () => {
       const untouched = await as(s.chair.token)
         .get(`/submissions/${s.first}`)
         .expect(200);
-      expect(untouched.body.registration.payment).toBe('not_paid');
+      expect(untouched.body.participants).toEqual([]);
 
       // The good rows alone go in.
       const saved = await importAs(
@@ -579,13 +629,17 @@ describe('Registration links, receipts, participants and import', () => {
       const first = await as(s.chair.token)
         .get(`/submissions/${s.first}`)
         .expect(200);
-      expect(first.body.registration).toMatchObject({
+      expect(first.body.participants).toHaveLength(1);
+      expect(first.body.participants[0]).toMatchObject({
+        name: 'Ada Author',
+        registered: true,
         payment: 'paid',
         amount: 2500,
         currency: 'EUR',
         method: 'online',
         paidOn: '2026-11-20',
         transactionRef: 'UPI-1',
+        receiptNo: 1,
       });
 
       // The same sheet again changes nothing.
@@ -614,15 +668,13 @@ describe('Registration links, receipts, participants and import', () => {
         description: 'Imported paper payments: 2 new, 0 updated, 0 unchanged.',
       });
       expect(
-        log.filter(
-          (e) =>
-            e.description ===
-            'Recorded payment and attendance for ICX-1 (import).',
+        log.filter((e) =>
+          /^Added participant .* \(import\)\.$/.test(e.description),
         ),
-      ).toHaveLength(1);
+      ).toHaveLength(2);
     });
 
-    it('adds and updates participants matched by email, and warns about a co-author not on the paper', async () => {
+    it('adds and updates participants matched by email, and warns about an author not on the paper', async () => {
       const s = await setup();
       await as(s.chair.token)
         .post(
@@ -649,7 +701,7 @@ describe('Registration links, receipts, participants and import', () => {
         },
         {
           row: 3,
-          category: 'Co-author',
+          category: 'Co-author', // read as Author
           paperId: 'ICX-1',
           name: 'Cy Else',
           email: 'cy@else.example',
@@ -720,9 +772,10 @@ describe('Registration links, receipts, participants and import', () => {
         note: 'Early bird', // a column left out keeps its value
       });
       expect(byEmail['cy@else.example']).toMatchObject({
-        category: 'co_author',
+        category: 'author',
         paperId: 'ICX-1',
         onAuthorList: false,
+        authorId: null,
       });
       expect(byEmail['stu@uni.example']).toMatchObject({
         category: 'student',

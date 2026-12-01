@@ -7,6 +7,7 @@ import {
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Put,
   StreamableFile,
@@ -32,16 +33,37 @@ import {
   type ReceiptUpload,
 } from '../submissions/payment-receipts.service.js';
 import { fileResponse } from '../submissions/submissions.controller.js';
+import type { UploadedImage } from '../certificates/image-kinds.js';
 import {
   ParticipantResponse,
   RegistrationImportDto,
   RegistrationImportResponse,
   SaveParticipantDto,
 } from './dto/participant.dto.js';
+import {
+  CreateReceiptDesignDto,
+  CreateReceiptSignatureDto,
+  ReceiptDesignResponse,
+  UpdateReceiptDesignDto,
+  ParticipationAnswers,
+  ReceiptSignatureResponse,
+  ReceiptDataResponse,
+  RegistrationSettingsResponse,
+  SaveRegistrationSettingsDto,
+  SendReceiptsDto,
+  SendReceiptsResponse,
+} from './dto/receipt.dto.js';
 import { ParticipantsService } from './participants.service.js';
+import { ParticipationService } from './participation.service.js';
+import {
+  RECEIPT_SIGNATURE_MAX_BYTES,
+  ReceiptSignaturesService,
+} from './receipt-signatures.service.js';
+import { ReceiptDesignsService } from './receipt-designs.service.js';
+import { ReceiptsService } from './receipts.service.js';
 import { RegistrationImportService } from './registration-import.service.js';
 
-/** Participants without a paper (and co-authors who register), their payments and imports (chairs). */
+/** Registrations with their payments (authors of accepted papers, participants without a paper) and imports (chairs). */
 @ApiTags('registrations')
 @ApiBearerAuth()
 @Controller('conferences/:conferenceId')
@@ -49,7 +71,249 @@ export class ParticipantsController {
   constructor(
     private readonly participants: ParticipantsService,
     private readonly imports: RegistrationImportService,
+    private readonly receipts: ReceiptsService,
+    private readonly participation: ParticipationService,
+    private readonly signatures: ReceiptSignaturesService,
+    private readonly designs: ReceiptDesignsService,
   ) {}
+
+  @Get('receipt-designs')
+  @ApiOperation({
+    summary:
+      "The conference's payment-receipt designs, and which one is in use (chairs)",
+  })
+  @ApiOkResponse({ type: [ReceiptDesignResponse] })
+  receiptDesigns(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+  ): Promise<ReceiptDesignResponse[]> {
+    return this.designs.list(user, conferenceId);
+  }
+
+  @Post('receipt-designs')
+  @ApiOperation({
+    summary:
+      'Add a receipt design (chairs): from a template, or a copy of another. The first one is in use.',
+  })
+  @ApiOkResponse({ type: ReceiptDesignResponse })
+  addReceiptDesign(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+    @Body() dto: CreateReceiptDesignDto,
+    @Client() client: ClientInfo,
+  ): Promise<ReceiptDesignResponse> {
+    return this.designs.create(user, conferenceId, dto, client);
+  }
+
+  @Patch('receipt-designs/:designId')
+  @ApiOperation({
+    summary:
+      "Save a receipt design's name and / or document (chairs; the studio saves as the chair edits)",
+  })
+  @ApiOkResponse({ type: ReceiptDesignResponse })
+  saveReceiptDesign(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+    @Param('designId', ParseUUIDPipe) designId: string,
+    @Body() dto: UpdateReceiptDesignDto,
+    @Client() client: ClientInfo,
+  ): Promise<ReceiptDesignResponse> {
+    return this.designs.update(user, conferenceId, designId, dto, client);
+  }
+
+  @Post('receipt-designs/:designId/use')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Make it the design every receipt uses (chairs)',
+  })
+  @ApiOkResponse({ type: ReceiptDesignResponse })
+  useReceiptDesign(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+    @Param('designId', ParseUUIDPipe) designId: string,
+    @Client() client: ClientInfo,
+  ): Promise<ReceiptDesignResponse> {
+    return this.designs.use(user, conferenceId, designId, client);
+  }
+
+  @Delete('receipt-designs/:designId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary: 'Delete a receipt design (chairs; not the one in use)',
+  })
+  removeReceiptDesign(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+    @Param('designId', ParseUUIDPipe) designId: string,
+    @Client() client: ClientInfo,
+  ): Promise<void> {
+    return this.designs.remove(user, conferenceId, designId, client);
+  }
+
+  @Get('receipt-signatures')
+  @ApiOperation({
+    summary:
+      "The signatures the conference prints on its payment receipts (chairs; its own, not the certificates')",
+  })
+  @ApiOkResponse({ type: [ReceiptSignatureResponse] })
+  receiptSignatures(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+  ): Promise<ReceiptSignatureResponse[]> {
+    return this.signatures.list(user, conferenceId);
+  }
+
+  @Post('receipt-signatures')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: RECEIPT_SIGNATURE_MAX_BYTES + 1, files: 1 },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['name', 'file'],
+      properties: {
+        name: { type: 'string' },
+        designation: { type: 'string' },
+        file: {
+          type: 'string',
+          format: 'binary',
+          description: 'PNG (transparent works best), JPG or WebP, 1 MB',
+        },
+      },
+    },
+  })
+  @ApiOperation({
+    summary:
+      'Add a receipt signature (chairs). The first one becomes the default.',
+  })
+  @ApiOkResponse({ type: ReceiptSignatureResponse })
+  addReceiptSignature(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+    @Body() dto: CreateReceiptSignatureDto,
+    @UploadedFile() file: UploadedImage | undefined,
+    @Client() client: ClientInfo,
+  ): Promise<ReceiptSignatureResponse> {
+    return this.signatures.create(user, conferenceId, dto, file, client);
+  }
+
+  @Post('receipt-signatures/:signatureId/default')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Make a receipt signature the default: payments without a chosen one print it (chairs). Returns the list.',
+  })
+  @ApiOkResponse({ type: [ReceiptSignatureResponse] })
+  defaultReceiptSignature(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+    @Param('signatureId', ParseUUIDPipe) signatureId: string,
+    @Client() client: ClientInfo,
+  ): Promise<ReceiptSignatureResponse[]> {
+    return this.signatures.makeDefault(user, conferenceId, signatureId, client);
+  }
+
+  @Delete('receipt-signatures/:signatureId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary:
+      'Remove a receipt signature (chairs). Payments that chose it print the default one.',
+  })
+  removeReceiptSignature(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+    @Param('signatureId', ParseUUIDPipe) signatureId: string,
+    @Client() client: ClientInfo,
+  ): Promise<void> {
+    return this.signatures.remove(user, conferenceId, signatureId, client);
+  }
+
+  @Get('registration-settings')
+  @ApiOperation({
+    summary:
+      "The conference's registration settings: organiser, receipt template, participation form (chairs)",
+  })
+  @ApiOkResponse({ type: RegistrationSettingsResponse })
+  settings(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+  ): Promise<RegistrationSettingsResponse> {
+    return this.receipts.settings(user, conferenceId);
+  }
+
+  @Put('registration-settings')
+  @ApiOperation({ summary: 'Save the registration settings (chairs)' })
+  @ApiOkResponse({ type: RegistrationSettingsResponse })
+  saveSettings(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+    @Body() dto: SaveRegistrationSettingsDto,
+    @Client() client: ClientInfo,
+  ): Promise<RegistrationSettingsResponse> {
+    return this.receipts.saveSettings(user, conferenceId, dto, client);
+  }
+
+  @Post('receipts/send')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Email the receipts of these registrations (chairs). Each must be Paid; the email links to the receipt.',
+  })
+  @ApiOkResponse({ type: SendReceiptsResponse })
+  sendReceipts(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+    @Body() dto: SendReceiptsDto,
+    @Client() client: ClientInfo,
+  ): Promise<SendReceiptsResponse> {
+    return this.receipts.send(user, conferenceId, dto.participantIds, client);
+  }
+
+  @Get('participants/:participantId/receipt-data')
+  @ApiOperation({
+    summary:
+      'What the receipt of a paid fee shows, for drawing it with the chosen template (chairs)',
+  })
+  @ApiOkResponse({ type: ReceiptDataResponse })
+  receiptData(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+    @Param('participantId', ParseUUIDPipe) participantId: string,
+  ): Promise<ReceiptDataResponse> {
+    return this.receipts.forChair(user, conferenceId, participantId);
+  }
+
+  @Get('participants/:participantId/participation')
+  @ApiOperation({
+    summary:
+      "An author's participation form (chairs; null while not filled in)",
+  })
+  @ApiOkResponse({ type: ParticipationAnswers })
+  participationForm(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+    @Param('participantId', ParseUUIDPipe) participantId: string,
+  ): Promise<ParticipationAnswers | null> {
+    return this.participation.forChair(user, conferenceId, participantId);
+  }
+
+  @Get('participants/:participantId/participation/photo')
+  @ApiProduces('image/jpeg', 'image/png', 'image/webp')
+  @ApiOperation({
+    summary: "The photograph of an author's participation form (chairs)",
+  })
+  async participationPhoto(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+    @Param('participantId', ParseUUIDPipe) participantId: string,
+  ): Promise<StreamableFile> {
+    return fileResponse(
+      await this.participation.photoForChair(user, conferenceId, participantId),
+    );
+  }
 
   @Get('participants')
   @ApiOperation({ summary: "The conference's participants (chairs)" })
@@ -121,7 +385,7 @@ export class ParticipantsController {
   })
   @ApiOperation({
     summary:
-      "Attach a participant's payment receipt (chairs; PDF, JPG, PNG or WebP, 10 MB; the fee must be Paid)",
+      "Attach a file to a paid fee, e.g. the payer's proof of payment (chairs; PDF, JPG, PNG or WebP, 10 MB; the fee must be Paid)",
   })
   @ApiOkResponse({ type: ParticipantResponse })
   uploadReceipt(
@@ -141,7 +405,7 @@ export class ParticipantsController {
   }
 
   @Delete('participants/:participantId/receipt')
-  @ApiOperation({ summary: "Remove a participant's receipt (chairs)" })
+  @ApiOperation({ summary: 'Remove the attached file (chairs)' })
   @ApiOkResponse({ type: ParticipantResponse })
   removeReceipt(
     @CurrentUser() user: AuthUser,
@@ -159,7 +423,7 @@ export class ParticipantsController {
 
   @Get('participants/:participantId/receipt')
   @ApiProduces('application/pdf', 'image/jpeg', 'image/png', 'image/webp')
-  @ApiOperation({ summary: "Download a participant's receipt (chairs)" })
+  @ApiOperation({ summary: 'Download the attached file (chairs)' })
   async downloadReceipt(
     @CurrentUser() user: AuthUser,
     @ConferenceRef() conferenceId: string,

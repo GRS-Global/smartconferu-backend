@@ -15,6 +15,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   MaxLength,
   Min,
   ValidateNested,
@@ -341,7 +342,7 @@ export type AttendanceMode = (typeof ATTENDANCE_MODES)[number];
 
 /**
  * A registration fee as the chair records it. The details are filled in only when the fee is
- * paid (the amount then is required, in the conference's currency); send null otherwise.
+ * paid (the amount then is required); send null otherwise.
  */
 export class PaymentFieldsDto {
   @ApiProperty({ enum: PAYMENT_STATUSES })
@@ -350,10 +351,25 @@ export class PaymentFieldsDto {
 
   @ApiProperty({
     nullable: true,
+    type: String,
+    example: 'USD',
+    description:
+      "ISO 4217 code of the amount (Paid only); null: the conference's currency.",
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() || null : value,
+  )
+  @Matches(/^[A-Z]{3}$/, {
+    message: 'Use the 3-letter currency code, e.g. INR or USD.',
+  })
+  currency?: string | null;
+
+  @ApiProperty({
+    nullable: true,
     type: Number,
     example: 250,
-    description:
-      "Amount paid, in the conference's currency (2 decimals at most).",
+    description: 'Amount paid, in the currency (2 decimals at most).',
   })
   @IsOptional()
   @IsNumber(
@@ -394,8 +410,11 @@ export class PaymentFieldsDto {
   payerName: string | null;
 }
 
-/** An accepted paper's registration, as the chair records it. Every field is sent each time. */
-export class SaveRegistrationDto extends PaymentFieldsDto {
+/**
+ * An accepted paper's attendance, as the chair records it. Every field is sent each time.
+ * Payments are each author's own (the paper's `participants`).
+ */
+export class SaveRegistrationDto {
   @ApiProperty({
     enum: ATTENDANCE_MODES,
     nullable: true,
@@ -420,7 +439,7 @@ export class SaveRegistrationDto extends PaymentFieldsDto {
   @ApiProperty({
     nullable: true,
     type: String,
-    description: 'Receipt number, amount... Chairs only.',
+    description: "The chair's own note. Chairs only.",
   })
   @IsOptional()
   @Transform(trimToNull)
@@ -437,15 +456,20 @@ export class ReceiptResponse {
   @ApiProperty({ nullable: true, type: String }) uploadedAt: string | null;
 }
 
-/** A registration fee and how it was paid (shared by papers and participants). */
+/** A registration fee and how it was paid (shared by authors and participants). */
 export class PaymentResponse {
+  @ApiProperty({
+    description: 'Registered for the conference, as the chair records it.',
+  })
+  registered: boolean;
   @ApiProperty({ enum: PAYMENT_STATUSES }) payment: PaymentStatus;
   @ApiProperty({ nullable: true, type: Number }) amount: number | null;
   @ApiProperty({
     nullable: true,
     type: String,
     example: 'INR',
-    description: "The conference's currency (null while it isn't set).",
+    description:
+      "The amount's currency: the one recorded, else the conference's (null while neither is set).",
   })
   currency: string | null;
   @ApiProperty({ enum: PAYMENT_METHODS, nullable: true, type: String })
@@ -456,24 +480,77 @@ export class PaymentResponse {
   @ApiProperty({
     nullable: true,
     type: ReceiptResponse,
-    description: 'The receipt the chair uploaded, if any.',
+    description: 'A file the chair attached (proof of payment), if any.',
   })
   receipt: ReceiptResponse | null;
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description:
+      'The receipt number (1, 2, 3… per conference), given when the fee is first recorded as Paid. The receipt can be drawn while the fee is Paid.',
+  })
+  receiptNo: number | null;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    format: 'uuid',
+    description: 'The signature printed on the receipt.',
+  })
+  signatureId: string | null;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    description: 'The last time the receipt was emailed.',
+  })
+  receiptSentAt: string | null;
 }
 
-/** A co-author of the paper registered as a participant, with their own payment. */
+/** The participation form, in short (see GET …/participation for the answers). */
+export class ParticipationSummary {
+  @ApiProperty({ enum: ATTENDANCE_MODES }) mode: AttendanceMode;
+  @ApiProperty({ example: '2026-12-07' }) conferenceDate: string;
+  @ApiProperty() submittedAt: string;
+  @ApiProperty() updatedAt: string;
+}
+
+/** An author of the paper with their own registration and payment. */
 export class PaperParticipantResponse extends PaymentResponse {
   @ApiProperty({ format: 'uuid' }) id: string;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    format: 'uuid',
+    description: 'The author line (null: no longer on the author list).',
+  })
+  authorId: string | null;
   @ApiProperty() name: string;
   @ApiProperty() email: string;
   @ApiProperty({ enum: ATTENDANCE_MODES, nullable: true, type: String })
   attendance: AttendanceMode | null;
   @ApiProperty({ nullable: true, type: String, description: 'Chairs only.' })
   note: string | null;
+  @ApiProperty({
+    nullable: true,
+    type: ParticipationSummary,
+    description: 'The participation form, once filled in.',
+  })
+  participation: ParticipationSummary | null;
   @ApiProperty() updatedAt: string;
 }
 
-export class RegistrationResponse extends PaymentResponse {
+/** How far the authors of a paper are with their own payments. */
+export class PaperPaymentsSummary {
+  @ApiProperty({ description: 'Authors on the paper.' }) authors: number;
+  @ApiProperty({ description: 'Records with the fee Paid.' }) paid: number;
+  @ApiProperty({ description: 'Records with the fee Waived.' }) waived: number;
+  @ApiProperty({ description: 'Records marked Registered.' })
+  registered: number;
+}
+
+/** An accepted paper's attendance (payments are each author's own: see `participants`). */
+export class RegistrationResponse {
+  @ApiProperty({ type: PaperPaymentsSummary })
+  payments: PaperPaymentsSummary;
   @ApiProperty({ enum: ATTENDANCE_MODES, nullable: true, type: String })
   attendance: AttendanceMode | null;
   @ApiProperty({ nullable: true, type: String }) presenterEmail: string | null;
@@ -606,7 +683,7 @@ export class SubmissionResponse {
   @ApiProperty({
     type: [PaperParticipantResponse],
     description:
-      'Co-authors registered as participants for this paper: chairs see them all while it is accepted, an author only their own (once told it is accepted).',
+      'Each author’s own registration and payment on this paper: chairs see them all while it is accepted, an author only their own (once told it is accepted).',
   })
   participants: PaperParticipantResponse[];
   @ApiProperty({ nullable: true, type: String }) withdrawnAt: string | null;

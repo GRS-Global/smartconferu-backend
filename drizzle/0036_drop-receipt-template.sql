@@ -1,0 +1,1 @@
+ALTER TABLE "registration_settings" DROP COLUMN "receipt_template";

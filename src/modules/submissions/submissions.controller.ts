@@ -1,7 +1,6 @@
 import {
   Body,
   Controller,
-  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -59,10 +58,6 @@ import {
   ScreeningSettingsResponse,
   UpdateScreeningSettingsDto,
 } from './dto/screening.dto.js';
-import {
-  MAX_RECEIPT_BYTES,
-  type ReceiptUpload,
-} from './payment-receipts.service.js';
 import { RegistrationService } from './registration.service.js';
 import { ScreeningService } from './screening.service.js';
 import type { AutoCheck } from './screening/auto-check.js';
@@ -489,7 +484,7 @@ export class SubmissionsController {
   @Put(':submissionId/registration')
   @ApiOperation({
     summary:
-      'Record payment and attendance of an accepted paper (chairs). No email is sent.',
+      "Record an accepted paper's attendance and presenter (chairs). No email is sent. Payments are each author's own (participants).",
   })
   @ApiOkResponse({ type: SubmissionResponse })
   saveRegistration(
@@ -501,66 +496,11 @@ export class SubmissionsController {
     return this.registration.save(user, submissionId, dto, client);
   }
 
-  @Post(':submissionId/registration/receipt')
-  @HttpCode(HttpStatus.OK)
-  @UseInterceptors(
-    FileInterceptor('file', {
-      limits: { fileSize: MAX_RECEIPT_BYTES + 1, files: 1 },
-    }),
-  )
-  @ApiConsumes('multipart/form-data')
-  @ApiBody({
-    schema: {
-      type: 'object',
-      required: ['file'],
-      properties: { file: { type: 'string', format: 'binary' } },
-    },
-  })
-  @ApiOperation({
-    summary:
-      'Attach the payment receipt of an accepted paper (chairs; PDF, JPG, PNG or WebP, 10 MB). The fee must be recorded as Paid; replaces the current receipt.',
-  })
-  @ApiOkResponse({ type: SubmissionResponse })
-  uploadReceipt(
-    @CurrentUser() user: AuthUser,
-    @SubmissionId() submissionId: string,
-    @UploadedFile() file: ReceiptUpload | undefined,
-    @Client() client: ClientInfo,
-  ): Promise<SubmissionResponse> {
-    return this.registration.uploadReceipt(user, submissionId, file, client);
-  }
-
-  @Delete(':submissionId/registration/receipt')
-  @ApiOperation({ summary: "Remove the paper's payment receipt (chairs)" })
-  @ApiOkResponse({ type: SubmissionResponse })
-  removeReceipt(
-    @CurrentUser() user: AuthUser,
-    @SubmissionId() submissionId: string,
-    @Client() client: ClientInfo,
-  ): Promise<SubmissionResponse> {
-    return this.registration.removeReceipt(user, submissionId, client);
-  }
-
-  @Get(':submissionId/registration/receipt')
-  @ApiProduces('application/pdf', 'image/jpeg', 'image/png', 'image/webp')
-  @ApiOperation({
-    summary:
-      "Download the paper's payment receipt (chairs; the authors once told the paper is accepted)",
-  })
-  async downloadReceipt(
-    @CurrentUser() user: AuthUser,
-    @SubmissionId() submissionId: string,
-  ): Promise<StreamableFile> {
-    return fileResponse(
-      await this.registration.downloadReceipt(user, submissionId),
-    );
-  }
-
   @Get(':submissionId/participants/:participantId/receipt')
   @ApiProduces('application/pdf', 'image/jpeg', 'image/png', 'image/webp')
   @ApiOperation({
     summary:
-      "Download a co-author participant's payment receipt (chairs, and that co-author)",
+      "Download the file a chair attached to an author's payment (chairs, and that author)",
   })
   async downloadParticipantReceipt(
     @CurrentUser() user: AuthUser,
