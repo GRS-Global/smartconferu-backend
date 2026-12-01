@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { createTransport, type Transporter } from 'nodemailer';
 
 export interface EmailMessage {
   to: string;
@@ -137,6 +138,60 @@ export class ResendTransport extends EmailTransport {
       }
     }
     return results;
+  }
+}
+
+export interface SmtpSettings {
+  host: string;
+  port: number;
+  /** true = TLS from the first byte (port 465); false = STARTTLS (port 587). */
+  secure: boolean;
+  user: string;
+  pass: string;
+}
+
+/** Sends through any SMTP server (Gmail with an App Password, a mail host ...), one connection kept open and reused. */
+export class SmtpTransport extends EmailTransport {
+  private readonly transporter: Transporter;
+
+  constructor(settings: SmtpSettings) {
+    super();
+    this.transporter = createTransport({
+      host: settings.host,
+      port: settings.port,
+      secure: settings.secure,
+      // Port 587 starts plain and must switch to TLS: never send the password unencrypted.
+      requireTLS: !settings.secure,
+      auth: { user: settings.user, pass: settings.pass.replace(/\s+/g, '') },
+      pool: true,
+      maxConnections: 3,
+      connectionTimeout: 15_000,
+      greetingTimeout: 15_000,
+      socketTimeout: 30_000,
+    });
+  }
+
+  async send(email: SentEmail): Promise<string | undefined> {
+    const info = (await this.transporter.sendMail({
+      from: email.from,
+      to: recipient(email),
+      subject: email.subject,
+      html: email.html,
+      text: email.text,
+      ...(email.replyTo ? { replyTo: email.replyTo } : {}),
+      ...(email.attachments?.length
+        ? {
+            attachments: email.attachments.map((a) => ({
+              filename: a.filename,
+              content: a.content,
+            })),
+          }
+        : {}),
+    })) as { messageId?: string; rejected?: unknown[] };
+    if (info.rejected && info.rejected.length > 0) {
+      throw new Error(`The mail server refused the address ${email.to}`);
+    }
+    return info.messageId;
   }
 }
 

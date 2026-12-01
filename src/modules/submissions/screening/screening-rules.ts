@@ -26,6 +26,8 @@ export interface ScreeningCriteria {
 export interface ScreeningSettings {
   initialCheck: boolean;
   plagiarism: boolean;
+  /** The initial check list has a Scope column: the chair says whether each paper is within the conference's scope (shown only, it does not decide anything). On by default. */
+  scopeCheck: boolean;
   /** AI mode: the system reads each new version and decides its initial check. */
   autoInitialCheck: boolean;
   /** A paper that fails the automatic check: back to the author, or left for the chair. */
@@ -53,6 +55,7 @@ export const DEFAULT_CRITERIA: ScreeningCriteria = {
 export const DEFAULT_SETTINGS: ScreeningSettings = {
   initialCheck: true,
   plagiarism: true,
+  scopeCheck: true,
   autoInitialCheck: false,
   autoInitialFail: 'send_back',
 };

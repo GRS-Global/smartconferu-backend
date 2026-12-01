@@ -238,7 +238,7 @@ export class AdminUsersService {
           subject: 'Your two-step verification was reset',
           heading: 'Two-step verification was reset',
           paragraphs: [
-            'The Smartconferu team reset two-step verification on your account, as asked.',
+            'The support team reset two-step verification on your account, as asked.',
             'The next time you sign in, set it up again with your authenticator app.',
             "If you didn't ask for this, reply to this email straight away.",
           ],
@@ -423,10 +423,10 @@ export class AdminUsersService {
         await this.email.sendQuietly(
           renderEmail({
             to,
-            subject: 'Your Smartconferu accounts were merged',
+            subject: 'Your accounts were merged',
             heading: 'Your accounts were merged',
             paragraphs: [
-              `The Smartconferu team merged the account ${other.email ?? 'without an email'} into ${keep.email ?? 'your main account'}, as asked.`,
+              `The support team merged the account ${other.email ?? 'without an email'} into ${keep.email ?? 'your main account'}, as asked.`,
               `Papers, reviews and conference roles are now all on ${keep.email ?? 'the main account'}. Sign in with that address from now on.`,
               "If you didn't ask for this, reply to this email straight away.",
             ],

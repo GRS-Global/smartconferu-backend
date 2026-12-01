@@ -343,6 +343,12 @@ export function toSubmission(
       fileName: f.fileName,
       sizeBytes: f.sizeBytes,
       uploadedAt: f.uploadedAt.toISOString(),
+      // Added by someone who is not one of the paper's authors: a chair, on their behalf.
+      addedByChair:
+        view !== 'reviewer' &&
+        f.uploadedBy !== null &&
+        f.uploadedBy !== s.submitterId &&
+        !authors.some((a) => a.userId === f.uploadedBy),
       autoCheck:
         view === 'chair'
           ? (f.autoCheck as Record<string, unknown> | null)

@@ -64,11 +64,15 @@ export class ScreeningNoticeService {
       await this.submissions.linkedUserIds(tx, submission.id),
       {
         kind: 'screening',
-        title: {
-          correction: `Correction needed: ${pid}`,
-          revision: `Revision required: ${pid}`,
-          reject: `Not accepted at screening: ${pid}`,
-        }[notice.stage],
+        title:
+          { main: '', reminder: 'Reminder: ', last: 'Last chance: ' }[
+            notice.kind ?? 'main'
+          ] +
+          {
+            correction: `Correction needed: ${pid}`,
+            revision: `Revision required: ${pid}`,
+            reject: `Not accepted at screening: ${pid}`,
+          }[notice.stage],
         body: screeningReasons(record, notice.stage).text.slice(0, 300),
         conferenceId: info.id,
         submissionId: submission.id,

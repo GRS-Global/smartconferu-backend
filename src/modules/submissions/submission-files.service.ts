@@ -6,6 +6,8 @@ import { PaperRagService } from '../ai/paper-rag.service.js';
 import { AuditService } from '../../core/audit/audit.service.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
+import { EmailQueueService } from '../../core/email/email-queue.service.js';
+import { escapeHtml } from '../../core/email/email-render.js';
 import { EmailRecipientsService } from '../../core/email/email-recipients.service.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
@@ -16,6 +18,7 @@ import { FileStorage } from '../../core/storage/file-storage.js';
 import { storagePaths } from '../../core/storage/storage-paths.js';
 import type { PaperFileUploadResponse } from './dto/screening.dto.js';
 import { type AutoCheck, parseAutoCheck } from './screening/auto-check.js';
+import { ScreeningHooks } from './screening-hooks.js';
 import { AutoInitialCheckService } from './screening/auto-initial-check.service.js';
 import { paperId } from './submission.mapper.js';
 import { SubmissionsRepository } from './submissions.repository.js';
@@ -61,6 +64,18 @@ type FileType = keyof typeof TYPES;
 const PAPER_TYPES: FileType[] = ['pdf', 'docx', 'doc'];
 const SUPPLEMENTARY_TYPES: FileType[] = ['pdf', 'docx', 'doc', 'zip'];
 
+/** An author of an accepted paper is told why they can't change its files; anyone else gets the plain refusal. */
+function acceptedOrForbidden(
+  access: Parameters<typeof rules.isAccepted>[0],
+  forbidden: string,
+): AppException {
+  return rules.isAuthorOf(access) && rules.isAccepted(access)
+    ? AppException.businessRule(
+        'This paper has been accepted, so its files can no longer be changed. Please contact the chairs if something has to be corrected.',
+      )
+    : AppException.forbidden(forbidden);
+}
+
 export function contentTypeOf(fileName: string): string {
   const ext = extname(fileName).toLowerCase();
   const type = Object.values(TYPES).find((t) =>
@@ -86,8 +101,10 @@ export class SubmissionFilesService {
     private readonly autoCheck: AutoInitialCheckService,
     private readonly notifications: NotificationsService,
     private readonly recipients: EmailRecipientsService,
+    private readonly emails: EmailQueueService,
     private readonly audit: AuditService,
     private readonly rag: PaperRagService,
+    private readonly hooks: ScreeningHooks,
     config: ConfigService<Env, true>,
   ) {
     this.maxBytes = config.get('MAX_UPLOAD_MB', { infer: true }) * 1024 * 1024;
@@ -153,7 +170,8 @@ export class SubmissionFilesService {
           );
         }
         if (!rules.canUploadFile(access)) {
-          throw AppException.forbidden(
+          throw acceptedOrForbidden(
+            access,
             'Only the authors of this paper or a chair of the conference can upload its files.',
           );
         }
@@ -214,6 +232,73 @@ export class SubmissionFilesService {
               decisionTypeId: stage?.id ?? null,
             });
           }
+          // A new version after a Revision decision: the paper goes back to "No Decision" (the decision stays in its
+          // history), is screened again, and the next review round starts when it clears.
+          const answersRevision =
+            version > 1 &&
+            kind === 'revision' &&
+            submission.outcome === 'revise';
+          if (answersRevision) {
+            const stage = await this.submissions.decisionTypeFor(
+              tx,
+              submission.conferenceId,
+              'no_decision',
+            );
+            await this.submissions.update(tx, submissionId, {
+              outcome: 'no_decision',
+              decisionTypeId: stage?.id ?? null,
+              decidedAt: null,
+              notifiedOutcome: null,
+              notifiedDecisionTypeId: null,
+              notifiedNote: null,
+              notifiedAt: null,
+              roundPending: true,
+            });
+          }
+          // A chair added the revised paper for the authors: they are told (bell and email), the paper page marks the file.
+          if (
+            answersRevision &&
+            rules.isChair(access.conference) &&
+            !rules.isAuthorOf(access)
+          ) {
+            const info = (await this.submissions.conferenceInfo(
+              tx,
+              submission.conferenceId,
+            ))!;
+            const pid = paperId(info.acronym, submission.paperNo);
+            const authorIds = await this.submissions.linkedUserIds(
+              tx,
+              submissionId,
+            );
+            await this.notifications.notify(tx, authorIds, {
+              kind: 'revised_by_chair',
+              title: `The chair added your revised paper: ${pid}`,
+              body: `Version ${version} of "${submission.title}" was uploaded for you after the revision request. It goes through the checks again.`,
+              conferenceId: submission.conferenceId,
+              submissionId,
+              link: appPaths.authorPaper(info.slug, pid),
+            });
+            const people = await this.recipients.people(tx, authorIds);
+            await this.emails.enqueue(
+              tx,
+              'revised_by_chair',
+              [...people.values()].map((person) => ({
+                key: 'revisedByChair',
+                label: 'Revised paper added by the chair',
+                to: person,
+                recipientType: 'Author',
+                conference: info,
+                submissionId,
+                subject: `${pid}: the chair added your revised paper`,
+                body:
+                  `<p>Dear ${escapeHtml(person.name?.split(/\s+/)[0] || 'author')},</p>` +
+                  `<p>After the revision request, the conference chair uploaded <b>version ${version}</b> of your paper "${escapeHtml(submission.title)}" (${escapeHtml(pid)}) on your behalf.</p>` +
+                  `<p>It now goes through the initial check and plagiarism check again, and then back to the reviewers. Please open the paper and make sure it is the file you meant to send:</p>` +
+                  `<p>${escapeHtml(this.recipients.link(appPaths.authorPaper(info.slug, pid)))}</p>`,
+              })),
+              { sentBy: user.id },
+            );
+          }
           if (version > 1) {
             const info = (await this.submissions.conferenceInfo(
               tx,
@@ -237,6 +322,8 @@ export class SubmissionFilesService {
           if (auto) {
             stored = await this.autoCheck.apply(tx, submission, row, auto);
           }
+          // With both checks switched off the new version has "cleared" already.
+          await this.hooks.afterScreening(tx, submissionId, user);
         }
 
         await this.audit.record(
@@ -301,7 +388,8 @@ export class SubmissionFilesService {
         throw AppException.notFound('The paper version');
       }
       if (!rules.canUploadFile(access)) {
-        throw AppException.forbidden(
+        throw acceptedOrForbidden(
+          access,
           'Only the authors of this paper or a chair of the conference can do this.',
         );
       }
@@ -311,7 +399,9 @@ export class SubmissionFilesService {
           'This version was already decided from its automatic check.',
         );
       }
-      return this.autoCheck.apply(tx, submission, file, auto);
+      const applied = await this.autoCheck.apply(tx, submission, file, auto);
+      await this.hooks.afterScreening(tx, submissionId, user);
+      return applied;
     });
   }
 

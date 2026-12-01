@@ -119,9 +119,7 @@ describe('/api/v1/auth', () => {
       expect(res.body.message).toBe(
         'Check your email to confirm your address.',
       );
-      expect(lastEmail().subject).toBe(
-        'You already have a Smartconferu account',
-      );
+      expect(lastEmail().subject).toBe('You already have an account');
 
       const { rows } = await t.db.query('select count(*)::int as n from users');
       expect(rows).toEqual([{ n: 1 }]);
@@ -315,7 +313,16 @@ describe('/api/v1/auth', () => {
         (await refresh(first).expect(200)).headers['set-cookie'],
       );
 
-      await refresh(first).expect(401);
+      // The tab that lost the race is told to ask again (409, not 401) and its answer must not clear the cookie the winner set.
+      const lost = await refresh(first).expect(409);
+      expect(lost.body.code).toBe('AUTH_REFRESH_IN_PROGRESS');
+      const cleared = ([] as string[])
+        .concat(lost.headers['set-cookie'] ?? [])
+        .some(
+          (c) =>
+            c.startsWith('sc_refresh=') || /expires=Thu, 01 Jan 1970/i.test(c),
+        );
+      expect(cleared).toBe(false);
       await refresh(second).expect(200);
     });
 
@@ -379,6 +386,37 @@ describe('/api/v1/auth', () => {
         .expect(204);
       expect(String(res.headers['set-cookie'])).toMatch(/sc_refresh=;/);
       await refresh(cookie).expect(401);
+    });
+
+    it('keeps the first device signed in when the same account signs in on another device', async () => {
+      const user = await t.createUser();
+      const laptop = await signIn(user.email, user.password);
+      const laptopCookie = refreshCookie(laptop.headers['set-cookie']);
+      // The same account signs in again (another computer, another browser).
+      const phone = await signIn(user.email, user.password);
+      const phoneCookie = refreshCookie(phone.headers['set-cookie']);
+      expect(phoneCookie).not.toBe(laptopCookie);
+      // The first device is still signed in: its access token works and its own refresh token still renews it.
+      await http()
+        .get('/api/v1/me')
+        .set('Authorization', `Bearer ${laptop.body.accessToken}`)
+        .expect(200);
+      const renewed = await refresh(laptopCookie).expect(200);
+      await http()
+        .get('/api/v1/me')
+        .set('Authorization', `Bearer ${renewed.body.accessToken}`)
+        .expect(200);
+      // Both devices are listed as signed in, and each one renews on its own.
+      await http()
+        .get('/api/v1/me')
+        .set('Authorization', `Bearer ${phone.body.accessToken}`)
+        .expect(200);
+      await refresh(phoneCookie).expect(200);
+      const listed = await http()
+        .get('/api/v1/auth/sessions')
+        .set('Authorization', `Bearer ${phone.body.accessToken}`)
+        .expect(200);
+      expect(listed.body).toHaveLength(2);
     });
 
     it('ends every session on sign-out everywhere', async () => {

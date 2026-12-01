@@ -101,7 +101,7 @@ export class ConferenceEmailsService {
       subject: `New conference request: ${conference.acronym}`,
       body:
         `<p>Hi ${escapeHtml(firstName(admin.name, admin.email))},</p>` +
-        `<p>${escapeHtml(requester?.name ?? 'Someone')} (${escapeHtml(requester?.email ?? '')}) has asked to host <b>${escapeHtml(conference.acronym)}</b> — ${escapeHtml(conference.title)} on Smartconferu.</p>` +
+        `<p>${escapeHtml(requester?.name ?? 'Someone')} (${escapeHtml(requester?.email ?? '')}) has asked to host <b>${escapeHtml(conference.acronym)}</b> — ${escapeHtml(conference.title)}.</p>` +
         `<p>Dates: ${escapeHtml(emailDate(conference.startDate))} – ${escapeHtml(emailDate(conference.endDate))}<br>Location: ${escapeHtml(place)}</p>` +
         `<p>Review it in the Super Admin console: <a href="${escapeHtml(review)}" style="color:#4F46E5">${escapeHtml(review)}</a></p>`,
     }));
@@ -255,7 +255,6 @@ export class ConferenceEmailsService {
     return {
       approved: await one('conferenceApproved'),
       declined: await one('conferenceDeclined'),
-      logoUrl: this.queue.logoUrl ?? null,
     };
   }
 
@@ -351,7 +350,7 @@ export class ConferenceEmailsService {
         subject: `About your request for ${conference.acronym}`,
         body:
           `<p>Dear ${escapeHtml(firstName(chair.name, chair.email))},</p>` +
-          `<p>Before we can approve your request to host <b>${escapeHtml(conference.acronym)}</b> on Smartconferu, we need a little more:</p>` +
+          `<p>Before we can approve your request to host <b>${escapeHtml(conference.acronym)}</b>, we need a little more:</p>` +
           `<p>“${escapeHtml(message)}”</p>` +
           `<p>Please reply to this email or update your request from My Conferences:</p>` +
           `<p><a href="${escapeHtml(requests)}" style="color:#4F46E5">${escapeHtml(requests)}</a></p>`,

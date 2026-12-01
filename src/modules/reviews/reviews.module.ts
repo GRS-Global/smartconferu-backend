@@ -16,6 +16,8 @@ import {
   PaperReviewsController,
   PendingAssignmentsController,
 } from './reviews.controller.js';
+import { ReviewRoundsRepository } from './review-rounds.repository.js';
+import { ReviewRoundsService } from './review-rounds.service.js';
 import { ReviewsRepository } from './reviews.repository.js';
 import { ReviewsService } from './reviews.service.js';
 
@@ -35,6 +37,8 @@ import { ReviewsService } from './reviews.service.js';
   ],
   providers: [
     ReviewsRepository,
+    ReviewRoundsRepository,
+    ReviewRoundsService,
     ReviewsService,
     DecisionsService,
     ReviewEmailsService,

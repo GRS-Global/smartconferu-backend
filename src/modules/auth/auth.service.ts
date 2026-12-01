@@ -614,6 +614,15 @@ export class AuthService {
           client,
         });
       }
+      if (result.reason === 'concurrent') {
+        // Two tabs (or windows) of one browser renewed at the same moment: the other one won and the browser already holds the new token.
+        // Not a dead session: the caller asks again, and the cookie must not be cleared (see AuthController.refresh).
+        throw fail(
+          HttpStatus.CONFLICT,
+          ErrorCode.AUTH_REFRESH_IN_PROGRESS,
+          'Your sign-in was just renewed in another tab. Trying again.',
+        );
+      }
       throw sessionExpired();
     }
     const user = await this.accounts.findById(result.token.userId);

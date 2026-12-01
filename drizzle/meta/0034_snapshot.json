@@ -1,6 +1,6 @@
 {
-  "id": "f898a7c2-ef19-452b-b08a-a3c74d95928d",
-  "prevId": "7b253681-9cb0-411a-a506-d00678c89a75",
+  "id": "10a12e00-7552-439f-a1e8-cba37ae5e84c",
+  "prevId": "da0db653-4f9a-4aad-8949-9bdc5867199d",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2026,19 +2026,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "author_id": {
-          "name": "author_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "registered": {
-          "name": "registered",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
         "name": {
           "name": "name",
           "type": "text",
@@ -2130,36 +2117,6 @@
         "receipt_uploaded_at": {
           "name": "receipt_uploaded_at",
           "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "currency": {
-          "name": "currency",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "receipt_no": {
-          "name": "receipt_no",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "signature_id": {
-          "name": "signature_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "receipt_sent_at": {
-          "name": "receipt_sent_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "receipt_token": {
-          "name": "receipt_token",
-          "type": "text",
           "primaryKey": false,
           "notNull": false
         },
@@ -2270,57 +2227,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "conference_participants_author_key": {
-          "name": "conference_participants_author_key",
-          "columns": [
-            {
-              "expression": "author_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "conference_participants_receipt_token_key": {
-          "name": "conference_participants_receipt_token_key",
-          "columns": [
-            {
-              "expression": "receipt_token",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "conference_participants_receipt_no_key": {
-          "name": "conference_participants_receipt_no_key",
-          "columns": [
-            {
-              "expression": "conference_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "receipt_no",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -2348,32 +2254,6 @@
             "id"
           ],
           "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "conference_participants_author_id_submission_authors_id_fk": {
-          "name": "conference_participants_author_id_submission_authors_id_fk",
-          "tableFrom": "conference_participants",
-          "tableTo": "submission_authors",
-          "columnsFrom": [
-            "author_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "conference_participants_signature_id_receipt_signatures_id_fk": {
-          "name": "conference_participants_signature_id_receipt_signatures_id_fk",
-          "tableFrom": "conference_participants",
-          "tableTo": "receipt_signatures",
-          "columnsFrom": [
-            "signature_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
           "onUpdate": "no action"
         },
         "conference_participants_created_by_users_id_fk": {
@@ -2409,395 +2289,7 @@
       "checkConstraints": {
         "conference_participants_paper_check": {
           "name": "conference_participants_paper_check",
-          "value": "(\"conference_participants\".\"category\" = 'author') = (\"conference_participants\".\"submission_id\" is not null)"
-        },
-        "conference_participants_currency_check": {
-          "name": "conference_participants_currency_check",
-          "value": "\"conference_participants\".\"currency\" is null or \"conference_participants\".\"currency\" ~ '^[A-Z]{3}$'"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.participation_forms": {
-      "name": "participation_forms",
-      "schema": "",
-      "columns": {
-        "participant_id": {
-          "name": "participant_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "mode": {
-          "name": "mode",
-          "type": "attendance_mode",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "conference_date": {
-          "name": "conference_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "full_name": {
-          "name": "full_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "email": {
-          "name": "email",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "organization": {
-          "name": "organization",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "designation": {
-          "name": "designation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "country": {
-          "name": "country",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "contact_number": {
-          "name": "contact_number",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "photo_path": {
-          "name": "photo_path",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "photo_name": {
-          "name": "photo_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "photo_size": {
-          "name": "photo_size",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "receipt_name": {
-          "name": "receipt_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "travelling_from": {
-          "name": "travelling_from",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "submitted_by": {
-          "name": "submitted_by",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "participation_forms_participant_id_conference_participants_id_fk": {
-          "name": "participation_forms_participant_id_conference_participants_id_fk",
-          "tableFrom": "participation_forms",
-          "tableTo": "conference_participants",
-          "columnsFrom": [
-            "participant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "participation_forms_submitted_by_users_id_fk": {
-          "name": "participation_forms_submitted_by_users_id_fk",
-          "tableFrom": "participation_forms",
-          "tableTo": "users",
-          "columnsFrom": [
-            "submitted_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.receipt_signatures": {
-      "name": "receipt_signatures",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "conference_id": {
-          "name": "conference_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "designation": {
-          "name": "designation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
-        "storage_path": {
-          "name": "storage_path",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "content_type": {
-          "name": "content_type",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "size_bytes": {
-          "name": "size_bytes",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "is_default": {
-          "name": "is_default",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "created_by": {
-          "name": "created_by",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "receipt_signatures_conference_idx": {
-          "name": "receipt_signatures_conference_idx",
-          "columns": [
-            {
-              "expression": "conference_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "receipt_signatures_one_default": {
-          "name": "receipt_signatures_one_default",
-          "columns": [
-            {
-              "expression": "conference_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"receipt_signatures\".\"is_default\"",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "receipt_signatures_conference_id_conferences_id_fk": {
-          "name": "receipt_signatures_conference_id_conferences_id_fk",
-          "tableFrom": "receipt_signatures",
-          "tableTo": "conferences",
-          "columnsFrom": [
-            "conference_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "receipt_signatures_created_by_users_id_fk": {
-          "name": "receipt_signatures_created_by_users_id_fk",
-          "tableFrom": "receipt_signatures",
-          "tableTo": "users",
-          "columnsFrom": [
-            "created_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.registration_settings": {
-      "name": "registration_settings",
-      "schema": "",
-      "columns": {
-        "conference_id": {
-          "name": "conference_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "organiser_name": {
-          "name": "organiser_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "organiser_logo_id": {
-          "name": "organiser_logo_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "receipt_template": {
-          "name": "receipt_template",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'classic'"
-        },
-        "participation_form_open": {
-          "name": "participation_form_open",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "updated_by": {
-          "name": "updated_by",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "registration_settings_conference_id_conferences_id_fk": {
-          "name": "registration_settings_conference_id_conferences_id_fk",
-          "tableFrom": "registration_settings",
-          "tableTo": "conferences",
-          "columnsFrom": [
-            "conference_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "registration_settings_organiser_logo_id_certificate_assets_id_fk": {
-          "name": "registration_settings_organiser_logo_id_certificate_assets_id_fk",
-          "tableFrom": "registration_settings",
-          "tableTo": "certificate_assets",
-          "columnsFrom": [
-            "organiser_logo_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "registration_settings_updated_by_users_id_fk": {
-          "name": "registration_settings_updated_by_users_id_fk",
-          "tableFrom": "registration_settings",
-          "tableTo": "users",
-          "columnsFrom": [
-            "updated_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "registration_settings_template_check": {
-          "name": "registration_settings_template_check",
-          "value": "\"registration_settings\".\"receipt_template\" in ('classic', 'modern', 'minimal')"
+          "value": "(\"conference_participants\".\"category\" = 'co_author') = (\"conference_participants\".\"submission_id\" is not null)"
         }
       },
       "isRLSEnabled": false
@@ -3103,6 +2595,69 @@
           "primaryKey": true,
           "notNull": true
         },
+        "payment": {
+          "name": "payment",
+          "type": "payment_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'not_paid'"
+        },
+        "amount": {
+          "name": "amount",
+          "type": "numeric(12, 2)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "method": {
+          "name": "method",
+          "type": "payment_method",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "paid_on": {
+          "name": "paid_on",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "transaction_ref": {
+          "name": "transaction_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "payer_name": {
+          "name": "payer_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "receipt_path": {
+          "name": "receipt_path",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "receipt_name": {
+          "name": "receipt_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "receipt_size": {
+          "name": "receipt_size",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "receipt_uploaded_at": {
+          "name": "receipt_uploaded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "attendance": {
           "name": "attendance",
           "type": "attendance_mode",
@@ -3317,6 +2872,26 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "review_round": {
+          "name": "review_round",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "review_round_version": {
+          "name": "review_round_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "round_pending": {
+          "name": "round_pending",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "withdrawn_at": {
           "name": "withdrawn_at",
@@ -3953,6 +3528,211 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.review_round_reviews": {
+      "name": "review_round_reviews",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "round_id": {
+          "name": "round_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reviewer_id": {
+          "name": "reviewer_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "assignment_status": {
+          "name": "assignment_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "assigned_at": {
+          "name": "assigned_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "due_at": {
+          "name": "due_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "review": {
+          "name": "review",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "review_round_reviews_round_idx": {
+          "name": "review_round_reviews_round_idx",
+          "columns": [
+            {
+              "expression": "round_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "review_round_reviews_round_id_review_rounds_id_fk": {
+          "name": "review_round_reviews_round_id_review_rounds_id_fk",
+          "tableFrom": "review_round_reviews",
+          "tableTo": "review_rounds",
+          "columnsFrom": [
+            "round_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "review_round_reviews_reviewer_id_users_id_fk": {
+          "name": "review_round_reviews_reviewer_id_users_id_fk",
+          "tableFrom": "review_round_reviews",
+          "tableTo": "users",
+          "columnsFrom": [
+            "reviewer_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.review_rounds": {
+      "name": "review_rounds",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "submission_id": {
+          "name": "submission_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "round": {
+          "name": "round",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "paper_version": {
+          "name": "paper_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "started_at": {
+          "name": "started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ended_at": {
+          "name": "ended_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "decision_outcome",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "decision_type_id": {
+          "name": "decision_type_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "decision_note": {
+          "name": "decision_note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "review_rounds_submission_id_submissions_id_fk": {
+          "name": "review_rounds_submission_id_submissions_id_fk",
+          "tableFrom": "review_rounds",
+          "tableTo": "submissions",
+          "columnsFrom": [
+            "submission_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "review_rounds_decision_type_id_decision_types_id_fk": {
+          "name": "review_rounds_decision_type_id_decision_types_id_fk",
+          "tableFrom": "review_rounds",
+          "tableTo": "decision_types",
+          "columnsFrom": [
+            "decision_type_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "review_rounds_submission_round_key": {
+          "name": "review_rounds_submission_round_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "submission_id",
+            "round"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -7129,7 +6909,7 @@
       "values": [
         "standard",
         "student",
-        "author"
+        "co_author"
       ]
     },
     "public.payment_method": {
@@ -7140,8 +6920,7 @@
         "online",
         "card",
         "cash",
-        "other",
-        "offline"
+        "other"
       ]
     },
     "public.payment_status": {

@@ -1,3 +1,4 @@
+import { Throttle } from '@nestjs/throttler';
 import {
   Body,
   Controller,
@@ -41,6 +42,8 @@ import {
   PaperIdsDto,
   CreateSubmissionDto,
   ConferencePapersQuery,
+  AuthorLookupQuery,
+  AuthorLookupResponse,
   DuplicateQuery,
   DuplicateResponse,
   EmailsQueuedResponse,
@@ -185,6 +188,21 @@ export class ConferenceSubmissionsController {
     @Client() client: ClientInfo,
   ): Promise<CountResponse> {
     return this.submissions.deleteMany(user, conferenceId, dto.ids, client);
+  }
+
+  @Get('author-lookup')
+  @Throttle({ default: { limit: 40, ttl: 60_000 } })
+  @ApiOperation({
+    summary:
+      "A co-author's address typed on the submit form: when it is a Smartconferu account, its name and current affiliations (primary first) so the form can fill them in. Nothing else of the profile.",
+  })
+  @ApiOkResponse({ type: AuthorLookupResponse })
+  authorLookup(
+    @CurrentUser() user: AuthUser,
+    @ConferenceId() conferenceId: string,
+    @Query() query: AuthorLookupQuery,
+  ): Promise<AuthorLookupResponse> {
+    return this.submissions.authorLookup(user, conferenceId, query.email);
   }
 
   @Get('duplicate-check')

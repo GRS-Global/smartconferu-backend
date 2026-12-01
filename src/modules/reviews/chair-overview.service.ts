@@ -9,6 +9,7 @@ import { SubmissionsRepository } from '../submissions/submissions.repository.js'
 import { SubmissionsService } from '../submissions/submissions.service.js';
 import type { ChairOverviewResponse } from './dto/chair-overview.dto.js';
 import { DecisionsService } from './decisions.service.js';
+import { ReviewRoundsRepository } from './review-rounds.repository.js';
 import { ReviewsRepository } from './reviews.repository.js';
 
 /** The chair's conference pages in one read: papers with review progress, decision types, screening. */
@@ -22,6 +23,7 @@ export class ChairOverviewService {
     private readonly decisions: DecisionsService,
     private readonly screening: ScreeningService,
     private readonly reviews: ReviewsRepository,
+    private readonly rounds: ReviewRoundsRepository,
   ) {}
 
   async get(
@@ -42,6 +44,10 @@ export class ChairOverviewService {
       this.submissions.conferenceInfo(db, conferenceId),
       this.reviews.paperStats(db, conferenceId),
     ]);
+    const rounds = await this.rounds.stateOf(
+      db,
+      papers.map((paper) => paper.id),
+    );
     return {
       conferenceId,
       cfpStatus: info?.cfpStatus ?? 'draft',
@@ -50,6 +56,9 @@ export class ChairOverviewService {
         reviewersAssigned: stats.get(paper.id)?.reviewersAssigned ?? 0,
         reviewsReceived: stats.get(paper.id)?.reviewsReceived ?? 0,
         averageScore: stats.get(paper.id)?.averageScore ?? null,
+        reviewRound: rounds.get(paper.id)?.reviewRound ?? 1,
+        reviewRoundVersion: rounds.get(paper.id)?.reviewRoundVersion ?? null,
+        roundPending: rounds.get(paper.id)?.roundPending ?? false,
       })),
       decisionTypes,
       screening,

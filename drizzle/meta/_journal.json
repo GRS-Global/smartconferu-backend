@@ -236,29 +236,22 @@
     {
       "idx": 33,
       "version": "7",
-      "when": 1796033630847,
-      "tag": "0033_author-payments-receipts-participation",
+      "when": 1796041734475,
+      "tag": "0033_email_templates_plain",
       "breakpoints": true
     },
     {
       "idx": 34,
       "version": "7",
-      "when": 1796041871329,
-      "tag": "0034_receipt-signatures",
+      "when": 1796109943976,
+      "tag": "0034_review_rounds",
       "breakpoints": true
     },
     {
       "idx": 35,
       "version": "7",
-      "when": 1796109648630,
-      "tag": "0035_receipt-designs",
-      "breakpoints": true
-    },
-    {
-      "idx": 36,
-      "version": "7",
-      "when": 1796109650892,
-      "tag": "0036_drop-receipt-template",
+      "when": 1796119862182,
+      "tag": "0035_registration-receipts",
       "breakpoints": true
     }
   ]

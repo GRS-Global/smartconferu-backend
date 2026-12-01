@@ -50,9 +50,9 @@ export function offsetMinutes(timezone: unknown): number {
 }
 
 /** The calendar day (yyyy-mm-dd) of `date` for someone `offsetMin` minutes ahead of UTC. */
-const dayOf = (date: Date, offsetMin: number) =>
+export const dayOf = (date: Date, offsetMin: number) =>
   new Date(date.getTime() + offsetMin * 60_000).toISOString().slice(0, 10);
-const daysBetween = (a: string, b: string) =>
+export const daysBetween = (a: string, b: string) =>
   Math.round((Date.parse(b) - Date.parse(a)) / DAY);
 
 /** The conference's saved timeline over the defaults (unknown fields ignored). */

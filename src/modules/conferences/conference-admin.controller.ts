@@ -101,10 +101,10 @@ export class ConferenceAdminController {
   @Get('decision-emails')
   @ApiOperation({
     summary:
-      'The two decision emails (approved, declined) as plain text, and the logo they carry, for the decision popup',
+      'The two decision emails (approved, declined) as plain text, for the decision popup',
   })
   @ApiOkResponse({
-    description: '{ approved, declined: { subject, body }, logoUrl }',
+    description: '{ approved, declined: { subject, body } }',
   })
   decisionEmails() {
     return this.admin.decisionEmails();

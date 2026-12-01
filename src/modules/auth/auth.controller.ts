@@ -18,6 +18,7 @@ import {
   ApiTags,
   getSchemaPath,
 } from '@nestjs/swagger';
+import { AppException, ErrorCode } from '../../core/errors/app.exception.js';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import type { AuthUser } from '../../core/auth/auth-user.js';
@@ -265,7 +266,13 @@ export class AuthController {
         await this.auth.refresh(this.cookies.read(req, REFRESH_COOKIE), client),
       );
     } catch (error) {
-      this.cookies.clear(res, REFRESH_COOKIE);
+      // A refresh that lost a race with another tab must not wipe the cookie the winner just set (that signed every tab out).
+      if (!(
+        error instanceof AppException &&
+        error.code === ErrorCode.AUTH_REFRESH_IN_PROGRESS
+      )) {
+        this.cookies.clear(res, REFRESH_COOKIE);
+      }
       throw error;
     }
   }

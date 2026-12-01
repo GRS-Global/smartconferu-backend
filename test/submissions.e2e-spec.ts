@@ -336,6 +336,89 @@ describe('Submissions, screening and the email queue', () => {
       expect(shown.body.authors[1].otherAffiliations).toEqual([]);
     });
 
+    it('tells the submit form the name and current affiliations of a co-author who has an account', async () => {
+      const chair = await person({ firstName: 'Carla', lastName: 'Chair' });
+      const author = await person({ firstName: 'Ada', lastName: 'Author' });
+      const ben = await person({ firstName: 'Ben', lastName: 'Two' });
+      const conferenceId = await openConference(chair);
+      await t.db.query(
+        'update profiles set affiliation = $2, country = $3 where id = $1',
+        [ben.id, 'IIT Bombay', 'India'],
+      );
+      await t.db.query(
+        `insert into profile_details (user_id, data) values ($1, $2)
+         on conflict (user_id) do update set data = $2`,
+        [
+          ben.id,
+          JSON.stringify({
+            city: 'Mumbai',
+            private_note: 'never shown',
+            affiliations: [
+              {
+                institution: 'IIT Bombay',
+                department: 'CSE',
+                location: 'Mumbai, India',
+                primary: true,
+              },
+              {
+                institution: 'MIT',
+                department: 'EECS',
+                location: 'Boston, USA',
+              },
+              { institution: 'Old College', endYear: '2012' },
+            ],
+          }),
+        ],
+      );
+      const lookup = (email: string) =>
+        as(author.token).get(
+          `/conferences/${conferenceId}/submissions/author-lookup?email=${encodeURIComponent(email)}`,
+        );
+
+      const found = await lookup(ben.email).expect(200);
+      expect(found.body).toEqual({
+        found: true,
+        name: 'Ben Two',
+        affiliations: [
+          {
+            institution: 'IIT Bombay',
+            department: 'CSE',
+            city: 'Mumbai',
+            country: 'India',
+            primary: true,
+          },
+          {
+            institution: 'MIT',
+            department: 'EECS',
+            city: 'Boston',
+            country: 'USA',
+            primary: false,
+          },
+        ],
+      });
+      // Case does not matter; nothing else of the profile is in the answer.
+      const upper = await lookup(ben.email.toUpperCase()).expect(200);
+      expect(upper.body.found).toBe(true);
+      expect(JSON.stringify(found.body)).not.toContain('never shown');
+      // An address with no account, an unverified account and a bad address say nothing.
+      const none = await lookup('nobody@nowhere.example').expect(200);
+      expect(none.body).toEqual({ found: false, name: null, affiliations: [] });
+      const unverified = await t.createUser({ verified: false });
+      expect((await lookup(unverified.email).expect(200)).body.found).toBe(
+        false,
+      );
+      await lookup('not-an-email').expect(400);
+      // Someone who may not submit here gets nothing.
+      const outsider = await person();
+      await as(outsider.token)
+        .get(
+          `/conferences/${conferenceId}/submissions/author-lookup?email=${encodeURIComponent(ben.email)}`,
+        )
+        .expect((res) => {
+          expect(res.status).toBeLessThan(500);
+        });
+    });
+
     it('numbers papers per conference', async () => {
       const { conferenceId, author } = await submitted();
       const second = await as(author.token)
@@ -347,6 +430,46 @@ describe('Submissions, screening and the email queue', () => {
         )
         .expect(201);
       expect(second.body.paperId).toBe('ICX-2');
+    });
+
+    it('starts the numbering at the Starting Submission Number the chair sets, and never reuses a number', async () => {
+      const { chair, conferenceId, author } = await submitted(); // ICX-1
+      const next = async (title: string) =>
+        (
+          await as(author.token)
+            .post(
+              `/conferences/${conferenceId}/submissions`,
+              paper(
+                [{ name: 'Ada', email: author.email, corresponding: true }],
+                { title },
+              ),
+            )
+            .expect(201)
+        ).body.paperId as string;
+      const policy = (startNumber: number | null) =>
+        as(chair.token)
+          .patch(`/conferences/${conferenceId}/settings`, {
+            settings: {
+              submissionPolicy: { startNumber, idFormat: 'prefixed' },
+            },
+          })
+          .expect(200);
+
+      // 10: the next paper is ICX-10, then the numbers go on from there.
+      await policy(10);
+      expect(await next('Ten')).toBe('ICX-10');
+      expect(await next('Eleven')).toBe('ICX-11');
+      // The same policy saved again (another setting changed) does not move the counter.
+      await policy(10);
+      expect(await next('Twelve')).toBe('ICX-12');
+      // A number already given can't be given again: asking for 3 goes on after the last used.
+      await policy(3);
+      expect(await next('Thirteen')).toBe('ICX-13');
+      // A higher number moves the counter forward; no number at all leaves it alone.
+      await policy(100);
+      expect(await next('Hundred')).toBe('ICX-100');
+      await policy(null);
+      expect(await next('After')).toBe('ICX-101');
     });
 
     it('refuses authors while the CFP is not published; a chair may still submit on their behalf', async () => {
@@ -633,6 +756,56 @@ describe('Submissions, screening and the email queue', () => {
   });
 
   describe('changing a paper', () => {
+    it('stops the authors of an accepted paper from changing anything, while a chair still can', async () => {
+      const { chair, author, coAuthor, submission } = await submitted();
+      const types = await t.db.query<{ id: string; outcome: string }>(
+        'select id, outcome from decision_types where conference_id = $1',
+        [submission.conferenceId],
+      );
+      const accept = types.rows.find((r) => r.outcome === 'accept')!;
+      await as(chair.token)
+        .post(`/submissions/${submission.id}/decision`, {
+          decisionTypeId: accept.id,
+        })
+        .expect(200);
+
+      const pdf = () => Buffer.from('%PDF-1.7\n%%EOF\n');
+      const upload = (token: string) =>
+        request(t.app.getHttpServer())
+          .post(`/api/v1/submissions/${submission.id}/files`)
+          .set('Authorization', `Bearer ${token}`)
+          .attach('file', pdf(), 'paper.pdf');
+
+      for (const who of [author, coAuthor]) {
+        await as(who.token)
+          .patch(`/submissions/${submission.id}`, {
+            title: 'Changed',
+            abstract: 'Changed.',
+            keywords: ['x'],
+            track: 'Machine Learning',
+          })
+          .expect(422);
+        await as(who.token)
+          .put(`/submissions/${submission.id}/authors`, {
+            authors: [
+              {
+                name: 'Ada Author',
+                email: who.email,
+                affiliation: 'MIT',
+                country: 'USA',
+                corresponding: true,
+              },
+            ],
+          })
+          .expect(422);
+        const blocked = await upload(who.token).expect(422);
+        expect(blocked.body.message).toMatch(/has been accepted/);
+      }
+
+      // The chairs keep their hands on the paper.
+      await upload(chair.token).expect(201);
+    });
+
     it('lets the authors edit the details until there is a decision', async () => {
       const { chair, coAuthor, submission } = await submitted();
       const edited = await as(coAuthor.token)

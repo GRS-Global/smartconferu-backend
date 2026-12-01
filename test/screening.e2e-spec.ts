@@ -56,6 +56,11 @@ describe('Paper files, screening settings and AI mode', () => {
         .send(body ?? {}),
     put: (path: string, body: object) =>
       http().put(api(path)).set('Authorization', `Bearer ${token}`).send(body),
+    patch: (path: string, body: object) =>
+      http()
+        .patch(api(path))
+        .set('Authorization', `Bearer ${token}`)
+        .send(body),
     upload: (
       submissionId: string,
       data: Buffer,
@@ -297,6 +302,7 @@ describe('Paper files, screening settings and AI mode', () => {
         settings: {
           initialCheck: true,
           plagiarism: true,
+          scopeCheck: true,
           autoInitialCheck: false,
           autoInitialFail: 'send_back',
         },
@@ -319,6 +325,13 @@ describe('Paper files, screening settings and AI mode', () => {
         maxPages: 30,
       });
 
+      // The Scope column of the initial check list is a setting too (on by default).
+      const withScope = await as(chair.token)
+        .put(url, { settings: { scopeCheck: false } })
+        .expect(200);
+      expect(withScope.body.settings.scopeCheck).toBe(false);
+      expect(withScope.body.settings.initialCheck).toBe(true);
+
       await as(chair.token)
         .put(url, { criteria: { minPages: 40 } })
         .expect(400);
@@ -332,6 +345,130 @@ describe('Paper files, screening settings and AI mode', () => {
         .put(url, { criteria: { similarityLimit: 120 } })
         .expect(400);
       await as(chair.token).put(url, { colour: 'blue' }).expect(400);
+    });
+  });
+
+  describe('automatic reminders to authors', () => {
+    const DAY = 86_400_000;
+    const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+    const keysTo = async (email: string) =>
+      (
+        await t.db.query<{ template_key: string }>(
+          'select template_key from email_log where lower(to_email) = lower($1) order by created_at',
+          [email],
+        )
+      ).rows.map((r) => r.template_key);
+
+    /** A paper whose check asked for a correction, emailed, due in `days` days. */
+    async function waitingForCorrection(days: number) {
+      const s = await setup();
+      await as(s.author.token)
+        .upload(s.submissionId, pdf(), 'paper.pdf')
+        .expect(201);
+      await as(s.chair.token)
+        .put(`/submissions/${s.submissionId}/screening/1`, {
+          record: {
+            check: {
+              decision: 'revision',
+              editable: true,
+              english: true,
+              column: 'double',
+              pages: '10',
+              emailedAt: 'Nov 30, 2026',
+            },
+            correction: {
+              reasons: ['Please use the single column template.'],
+              deadline: isoDay(new Date(Date.now() + days * DAY)),
+              emailedAt: 'Nov 30, 2026',
+            },
+          },
+        })
+        .expect(200);
+      await t.sendQueuedEmails();
+      t.outbox().length = 0;
+      await t.db.query('delete from email_log');
+      return s;
+    }
+
+    it('reminds an author three days before the deadline and on its last day, once each', async () => {
+      const { author } = await waitingForCorrection(3);
+      // Three days left: reminder 1 (the default), once.
+      const first = await t.runJobs(new Date());
+      expect(first.screeningReminders).toMatchObject({
+        remindersDue: 1,
+        queued: 1,
+      });
+      expect(await keysTo(author.email)).toEqual([
+        'screeningCorrectionReminder',
+      ]);
+      await t.runJobs(new Date());
+      expect(await keysTo(author.email)).toHaveLength(1);
+      // The last day: reminder 2, the "last chance" email.
+      await t.runJobs(new Date(Date.now() + 3 * DAY));
+      expect(await keysTo(author.email)).toEqual([
+        'screeningCorrectionReminder',
+        'screeningCorrectionLastChance',
+      ]);
+    });
+
+    it('follows the conference settings, and stops once the author uploaded a new version', async () => {
+      const { chair, author, conferenceId, submissionId } =
+        await waitingForCorrection(5);
+      // Nothing is due five days out with the defaults (3 days, last day).
+      expect((await t.runJobs(new Date())).screeningReminders).toMatchObject({
+        remindersDue: 0,
+      });
+      // Reminder 1 moved to five days before: now it is due.
+      await as(chair.token)
+        .patch(`/conferences/${conferenceId}/settings`, {
+          settings: {
+            screeningReminders: {
+              initialCheck: {
+                reminder1Enabled: true,
+                reminder1Days: 5,
+                reminder2Enabled: false,
+                reminder2Days: 0,
+              },
+            },
+          },
+        })
+        .expect(200);
+      const due = await t.runJobs(new Date());
+      expect(due.screeningReminders).toMatchObject({ remindersDue: 1 });
+      expect(await keysTo(author.email)).toEqual([
+        'screeningCorrectionReminder',
+      ]);
+      // Both reminders off: nothing, even on the day.
+      await t.db.query('delete from email_log');
+      await as(chair.token)
+        .patch(`/conferences/${conferenceId}/settings`, {
+          settings: {
+            screeningReminders: {
+              initialCheck: {
+                reminder1Enabled: false,
+                reminder2Enabled: false,
+              },
+            },
+          },
+        })
+        .expect(200);
+      expect((await t.runJobs(new Date())).screeningReminders).toMatchObject({
+        remindersDue: 0,
+        queued: 0,
+      });
+      // A new version from the author ends the wait: no record for it yet, so nothing to remind about.
+      await as(chair.token)
+        .patch(`/conferences/${conferenceId}/settings`, {
+          settings: { screeningReminders: null },
+        })
+        .expect(200);
+      await as(author.token)
+        .upload(submissionId, pdf(), 'paper-v2.pdf')
+        .expect(201);
+      await t.db.query('delete from email_log');
+      expect(
+        (await t.runJobs(new Date(Date.now() + 5 * DAY))).screeningReminders,
+      ).toMatchObject({ remindersDue: 0 });
     });
   });
 
@@ -353,7 +490,12 @@ describe('Paper files, screening settings and AI mode', () => {
       const bad = await as(chair.token)
         .put(url, {
           record: {
-            check: { decision: 'maybe', pages: -3, english: 'yes' },
+            check: {
+              decision: 'maybe',
+              pages: -3,
+              english: 'yes',
+              scope: 'maybe',
+            },
             report: { similarity: 140 },
             paths: { 'report.pdf': 'other-conference/x/report.pdf' },
           },
@@ -364,6 +506,7 @@ describe('Paper files, screening settings and AI mode', () => {
           expect.stringMatching(/check.decision/),
           expect.stringMatching(/check.pages/),
           expect.stringMatching(/check.english/),
+          expect.stringMatching(/check.scope/),
           expect.stringMatching(/report.similarity/),
           expect.stringMatching(/paths/),
           expect.stringMatching(/once the initial check has passed/),
@@ -377,6 +520,7 @@ describe('Paper files, screening settings and AI mode', () => {
               decision: 'passed',
               editable: true,
               english: true,
+              scope: true,
               column: 'single',
               pages: '10',
             },
@@ -387,7 +531,24 @@ describe('Paper files, screening settings and AI mode', () => {
       expect(saved.body.screening['1'].check).toMatchObject({
         decision: 'passed',
         chairSet: true,
+        scope: true,
       });
+      // Scope may also be undecided again (null).
+      const undecided = await as(chair.token)
+        .put(url, {
+          record: {
+            check: {
+              decision: 'passed',
+              editable: true,
+              english: true,
+              scope: null,
+              column: 'single',
+              pages: '10',
+            },
+          },
+        })
+        .expect(200);
+      expect(undecided.body.screening['1'].check.scope).toBeNull();
     });
   });
 

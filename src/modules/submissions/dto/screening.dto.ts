@@ -28,6 +28,14 @@ class ScreeningSettingsDto implements Partial<ScreeningSettings> {
 
   @ApiPropertyOptional({
     description:
+      'Show a Scope column (Yes / No, chosen by the chair) in the Initial Check list. It is only shown: it does not decide the check. On by default.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  scopeCheck?: boolean;
+
+  @ApiPropertyOptional({
+    description:
       'AI mode: each new version is read automatically and its initial check decided. Off = the chair checks every paper by hand.',
   })
   @IsOptional()

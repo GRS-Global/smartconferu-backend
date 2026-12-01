@@ -166,6 +166,17 @@ export class ConferencesRepository {
     await tx.update(conferences).set(values).where(eq(conferences.id, id));
   }
 
+  /** The highest paper number given in this conference (drafts and withdrawn papers count: a number is never used twice); 0 when there is none. */
+  async maxPaperNo(tx: Executor, conferenceId: string): Promise<number> {
+    const [row] = await tx
+      .select({
+        max: sql<number>`coalesce(max(${submissions.paperNo}), 0)::int`,
+      })
+      .from(submissions)
+      .where(eq(submissions.conferenceId, conferenceId));
+    return row?.max ?? 0;
+  }
+
   /** Changes the status only if it is still `from`; false when it wasn't. */
   async moveStatus(
     tx: Executor,

@@ -423,7 +423,14 @@ export const canViewFiles = canViewSubmission;
  * papers: chairs upload.
  */
 export function canUploadFile(s: SubmissionAccess): boolean {
-  return s.status !== 'withdrawn' && (isAuthorOf(s) || isChair(s.conference));
+  if (s.status === 'withdrawn') return false;
+  // Once the paper is accepted its authors can't change anything about it; a chair still can.
+  return isChair(s.conference) || (isAuthorOf(s) && !isAccepted(s));
+}
+
+/** The paper was accepted (or is already registered): its authors can no longer change anything about it. */
+export function isAccepted(s: SubmissionAccess): boolean {
+  return s.outcome === 'accept' || s.outcome === 'registered';
 }
 
 /** The paper has no decision yet and isn't withdrawn, so its details can change. */

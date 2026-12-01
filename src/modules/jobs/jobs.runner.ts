@@ -15,16 +15,26 @@ import {
   type ReminderRun,
   ReviewRemindersService,
 } from '../reviews/reminders/review-reminders.service.js';
+import {
+  type ScreeningReminderRun,
+  ScreeningRemindersService,
+} from '../submissions/screening/screening-reminders.service.js';
 
 /** Expired sign-in links, codes and sessions are kept this long (for support), then deleted. */
 const KEEP_EXPIRED_MS = 7 * 86_400_000;
 
 /** One Postgres advisory lock per job, so only one API instance runs it at a time. */
-const LOCKS = { reviewReminders: 7_201_001, cleanup: 7_201_002 } as const;
+const LOCKS = {
+  reviewReminders: 7_201_001,
+  cleanup: 7_201_002,
+  screeningReminders: 7_201_003,
+} as const;
 
 export interface JobsResult {
   /** null when another instance was running it. */
   reviewReminders: ReminderRun | null;
+  /** The reminders to authors who owe a corrected / revised version (Initial Check, Plagiarism Check). */
+  screeningReminders: ScreeningReminderRun | null;
   cleanup: { authTokens: number; sessions: number } | null;
   /** Papers prepared for AI that weren't yet (none when AI isn't set up). */
   paperAi: { prepared: number; failed: number };
@@ -51,6 +61,7 @@ export class JobsRunner
   constructor(
     private readonly database: DatabaseService,
     private readonly reminders: ReviewRemindersService,
+    private readonly screeningReminders: ScreeningRemindersService,
     private readonly rag: PaperRagService,
     config: ConfigService<Env, true>,
   ) {
@@ -93,6 +104,10 @@ export class JobsRunner
     const reviewReminders = await this.locked(LOCKS.reviewReminders, (tx) =>
       this.reminders.run(tx, now),
     );
+    const screeningReminders = await this.locked(
+      LOCKS.screeningReminders,
+      (tx) => this.screeningReminders.run(tx, now),
+    );
     const cleanup = await this.locked(LOCKS.cleanup, (tx) =>
       this.cleanup(tx, now),
     );
@@ -105,7 +120,13 @@ export class JobsRunner
         'Review reminders queued',
       );
     }
-    return { reviewReminders, cleanup, paperAi };
+    if (screeningReminders?.queued) {
+      this.logger.log(
+        { reminders: screeningReminders.queued },
+        'Screening reminders queued',
+      );
+    }
+    return { reviewReminders, screeningReminders, cleanup, paperAi };
   }
 
   private async cleanup(tx: Tx, now: Date) {

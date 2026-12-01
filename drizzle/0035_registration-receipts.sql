@@ -19,15 +19,39 @@ CREATE TABLE "participation_forms" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "receipt_designs" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"conference_id" uuid NOT NULL,
+	"name" text NOT NULL,
+	"template_key" text NOT NULL,
+	"design" jsonb NOT NULL,
+	"created_by" uuid,
+	"updated_by" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "receipt_signatures" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"conference_id" uuid NOT NULL,
+	"name" text NOT NULL,
+	"designation" text DEFAULT '' NOT NULL,
+	"storage_path" text NOT NULL,
+	"content_type" text NOT NULL,
+	"size_bytes" integer NOT NULL,
+	"is_default" boolean DEFAULT false NOT NULL,
+	"created_by" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "registration_settings" (
 	"conference_id" uuid PRIMARY KEY NOT NULL,
 	"organiser_name" text,
 	"organiser_logo_id" uuid,
-	"receipt_template" text DEFAULT 'classic' NOT NULL,
+	"active_design_id" uuid,
 	"participation_form_open" boolean DEFAULT false NOT NULL,
 	"updated_by" uuid,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "registration_settings_template_check" CHECK ("registration_settings"."receipt_template" in ('classic', 'modern', 'minimal'))
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 ALTER TABLE "conference_participants" DROP CONSTRAINT "conference_participants_paper_check";--> statement-breakpoint
@@ -46,11 +70,20 @@ ALTER TABLE "conference_participants" ADD COLUMN "receipt_sent_at" timestamp wit
 ALTER TABLE "conference_participants" ADD COLUMN "receipt_token" text;--> statement-breakpoint
 ALTER TABLE "participation_forms" ADD CONSTRAINT "participation_forms_participant_id_conference_participants_id_fk" FOREIGN KEY ("participant_id") REFERENCES "public"."conference_participants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "participation_forms" ADD CONSTRAINT "participation_forms_submitted_by_users_id_fk" FOREIGN KEY ("submitted_by") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "receipt_designs" ADD CONSTRAINT "receipt_designs_conference_id_conferences_id_fk" FOREIGN KEY ("conference_id") REFERENCES "public"."conferences"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "receipt_designs" ADD CONSTRAINT "receipt_designs_created_by_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "receipt_designs" ADD CONSTRAINT "receipt_designs_updated_by_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "receipt_signatures" ADD CONSTRAINT "receipt_signatures_conference_id_conferences_id_fk" FOREIGN KEY ("conference_id") REFERENCES "public"."conferences"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "receipt_signatures" ADD CONSTRAINT "receipt_signatures_created_by_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "registration_settings" ADD CONSTRAINT "registration_settings_conference_id_conferences_id_fk" FOREIGN KEY ("conference_id") REFERENCES "public"."conferences"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "registration_settings" ADD CONSTRAINT "registration_settings_organiser_logo_id_certificate_assets_id_fk" FOREIGN KEY ("organiser_logo_id") REFERENCES "public"."certificate_assets"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "registration_settings" ADD CONSTRAINT "registration_settings_active_design_id_receipt_designs_id_fk" FOREIGN KEY ("active_design_id") REFERENCES "public"."receipt_designs"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "registration_settings" ADD CONSTRAINT "registration_settings_updated_by_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "receipt_designs_conference_idx" ON "receipt_designs" USING btree ("conference_id");--> statement-breakpoint
+CREATE INDEX "receipt_signatures_conference_idx" ON "receipt_signatures" USING btree ("conference_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "receipt_signatures_one_default" ON "receipt_signatures" USING btree ("conference_id") WHERE "receipt_signatures"."is_default";--> statement-breakpoint
 ALTER TABLE "conference_participants" ADD CONSTRAINT "conference_participants_author_id_submission_authors_id_fk" FOREIGN KEY ("author_id") REFERENCES "public"."submission_authors"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "conference_participants" ADD CONSTRAINT "conference_participants_signature_id_certificate_signatures_id_fk" FOREIGN KEY ("signature_id") REFERENCES "public"."certificate_signatures"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "conference_participants" ADD CONSTRAINT "conference_participants_signature_id_receipt_signatures_id_fk" FOREIGN KEY ("signature_id") REFERENCES "public"."receipt_signatures"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "conference_participants_author_key" ON "conference_participants" USING btree ("author_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "conference_participants_receipt_token_key" ON "conference_participants" USING btree ("receipt_token");--> statement-breakpoint
 CREATE UNIQUE INDEX "conference_participants_receipt_no_key" ON "conference_participants" USING btree ("conference_id","receipt_no");--> statement-breakpoint

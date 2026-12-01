@@ -28,6 +28,7 @@ import {
   ConferenceRefPipe,
 } from '../../core/http/conference-ref.pipe.js';
 import { DecisionsService } from './decisions.service.js';
+import { ReviewRoundsService } from './review-rounds.service.js';
 import {
   AssignmentResponse,
   AssignReviewersDto,
@@ -49,6 +50,8 @@ import {
   MessageReviewerDto,
   RemindReviewerDto,
   SetDueDateDto,
+  RoundStartResponse,
+  StartRoundDto,
 } from './dto/review.dto.js';
 import { ReviewsService } from './reviews.service.js';
 
@@ -62,6 +65,7 @@ export class PaperReviewsController {
   constructor(
     private readonly reviews: ReviewsService,
     private readonly decisions: DecisionsService,
+    private readonly rounds: ReviewRoundsService,
   ) {}
 
   @Get('reviews')
@@ -91,6 +95,22 @@ export class PaperReviewsController {
     @Client() client: ClientInfo,
   ): Promise<PaperReviewsResponse> {
     return this.reviews.assign(user, submissionId, dto, client);
+  }
+
+  @Post('review-rounds')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Send the revised version to the reviewers of the earlier one (chairs): a new review round. Only for a paper whose new version has cleared the checks; the conference does it by itself unless its setting says otherwise.',
+  })
+  @ApiOkResponse({ type: RoundStartResponse })
+  startRound(
+    @CurrentUser() user: AuthUser,
+    @Id('submissionId') submissionId: string,
+    @Body() dto: StartRoundDto,
+    @Client() client: ClientInfo,
+  ): Promise<RoundStartResponse> {
+    return this.rounds.startNow(user, submissionId, dto, client);
   }
 
   @Put('chair-review')

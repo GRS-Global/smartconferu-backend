@@ -28,6 +28,49 @@ describe('screening rules', () => {
     ).toBe(true);
   });
 
+  it('judges the layout and the page count by the settings of the conference', () => {
+    const judge = (
+      required: 'single' | 'double' | 'either',
+      layout: 'single' | 'double',
+      pages: number | null,
+    ) => {
+      const items = evaluateCheck(
+        { editable: true, english: true, column: layout, pages },
+        { ...DEFAULT_CRITERIA, column: required },
+      );
+      return {
+        layout: items.find((i) => i.key === 'column')!.ok,
+        pages: items.find((i) => i.key === 'pages')!.ok,
+      };
+    };
+    // The required layout decides the layout; "either" accepts both.
+    expect(judge('single', 'single', 10).layout).toBe(true);
+    expect(judge('single', 'double', 10).layout).toBe(false);
+    expect(judge('double', 'single', 10).layout).toBe(false);
+    expect(judge('double', 'double', 10).layout).toBe(true);
+    expect(judge('either', 'single', 10).layout).toBe(true);
+    expect(judge('either', 'double', 10).layout).toBe(true);
+    // The page limits are the paper's own layout's (single 8–30, double 4–15), edges included.
+    for (const required of ['single', 'double', 'either'] as const) {
+      expect(judge(required, 'single', 8).pages).toBe(true);
+      expect(judge(required, 'single', 30).pages).toBe(true);
+      expect(judge(required, 'single', 7).pages).toBe(false);
+      expect(judge(required, 'single', 31).pages).toBe(false);
+      expect(judge(required, 'double', 4).pages).toBe(true);
+      expect(judge(required, 'double', 15).pages).toBe(true);
+      expect(judge(required, 'double', 3).pages).toBe(false);
+      expect(judge(required, 'double', 16).pages).toBe(false);
+      // No page count recorded yet is not a failure (the check page flags it before a pass).
+      expect(judge(required, 'single', null).pages).toBe(true);
+    }
+    // The limits follow the conference's settings, not the defaults.
+    const custom = evaluateCheck(
+      { editable: true, english: true, column: 'single', pages: 12 },
+      { ...DEFAULT_CRITERIA, minPages: 10, maxPages: 11 },
+    );
+    expect(custom.find((i) => i.key === 'pages')!.ok).toBe(false);
+  });
+
   it('writes the sentence the author receives', () => {
     const items = evaluateCheck(
       { editable: false, english: false, column: 'single', pages: 40 },
