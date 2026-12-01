@@ -1,0 +1,178 @@
+import { randomUUID } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { Env } from '../../config/env.js';
+import type { AuthUser } from '../../core/auth/auth-user.js';
+import { DatabaseService } from '../../core/database/database.service.js';
+import { AppException } from '../../core/errors/app.exception.js';
+import * as rules from '../../core/rbac/access-rules.js';
+import { AccessService } from '../../core/rbac/access.service.js';
+import { FileStorage } from '../../core/storage/file-storage.js';
+import { storagePaths } from '../../core/storage/storage-paths.js';
+import type { PlagiarismReportsResponse } from './dto/screening.dto.js';
+import {
+  type ReportKind,
+  type ReportReading,
+  readReportPdf,
+} from './screening/ithenticate-report.js';
+import { SubmissionsRepository } from './submissions.repository.js';
+
+export interface UploadedReport {
+  originalname: string;
+  size: number;
+  buffer: Buffer;
+}
+
+const MAX_FILES = 2;
+
+/** "SmartCom 2027" -> "smartcom": the first word of the acronym, lower case, letters and digits only. */
+export const reportTag = (acronym: string): string =>
+  acronym
+    .trim()
+    .split(/\s+/)[0]
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '') || 'conf';
+
+/** The name a report is kept under: sim_smartcom_800.pdf (similarity), AI_smartcom_800.pdf (AI); anything else keeps its own name. */
+export function reportName(
+  kind: ReportKind,
+  acronym: string,
+  paperNo: number,
+  original: string,
+): string {
+  if (kind === 'similarity') {
+    return `sim_${reportTag(acronym)}_${paperNo}.pdf`;
+  }
+  if (kind === 'ai') {
+    return `AI_${reportTag(acronym)}_${paperNo}.pdf`;
+  }
+  const base = original
+    .replace(/[^A-Za-z0-9._ -]+/g, '_')
+    .replace(/\.pdf$/i, '')
+    .trim();
+  return `${base || 'report'}.pdf`;
+}
+
+/**
+ * The plagiarism step: the chair sends the iThenticate reports (the similarity report and the AI report, in
+ * either order, one or both). Each PDF is read (its text tells which report it is and its percentage), stored,
+ * and named after the paper; the page then fills the two percentages into the paper's row.
+ */
+@Injectable()
+export class PlagiarismReportsService {
+  private readonly maxBytes: number;
+
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly submissions: SubmissionsRepository,
+    private readonly access: AccessService,
+    private readonly storage: FileStorage,
+    config: ConfigService<Env, true>,
+  ) {
+    this.maxBytes = config.get('MAX_UPLOAD_MB', { infer: true }) * 1024 * 1024;
+  }
+
+  async process(
+    user: AuthUser,
+    submissionId: string,
+    files: readonly UploadedReport[],
+  ): Promise<PlagiarismReportsResponse> {
+    const db = this.database.db;
+    const access = await this.access.requireSubmission(user, submissionId, db);
+    if (!rules.isChair(access.conference)) {
+      throw AppException.forbidden(
+        'Only a chair of this conference can upload plagiarism reports.',
+      );
+    }
+    if (files.length === 0) {
+      throw AppException.validation('Choose the report to upload.');
+    }
+    if (files.length > MAX_FILES) {
+      throw AppException.validation(
+        `Upload at most ${MAX_FILES} report files at a time.`,
+      );
+    }
+    for (const f of files) {
+      if (
+        f.size === 0 ||
+        f.buffer.subarray(0, 5).toString('latin1') !== '%PDF-'
+      ) {
+        throw AppException.validation(
+          `"${f.originalname}" is not a PDF file. Upload the report as a PDF.`,
+        );
+      }
+      if (f.size > this.maxBytes) {
+        throw AppException.validation(
+          `"${f.originalname}" is too large (limit ${Math.round(this.maxBytes / 1024 / 1024)} MB).`,
+        );
+      }
+    }
+    const bundle = await this.submissions.bundle(db, submissionId);
+    const info = bundle
+      ? await this.submissions.conferenceInfo(
+          db,
+          bundle.submission.conferenceId,
+        )
+      : undefined;
+    if (!bundle || !info) {
+      throw AppException.notFound('The paper');
+    }
+    const paper = bundle.submission;
+
+    // The reports are read together (each only for its first pages), so two files cost about one.
+    const readings: Array<{ reading: ReportReading | null; problem: string }> =
+      await Promise.all(
+        files.map(async (f) => {
+          try {
+            return {
+              reading: await readReportPdf(new Uint8Array(f.buffer)),
+              problem: '',
+            };
+          } catch {
+            return {
+              reading: null,
+              problem: 'The PDF could not be read. Is it a scanned image?',
+            };
+          }
+        }),
+      );
+
+    const used = new Set<string>();
+    const out: PlagiarismReportsResponse['reports'] = [];
+    for (const [i, f] of files.entries()) {
+      const { reading, problem } = readings[i];
+      const kind = reading?.kind ?? 'unknown';
+      let name = reportName(kind, info.acronym, paper.paperNo, f.originalname);
+      // Two reports of one kind in the same go keep apart: sim_smartcom_800_2.pdf.
+      const stem = name.replace(/.pdf$/i, '');
+      for (let n = 2; used.has(name); n++) {
+        name = `${stem}_${n}.pdf`;
+      }
+      used.add(name);
+      const path = storagePaths.plagiarismReport(
+        paper.conferenceId,
+        submissionId,
+        randomUUID(),
+      );
+      await this.storage.put(path, f.buffer, 'application/pdf');
+      out.push({
+        originalName: f.originalname,
+        name,
+        path,
+        kind,
+        percent: reading?.percent ?? null,
+        display: reading?.display ?? '',
+        paraphrased: reading?.paraphrased ?? null,
+        paraphrasedDisplay: reading?.paraphrasedDisplay ?? '',
+        note:
+          problem ||
+          (kind === 'unknown'
+            ? 'This PDF does not look like an iThenticate similarity or AI report.'
+            : !reading?.display
+              ? 'The percentage could not be found in this report.'
+              : ''),
+      });
+    }
+    return { reports: out };
+  }
+}

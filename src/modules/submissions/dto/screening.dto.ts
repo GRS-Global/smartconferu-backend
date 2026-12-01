@@ -166,3 +166,31 @@ export class AutoCheckDto {
   @IsDefined({ message: 'autoCheck is required.' })
   autoCheck: unknown;
 }
+
+/** One plagiarism report after it was read, stored and named. */
+export class PlagiarismReportResponse {
+  @ApiProperty() originalName: string;
+  @ApiProperty({
+    description:
+      'The name it is kept under: sim_<conference>_<paper no>.pdf (similarity) or AI_<conference>_<paper no>.pdf (AI).',
+  })
+  name: string;
+  @ApiProperty({
+    description: 'Where it is stored (for the screening record).',
+  })
+  path: string;
+  @ApiProperty({ enum: ['similarity', 'ai', 'unknown'] }) kind: string;
+  @ApiProperty({ nullable: true, type: Number }) percent: number | null;
+  @ApiProperty({
+    description: 'The percentage as the report prints it ("18%", "*%"), or "".',
+  })
+  display: string;
+  @ApiProperty({ nullable: true, type: Number }) paraphrased: number | null;
+  @ApiProperty() paraphrasedDisplay: string;
+  @ApiProperty({ description: 'Why a figure is missing, or "".' }) note: string;
+}
+
+export class PlagiarismReportsResponse {
+  @ApiProperty({ type: [PlagiarismReportResponse] })
+  reports: PlagiarismReportResponse[];
+}

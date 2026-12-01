@@ -4,6 +4,7 @@ import {
   type TestApp,
   type TestUser,
 } from './support/test-app.js';
+import { textPdf } from './support/fake-ai.js';
 
 /** Enough of a PDF for the type check (the API doesn't read papers; the app does). */
 const pdf = (tag = 'paper') => Buffer.from(`%PDF-1.7\n% ${tag}\n%%EOF\n`);
@@ -549,6 +550,93 @@ describe('Paper files, screening settings and AI mode', () => {
         })
         .expect(200);
       expect(undecided.body.screening['1'].check.scope).toBeNull();
+    });
+  });
+
+  describe('reading the iThenticate reports', () => {
+    const send = (
+      token: string,
+      submissionId: string,
+      files: Array<[Buffer, string]>,
+    ) => {
+      let req = http()
+        .post(api(`/submissions/${submissionId}/plagiarism-reports`))
+        .set('Authorization', `Bearer ${token}`);
+      for (const [bytes, name] of files) req = req.attach('files', bytes, name);
+      return req;
+    };
+    const similarity = () =>
+      textPdf(['Page 2 of 40 - Integrity Overview', '18% Overall Similarity']);
+    const aiReport = () =>
+      textPdf(['Page 2 of 40 - AI Writing Overview', '*% detected as AI']);
+
+    it('tells the similarity report from the AI report by their text, whichever comes first, and names them after the paper', async () => {
+      const { chair, submissionId } = await setup();
+      // The AI report first, the similarity report second, both under the paper's own file name.
+      const res = await send(chair.token, submissionId, [
+        [aiReport(), 'Paper.pdf'],
+        [similarity(), 'Paper (1).pdf'],
+      ]).expect(201);
+      const [ai, sim] = res.body.reports;
+      expect(ai).toMatchObject({
+        kind: 'ai',
+        name: 'AI_icx_1.pdf',
+        percent: null,
+        display: '*%',
+      });
+      expect(sim).toMatchObject({
+        kind: 'similarity',
+        name: 'sim_icx_1.pdf',
+        percent: 18,
+        display: '18%',
+      });
+      // Reversed order: the same answer.
+      const again = await send(chair.token, submissionId, [
+        [similarity(), 'a.pdf'],
+        [aiReport(), 'b.pdf'],
+      ]).expect(201);
+      expect(again.body.reports.map((r: { kind: string }) => r.kind)).toEqual([
+        'similarity',
+        'ai',
+      ]);
+      // The files are stored inside the paper's folder, so the screening record may point at them.
+      expect(sim.path).toContain(`${submissionId}/plagiarism/`);
+    });
+
+    it('keeps two reports of one kind apart, and says when a PDF is neither', async () => {
+      const { chair, submissionId } = await setup();
+      const two = await send(chair.token, submissionId, [
+        [similarity(), 'x.pdf'],
+        [similarity(), 'y.pdf'],
+      ]).expect(201);
+      expect(two.body.reports.map((r: { name: string }) => r.name)).toEqual([
+        'sim_icx_1.pdf',
+        'sim_icx_1_2.pdf',
+      ]);
+      const other = await send(chair.token, submissionId, [
+        [textPdf(['A paper about graphs.']), 'My report.pdf'],
+      ]).expect(201);
+      expect(other.body.reports[0]).toMatchObject({
+        kind: 'unknown',
+        name: 'My report.pdf',
+        display: '',
+      });
+      expect(other.body.reports[0].note).toContain('iThenticate');
+    });
+
+    it('is for chairs only and takes PDFs only', async () => {
+      const { chair, author, submissionId } = await setup();
+      await send(author.token, submissionId, [[similarity(), 'a.pdf']]).expect(
+        403,
+      );
+      await send(chair.token, submissionId, [
+        [Buffer.from('not a pdf'), 'a.pdf'],
+      ]).expect(400);
+      await send(chair.token, submissionId, [
+        [similarity(), 'a.pdf'],
+        [similarity(), 'b.pdf'],
+        [similarity(), 'c.pdf'],
+      ]).expect((r) => expect(r.status).toBeGreaterThanOrEqual(400));
     });
   });
 

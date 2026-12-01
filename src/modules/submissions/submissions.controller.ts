@@ -14,9 +14,10 @@ import {
   Query,
   StreamableFile,
   UploadedFile,
+  UploadedFiles,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -58,9 +59,11 @@ import {
 import {
   AutoCheckDto,
   PaperFileUploadResponse,
+  PlagiarismReportsResponse,
   ScreeningSettingsResponse,
   UpdateScreeningSettingsDto,
 } from './dto/screening.dto.js';
+import { PlagiarismReportsService } from './plagiarism-reports.service.js';
 import { RegistrationService } from './registration.service.js';
 import { ScreeningService } from './screening.service.js';
 import type { AutoCheck } from './screening/auto-check.js';
@@ -229,6 +232,7 @@ export class SubmissionsController {
     private readonly submissions: SubmissionsService,
     private readonly screening: ScreeningService,
     private readonly files: SubmissionFilesService,
+    private readonly reports: PlagiarismReportsService,
     private readonly registration: RegistrationService,
   ) {}
 
@@ -279,6 +283,35 @@ export class SubmissionsController {
       autoCheck,
       client,
     );
+  }
+
+  @Post(':submissionId/plagiarism-reports')
+  @UseInterceptors(
+    FilesInterceptor('files', 2, {
+      limits: { fileSize: HARD_UPLOAD_LIMIT, files: 2 },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['files'],
+      properties: {
+        files: { type: 'array', items: { type: 'string', format: 'binary' } },
+      },
+    },
+  })
+  @ApiOperation({
+    summary:
+      'Read, store and name the iThenticate reports of a paper (chairs): one or two PDFs, the similarity report and the AI report in either order. Which one is which, and each percentage, come from the text inside the PDF.',
+  })
+  @ApiCreatedResponse({ type: PlagiarismReportsResponse })
+  plagiarismReports(
+    @CurrentUser() user: AuthUser,
+    @SubmissionId() submissionId: string,
+    @UploadedFiles() files: PaperUpload[] | undefined,
+  ): Promise<PlagiarismReportsResponse> {
+    return this.reports.process(user, submissionId, files ?? []);
   }
 
   @Put(':submissionId/files/:fileId/auto-check')

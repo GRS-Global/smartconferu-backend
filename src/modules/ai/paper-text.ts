@@ -21,7 +21,10 @@ interface TextItem {
  * The full text of a PDF, one line per text row (pdf.js hands back loose fragments; a change in the
  * vertical position starts a new line), pages separated by a blank line.
  */
-export async function pdfToText(bytes: Uint8Array): Promise<string> {
+export async function pdfToText(
+  bytes: Uint8Array,
+  maxPages = MAX_PAGES,
+): Promise<string> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const task = pdfjs.getDocument({
     data: new Uint8Array(bytes),
@@ -33,7 +36,7 @@ export async function pdfToText(bytes: Uint8Array): Promise<string> {
     let text = '';
     for (
       let p = 1;
-      p <= Math.min(pdf.numPages, MAX_PAGES) && text.length < MAX_TEXT;
+      p <= Math.min(pdf.numPages, maxPages) && text.length < MAX_TEXT;
       p++
     ) {
       const content = await (await pdf.getPage(p)).getTextContent();
