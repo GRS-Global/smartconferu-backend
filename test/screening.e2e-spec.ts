@@ -603,6 +603,30 @@ describe('Paper files, screening settings and AI mode', () => {
       expect(sim.path).toContain(`${submissionId}/plagiarism/`);
     });
 
+    it('reads the figures of reports that were stored earlier, without storing them again', async () => {
+      const { chair, submissionId } = await setup();
+      const up = await send(chair.token, submissionId, [
+        [similarity(), 'a.pdf'],
+        [aiReport(), 'b.pdf'],
+      ]).expect(201);
+      const paths = up.body.reports.map((r: { path: string }) => r.path);
+      const read = await http()
+        .post(api(`/submissions/${submissionId}/plagiarism-reports/read`))
+        .set('Authorization', `Bearer ${chair.token}`)
+        .send({ paths })
+        .expect(200);
+      expect(read.body.reports).toMatchObject([
+        { kind: 'similarity', percent: 18, path: paths[0] },
+        { kind: 'ai', percent: null, display: '*%', path: paths[1] },
+      ]);
+      // Only files of this paper may be read.
+      await http()
+        .post(api(`/submissions/${submissionId}/plagiarism-reports/read`))
+        .set('Authorization', `Bearer ${chair.token}`)
+        .send({ paths: ['somewhere/else.pdf'] })
+        .expect(400);
+    });
+
     it('keeps two reports of one kind apart, and says when a PDF is neither', async () => {
       const { chair, submissionId } = await setup();
       const two = await send(chair.token, submissionId, [

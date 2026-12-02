@@ -1,11 +1,15 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsDefined,
   IsIn,
   IsInt,
   IsOptional,
+  IsString,
   Max,
   Min,
   ValidateNested,
@@ -188,6 +192,19 @@ export class PlagiarismReportResponse {
   @ApiProperty({ nullable: true, type: Number }) paraphrased: number | null;
   @ApiProperty() paraphrasedDisplay: string;
   @ApiProperty({ description: 'Why a figure is missing, or "".' }) note: string;
+}
+
+export class ReadStoredReportsDto {
+  @ApiProperty({
+    type: [String],
+    description:
+      "Storage paths of reports already kept with the paper (the screening record's paths), at most 2.",
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(2)
+  @IsString({ each: true })
+  paths: string[];
 }
 
 export class PlagiarismReportsResponse {

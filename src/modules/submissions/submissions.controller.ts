@@ -60,6 +60,7 @@ import {
   AutoCheckDto,
   PaperFileUploadResponse,
   PlagiarismReportsResponse,
+  ReadStoredReportsDto,
   ScreeningSettingsResponse,
   UpdateScreeningSettingsDto,
 } from './dto/screening.dto.js';
@@ -312,6 +313,21 @@ export class SubmissionsController {
     @UploadedFiles() files: PaperUpload[] | undefined,
   ): Promise<PlagiarismReportsResponse> {
     return this.reports.process(user, submissionId, files ?? []);
+  }
+
+  @Post(':submissionId/plagiarism-reports/read')
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Read the percentages of plagiarism reports already stored with the paper (chairs); nothing is stored again.',
+  })
+  @ApiOkResponse({ type: PlagiarismReportsResponse })
+  readStoredReports(
+    @CurrentUser() user: AuthUser,
+    @SubmissionId() submissionId: string,
+    @Body() dto: ReadStoredReportsDto,
+  ): Promise<PlagiarismReportsResponse> {
+    return this.reports.readStored(user, submissionId, dto.paths);
   }
 
   @Put(':submissionId/files/:fileId/auto-check')

@@ -10,6 +10,7 @@ import { AccessService } from '../../core/rbac/access.service.js';
 import { FileStorage } from '../../core/storage/file-storage.js';
 import { storagePaths } from '../../core/storage/storage-paths.js';
 import type { PlagiarismReportsResponse } from './dto/screening.dto.js';
+import { Logger } from '@nestjs/common';
 import {
   type ReportKind,
   type ReportReading,
@@ -61,6 +62,7 @@ export function reportName(
 @Injectable()
 export class PlagiarismReportsService {
   private readonly maxBytes: number;
+  private readonly logger = new Logger(PlagiarismReportsService.name);
 
   constructor(
     private readonly database: DatabaseService,
@@ -70,6 +72,68 @@ export class PlagiarismReportsService {
     config: ConfigService<Env, true>,
   ) {
     this.maxBytes = config.get('MAX_UPLOAD_MB', { infer: true }) * 1024 * 1024;
+  }
+
+  /**
+   * Reads reports that were stored earlier (uploaded before the percentages were read, or a reading that failed):
+   * nothing is stored again, the figures come back for the page to put in the paper's row.
+   */
+  async readStored(
+    user: AuthUser,
+    submissionId: string,
+    paths: readonly string[],
+  ): Promise<PlagiarismReportsResponse> {
+    const db = this.database.db;
+    const access = await this.access.requireSubmission(user, submissionId, db);
+    if (!rules.isChair(access.conference)) {
+      throw AppException.forbidden(
+        'Only a chair of this conference can read plagiarism reports.',
+      );
+    }
+    const folder = storagePaths.paperFolder(
+      access.conference.conferenceId,
+      submissionId,
+    );
+    const out: PlagiarismReportsResponse['reports'] = [];
+    for (const path of paths.slice(0, MAX_FILES)) {
+      if (!path.startsWith(folder) || path.includes('..')) {
+        throw AppException.validation(
+          'That file is not a report of this paper.',
+        );
+      }
+      let reading: ReportReading | null = null;
+      let problem = '';
+      try {
+        reading = await readReportPdf(
+          new Uint8Array(await this.storage.get(path)),
+        );
+      } catch (error) {
+        this.logger.warn(
+          { err: error, path },
+          'Stored report could not be read',
+        );
+        problem = 'The PDF could not be read. Is it a scanned image?';
+      }
+      const kind = reading?.kind ?? 'unknown';
+      out.push({
+        originalName: path.split('/').pop() ?? path,
+        name: '',
+        path,
+        kind,
+        percent: reading?.percent ?? null,
+        display: reading?.display ?? '',
+        paraphrased: reading?.paraphrased ?? null,
+        paraphrasedDisplay: reading?.paraphrasedDisplay ?? '',
+        note:
+          problem ||
+          (kind === 'unknown'
+            ? 'This PDF does not look like an iThenticate similarity or AI report.'
+            : !reading?.display
+              ? 'The percentage could not be found in this report.'
+              : ''),
+      });
+    }
+    return { reports: out };
   }
 
   async process(
