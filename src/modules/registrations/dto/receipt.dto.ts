@@ -119,13 +119,15 @@ export class ReceiptOrganiser {
 }
 
 export class ReceiptSignature {
-  @ApiProperty({
-    format: 'uuid',
-    description: 'Read the picture with GET /receipt-signatures/{id}/image.',
-  })
+  @ApiProperty({ format: 'uuid' })
   id: string;
   @ApiProperty() name: string;
   @ApiProperty() designation: string;
+  @ApiProperty({
+    description:
+      'The picture, by a signed link that expires within the hour (ask for the receipt again for a fresh one).',
+  })
+  imageUrl: string;
 }
 
 /** The receipt design in use, as the receipt needs it. */
@@ -391,10 +393,7 @@ export class CreateReceiptSignatureDto {
 }
 
 export class ReceiptSignatureResponse {
-  @ApiProperty({
-    format: 'uuid',
-    description: 'Read the picture with GET /receipts/signature-image/{id}.',
-  })
+  @ApiProperty({ format: 'uuid' })
   id: string;
   @ApiProperty() name: string;
   @ApiProperty() designation: string;
@@ -404,6 +403,11 @@ export class ReceiptSignatureResponse {
   })
   isDefault: boolean;
   @ApiProperty() createdAt: string;
+  @ApiProperty({
+    description:
+      'The picture, by a signed link that expires within the hour (ask for the list again for a fresh one).',
+  })
+  imageUrl: string;
 }
 
 // Receipt designs ----------------------------------------------------------------------------

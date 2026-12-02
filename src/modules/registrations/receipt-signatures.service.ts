@@ -8,6 +8,7 @@ import { receiptSignatures } from '../../core/database/schema/index.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import { FileStorage } from '../../core/storage/file-storage.js';
+import { SignedLinks } from '../../core/storage/signed-links.js';
 import { storagePaths } from '../../core/storage/storage-paths.js';
 import {
   IMAGE_KINDS,
@@ -22,18 +23,19 @@ import { ParticipantsService } from './participants.service.js';
 export const RECEIPT_SIGNATURE_MAX_BYTES = 1024 * 1024;
 
 type Row = typeof receiptSignatures.$inferSelect;
-const toResponse = (r: Row): ReceiptSignatureResponse => ({
+const toResponse = (r: Row, links: SignedLinks): ReceiptSignatureResponse => ({
   id: r.id,
   name: r.name,
   designation: r.designation,
   isDefault: r.isDefault,
   createdAt: r.createdAt.toISOString(),
+  imageUrl: links.receiptSignature(r.id),
 });
 
 /**
  * The signatures a conference prints on its payment receipts (its own, not the certificates'). A chair adds one when it is first
  * needed (from the payment form) and picks it again for the next payments, or adds another. The first one is the default: a payment
- * without a chosen signature prints it. The pictures are read without sign-in by their random id, since every receipt shows one.
+ * without a chosen signature prints it. The pictures are read through signed links that expire within the hour (core/storage/signed-links.ts).
  */
 @Injectable()
 export class ReceiptSignaturesService {
@@ -42,6 +44,7 @@ export class ReceiptSignaturesService {
     private readonly participants: ParticipantsService,
     private readonly storage: FileStorage,
     private readonly audit: AuditService,
+    private readonly links: SignedLinks,
   ) {}
 
   async list(
@@ -55,7 +58,7 @@ export class ReceiptSignaturesService {
       .from(receiptSignatures)
       .where(eq(receiptSignatures.conferenceId, conferenceId))
       .orderBy(asc(receiptSignatures.createdAt));
-    return rows.map(toResponse);
+    return rows.map((r) => toResponse(r, this.links));
   }
 
   async create(
@@ -118,7 +121,7 @@ export class ReceiptSignaturesService {
         );
         return created;
       });
-      return toResponse(row);
+      return toResponse(row, this.links);
     } catch (error) {
       await this.storage.delete(path).catch(() => undefined);
       throw error;
@@ -219,7 +222,7 @@ export class ReceiptSignaturesService {
         .from(receiptSignatures)
         .where(eq(receiptSignatures.conferenceId, conferenceId))
         .orderBy(asc(receiptSignatures.createdAt));
-      return rows.map(toResponse);
+      return rows.map((r) => toResponse(r, this.links));
     });
   }
 

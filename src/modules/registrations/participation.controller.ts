@@ -5,6 +5,8 @@ import {
   Param,
   ParseUUIDPipe,
   Put,
+  Query,
+  Header,
   StreamableFile,
   UploadedFile,
   UseInterceptors,
@@ -22,6 +24,7 @@ import {
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { CurrentUser, Public } from '../../core/auth/auth.decorators.js';
 import { Client, type ClientInfo } from '../../core/http/client-info.js';
+import { SignedLinks } from '../../core/storage/signed-links.js';
 import { fileResponse } from '../submissions/submissions.controller.js';
 import {
   ParticipationResponse,
@@ -142,25 +145,30 @@ export class ParticipationController {
   }
 }
 
-/** A receipt by the link in its email, and the signature pictures receipts print (no sign-in). */
+/** A receipt by the link in its email, and the signature pictures receipts print (no sign-in; signed links). */
 @ApiTags('registrations')
 @Controller('receipts')
 export class PublicReceiptsController {
   constructor(
     private readonly receipts: ReceiptsService,
     private readonly signatures: ReceiptSignaturesService,
+    private readonly links: SignedLinks,
   ) {}
 
   @Public()
   @Get('signature-image/:id')
+  @Header('Cache-Control', 'private, max-age=1800')
   @ApiProduces('image/png', 'image/jpeg', 'image/webp')
   @ApiOperation({
     summary:
-      'The picture of a receipt signature by its (random) id, for drawing receipts (no sign-in; it is printed on every receipt that uses it)',
+      'The picture of a receipt signature, by the signed link (imageUrl) in the signature list and the receipt data; the link expires within the hour (404 after)',
   })
   async signatureImage(
     @Param('id', ParseUUIDPipe) id: string,
+    @Query('expires') expires?: string,
+    @Query('signature') signature?: string,
   ): Promise<StreamableFile> {
+    this.links.verify(`/receipts/signature-image/${id}`, expires, signature);
     const file = await this.signatures.image(id);
     return new StreamableFile(file.data, {
       type: file.contentType,

@@ -221,6 +221,11 @@ export class SignatureResponse {
   @ApiProperty() sizeBytes: number;
   @ApiProperty() isDefault: boolean;
   @ApiProperty({ type: String, format: 'date-time' }) createdAt: string;
+  @ApiProperty({
+    description:
+      'The picture, by a signed link that expires within the hour (ask for the list again for a fresh one).',
+  })
+  imageUrl: string;
 }
 
 export class UpdateAssetDto {

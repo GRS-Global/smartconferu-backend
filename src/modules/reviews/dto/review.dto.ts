@@ -562,7 +562,7 @@ export class ReviewInstructionsResponse {
     type: 'object',
     additionalProperties: true,
     description:
-      'The attached PDF: { path, name }. Read it with GET /files/public?path=.',
+      'The attached PDF: { path, name }. Read it signed in with GET /files?path=.',
   })
   pdf: { path: string; name: string } | null;
 }

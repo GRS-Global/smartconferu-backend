@@ -410,10 +410,23 @@ describe('Receipts, registration settings and the participation form', () => {
       );
       expect(certificates.rows).toEqual([]);
 
-      // The picture opens without sign-in, for drawing receipts.
-      const image = await http()
+      // The picture opens without sign-in by its signed link (for drawing receipts), not by its id alone, nor once the link is altered.
+      const imageUrl = first.body.imageUrl as string;
+      expect(imageUrl.split('?')[0]).toBe(
+        `http://api.test/api/v1/receipts/signature-image/${first.body.id}`,
+      );
+      expect(imageUrl.split('?')[1]).toMatch(/^expires=\d+&signature=[\w-]+$/);
+      const signed = imageUrl.replace('http://api.test', '');
+      await http()
         .get(api(`/receipts/signature-image/${first.body.id}`))
-        .expect(200);
+        .expect(404);
+      await http()
+        .get(signed.replace(/signature=[\w-]+/, 'signature=forged'))
+        .expect(404);
+      await http()
+        .get(signed.replace(first.body.id, second.body.id))
+        .expect(404);
+      const image = await http().get(signed).expect(200);
       expect(image.headers['content-type']).toMatch(/image\/png/);
       expect(image.headers['cross-origin-resource-policy']).toBe(
         'cross-origin',
@@ -546,6 +559,9 @@ describe('Receipts, registration settings and the participation form', () => {
           id: lib.defaultSignature,
           name: 'Default Signer',
           designation: 'Director',
+          imageUrl: expect.stringContaining(
+            `/receipts/signature-image/${lib.defaultSignature}?expires=`,
+          ) as unknown,
         },
       });
       // The conference's paper id format (Conference Settings › Submissions) goes with it.

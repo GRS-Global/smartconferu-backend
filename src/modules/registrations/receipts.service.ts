@@ -10,6 +10,7 @@ import { EmailQueueService } from '../../core/email/email-queue.service.js';
 import { escapeHtml } from '../../core/email/email-render.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
+import { SignedLinks } from '../../core/storage/signed-links.js';
 import { amountInWords } from '../submissions/payment.js';
 import { hasReceipt, paperId } from '../submissions/submission.mapper.js';
 import type { ParticipantRow } from '../submissions/submissions.repository.js';
@@ -83,6 +84,7 @@ export class ReceiptsService {
     private readonly papers: SubmissionsService,
     private readonly emails: EmailQueueService,
     private readonly audit: AuditService,
+    private readonly links: SignedLinks,
     config: ConfigService<Env, true>,
   ) {
     this.appUrl = config.get('APP_URL', { infer: true }).replace(/\/$/, '');
@@ -362,6 +364,7 @@ export class ReceiptsService {
             id: signature.id,
             name: signature.name,
             designation: signature.designation,
+            imageUrl: this.links.receiptSignature(signature.id),
           }
         : null,
     };

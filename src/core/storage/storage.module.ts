@@ -3,10 +3,12 @@ import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../config/env.js';
 import { FileStorage, LocalFileStorage } from './file-storage.js';
 import { createS3Client, S3FileStorage } from './s3-file-storage.js';
+import { SignedLinks } from './signed-links.js';
 
 @Global()
 @Module({
   providers: [
+    SignedLinks,
     {
       provide: FileStorage,
       inject: [ConfigService],
@@ -39,6 +41,6 @@ import { createS3Client, S3FileStorage } from './s3-file-storage.js';
       },
     },
   ],
-  exports: [FileStorage],
+  exports: [FileStorage, SignedLinks],
 })
 export class StorageModule {}

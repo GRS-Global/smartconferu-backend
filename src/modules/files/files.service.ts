@@ -286,7 +286,7 @@ export class FilesService {
     });
   }
 
-  /** Reads a file by its storage path. `viewer` is absent for the public route (photos, logos and review-instructions PDFs only). */
+  /** Reads a file by its storage path. `viewer` is absent for the public route (photos and logos only). */
   async read(
     path: string,
     viewer?: AuthUser,
@@ -302,14 +302,9 @@ export class FilesService {
           ? 'instructions'
           : 'screening';
 
-    // Photos and logos are shown on pages and in <img> tags (public profiles, CFP pages) and the reviewers' instructions PDF is linked from the
-    // review page; their names are unguessable.
-    if (
-      !viewer &&
-      kind !== 'logo' &&
-      kind !== 'photo' &&
-      kind !== 'instructions'
-    ) {
+    // Photos and logos are shown on pages and in <img> tags (public profiles, CFP pages), so they are read without sign-in by their
+    // unguessable names. Everything else (the reviewers' instructions PDF, screening reports) needs a signed-in viewer allowed to see it.
+    if (!viewer && kind !== 'logo' && kind !== 'photo') {
       throw AppException.notFound('The file');
     }
     if (viewer && kind === 'instructions') {

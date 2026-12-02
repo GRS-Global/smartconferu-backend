@@ -9,6 +9,7 @@ import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import { AccessService, CHAIR_ROLES } from '../../core/rbac/access.service.js';
 import { FileStorage } from '../../core/storage/file-storage.js';
+import { SignedLinks } from '../../core/storage/signed-links.js';
 import { storagePaths } from '../../core/storage/storage-paths.js';
 import { CertificatesService } from './certificates.service.js';
 import { IMAGE_KINDS, type UploadedImage } from './image-kinds.js';
@@ -23,7 +24,7 @@ export const SIGNATURE_MAX_BYTES = 1024 * 1024;
 export type { UploadedImage } from './image-kinds.js';
 
 type Row = typeof certificateSignatures.$inferSelect;
-const dto = (r: Row): SignatureResponse => ({
+const dto = (r: Row, links: SignedLinks): SignatureResponse => ({
   id: r.id,
   name: r.name,
   designation: r.designation,
@@ -32,12 +33,13 @@ const dto = (r: Row): SignatureResponse => ({
   sizeBytes: r.sizeBytes,
   isDefault: r.isDefault,
   createdAt: r.createdAt.toISOString(),
+  imageUrl: links.certificateSignature(r.id),
 });
 
 /**
  * The conference's signature library. The people who may manage it are the conference's chairs. The image files are kept in
- * file storage under an unguessable name and are read back by id (see the controller): a signature is printed on every certificate
- * that uses it, so it is as visible as the certificate, but the library itself (who, which designations) is chairs only.
+ * file storage and are read back through a signed link that expires within the hour (core/storage/signed-links.ts), handed out with
+ * the data a certificate is drawn with: a copied link stops working. The library itself (who, which designations) is chairs only.
  */
 @Injectable()
 export class SignaturesService {
@@ -47,6 +49,7 @@ export class SignaturesService {
     private readonly audit: AuditService,
     private readonly storage: FileStorage,
     private readonly certificates: CertificatesService,
+    private readonly links: SignedLinks,
   ) {}
 
   private image(file: UploadedImage | undefined) {
@@ -74,7 +77,7 @@ export class SignaturesService {
       .from(certificateSignatures)
       .where(eq(certificateSignatures.conferenceId, conferenceId))
       .orderBy(asc(certificateSignatures.createdAt));
-    return rows.map(dto);
+    return rows.map((r) => dto(r, this.links));
   }
 
   async create(
@@ -124,7 +127,7 @@ export class SignaturesService {
         );
         return created;
       });
-      return dto(row);
+      return dto(row, this.links);
     } catch (error) {
       await this.storage.delete(path).catch(() => undefined);
       throw error;
@@ -173,7 +176,7 @@ export class SignaturesService {
         .returning();
       return r;
     });
-    return dto(updated);
+    return dto(updated, this.links);
   }
 
   /** Replaces the picture, keeping the same signature (and so every certificate design that uses it). */
@@ -198,7 +201,7 @@ export class SignaturesService {
     if (row.storagePath !== path) {
       await this.storage.delete(row.storagePath).catch(() => undefined);
     }
-    return dto(updated);
+    return dto(updated, this.links);
   }
 
   async remove(

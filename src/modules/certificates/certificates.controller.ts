@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Param,
@@ -32,6 +33,7 @@ import type { AuthUser } from '../../core/auth/auth-user.js';
 import { CurrentUser, Public } from '../../core/auth/auth.decorators.js';
 import { Client, type ClientInfo } from '../../core/http/client-info.js';
 import { ConferenceRef } from '../../core/http/conference-ref.pipe.js';
+import { SignedLinks } from '../../core/storage/signed-links.js';
 import { CertificatesService } from './certificates.service.js';
 import {
   AssetResponse,
@@ -264,7 +266,10 @@ export class CertificatesController {
 @ApiTags('certificates')
 @Controller()
 export class SignaturesController {
-  constructor(private readonly signatures: SignaturesService) {}
+  constructor(
+    private readonly signatures: SignaturesService,
+    private readonly links: SignedLinks,
+  ) {}
 
   @Get('conferences/:conferenceId/certificate-signatures')
   @ApiBearerAuth()
@@ -369,12 +374,22 @@ export class SignaturesController {
 
   @Public()
   @Get('certificates/signature-image/:id')
+  @Header('Cache-Control', 'private, max-age=1800')
   @ApiProduces('image/png', 'image/jpeg', 'image/webp')
   @ApiOperation({
     summary:
-      'The picture of a signature by its (random) id, for drawing certificates (no sign-in; it is printed on every certificate that uses it)',
+      'The picture of a signature, by the signed link (imageUrl) in the signature list and the certificate data; the link expires within the hour (404 after)',
   })
-  async image(@Param('id', ParseUUIDPipe) id: string): Promise<StreamableFile> {
+  async image(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('expires') expires?: string,
+    @Query('signature') signature?: string,
+  ): Promise<StreamableFile> {
+    this.links.verify(
+      `/certificates/signature-image/${id}`,
+      expires,
+      signature,
+    );
     const file = await this.signatures.read(id);
     return new StreamableFile(file.data, {
       type: file.contentType,

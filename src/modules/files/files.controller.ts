@@ -125,7 +125,7 @@ export class FilesController {
     return this.files.removeConferenceLogo(user, conferenceId, client);
   }
 
-  /** Profile photos and conference logos are shown in <img> tags and on public pages, so they can be read without a token. */
+  /** Profile photos and conference logos are shown in <img> tags and on public pages, so they can be read without a token (nothing else is). */
   @Public()
   @Get('public')
   @HttpCode(HttpStatus.OK)

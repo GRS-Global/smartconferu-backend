@@ -18,6 +18,7 @@ import { EmailQueueService } from '../../core/email/email-queue.service.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import { AccessService, CHAIR_ROLES } from '../../core/rbac/access.service.js';
+import { SignedLinks } from '../../core/storage/signed-links.js';
 import { readSlot, EMAIL_SLOTS } from '../users/profile-emails.js';
 import {
   applyMerge,
@@ -61,6 +62,7 @@ export class CertificatesService {
     private readonly access: AccessService,
     private readonly audit: AuditService,
     private readonly emails: EmailQueueService,
+    private readonly links: SignedLinks,
     config: ConfigService<Env, true>,
   ) {
     this.appUrl = config.get('APP_URL', { infer: true }).replace(/\/$/, '');
@@ -90,6 +92,7 @@ export class CertificatesService {
     ]);
     return {
       designs: designs.map(designDto),
+      signatureImages: this.signatureImages(designs.map((d) => d.design)),
       distributions: dists.map((d) =>
         distributionDto(
           d,
@@ -573,6 +576,18 @@ export class CertificatesService {
 
   /* ---------------- public and personal ---------------- */
 
+  /**
+   * Signed links (expiring within the hour) to the signature pictures these designs print, by signature id: what a page needs to
+   * draw them (the picture route answers only signed links).
+   */
+  private signatureImages(designs: unknown[]): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const id of new Set(designs.flatMap(signatureIdsIn))) {
+      out[id] = this.links.certificateSignature(id);
+    }
+    return out;
+  }
+
   /** The public check of a certificate ID: only what is printed on the certificate plus the conference's own details. Counts the check. */
   async verify(serial: string) {
     const [row] = await this.database.db
@@ -702,6 +717,7 @@ export class CertificatesService {
       replacedBy: r.c.replacedBy,
       typeKey: r.typeKey,
       design: r.design,
+      signatureImages: this.signatureImages([r.design]),
       conference: {
         id: r.conf.slug,
         acronym: r.conf.acronym,

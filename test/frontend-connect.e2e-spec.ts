@@ -858,5 +858,29 @@ describe('Frontend connection helpers', () => {
         .attach('file', png, 'logo.png')
         .expect(400);
     });
+
+    it('keeps the reviewers’ instructions PDF behind sign-in', async () => {
+      const PDF_BYTES = Buffer.from('%PDF-1.7 %%EOF');
+      const { chair, conf } = await setup();
+      const up = await http()
+        .post(
+          api(`/files?purpose=review_instructions_pdf&conferenceId=${conf.id}`),
+        )
+        .set('Authorization', `Bearer ${chair.token}`)
+        .attach('file', PDF_BYTES, 'guide.pdf')
+        .expect(201);
+      const path = encodeURIComponent(up.body.path);
+      await http()
+        .get(api(`/files/public?path=${path}`))
+        .expect(404);
+      await http()
+        .get(api(`/files?path=${path}`))
+        .expect(401);
+      const read = await http()
+        .get(api(`/files?path=${path}`))
+        .set('Authorization', `Bearer ${chair.token}`)
+        .expect(200);
+      expect(read.headers['content-type']).toBe('application/pdf');
+    });
   });
 });

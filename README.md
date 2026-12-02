@@ -272,7 +272,19 @@ How it works:
   downloads it. Files go through `FileStorage` (`core/storage`): a local folder
   (`FILE_STORAGE_DRIVER=local`, the default) or a private bucket of any S3-compatible store
   (`s3`: Cloudflare R2 now, DigitalOcean Spaces or MinIO work the same). Downloads always go
-  through the API, so the bucket is never public. The API checks the bucket at start and refuses to
+  through the API, so the bucket is never public (keep the R2 bucket's public access and r2.dev link
+  off). Who may read what:
+  - **Sign-in and permission on every request:** paper files, plagiarism reports, payment receipts,
+    participation photos, the reviewers' instructions PDF (`GET /files?path=`).
+  - **No sign-in, by an unguessable name:** profile photos and conference logos (`GET /files/public?path=`)
+    and certificate pictures (`/certificates/asset-image/{id}`), shown on public pages.
+  - **Signed links that expire within the hour** (`core/storage/signed-links.ts`): the signatures on
+    certificates and receipts. The API hands out `imageUrl` / `signatureImages` with the data a page
+    draws them with (signature lists, `GET /conferences/{id}/certificates`, `GET /me/certificates`,
+    receipt data); the picture routes answer 404 to a bare id, an altered link or an expired one.
+    The key is derived from `TOKEN_HASH_SECRET`.
+
+  The API checks the bucket at start and refuses to
   start when it can't use it. Paths are built in one place (`core/storage/storage-paths.ts`):
 
   ```
@@ -413,7 +425,7 @@ private note.
   the `participation` form in short): chairs see all while the paper is accepted; an author only
   their own, once told it is accepted.
 - **Attached files** (proof of payment; PDF, JPG, PNG or WebP, 10 MB): `POST|DELETE|GET
-  …/participants/{participantId}/receipt` (the fee must be Paid; a fee that stops being Paid loses
+…/participants/{participantId}/receipt` (the fee must be Paid; a fee that stops being Paid loses
   it); the author downloads theirs with `GET /submissions/{id}/participants/{participantId}/receipt`.
 
 **Registration settings** (`GET|PUT /conferences/{id}/registration-settings`, chairs;
