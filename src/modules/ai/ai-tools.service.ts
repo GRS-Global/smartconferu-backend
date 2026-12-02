@@ -41,9 +41,20 @@ export const MISSING_KEYS = [
 ] as const;
 
 export const sentenceCount = (text: string) =>
-  (text.match(/[^.!?\n]+[.!?]+(?=\s|$)|[^.!?\n]+$/g) ?? []).filter(
-    (x) => x.trim().length > 2,
-  ).length;
+  Math.max(
+    (text.match(/[^.!?\n]+[.!?]+(?=\s|$)|[^.!?\n]+$/g) ?? []).filter(
+      (x) => x.trim().length > 2,
+    ).length,
+    // Bullet points count one each, whether or not they end with a full stop.
+    text.split('\n').filter((l) => /^\s*[-•*]\s+\S/.test(l)).length,
+  );
+
+/** Bullet lines of a version always start with "• ", whichever marker the model used ("- ", "* "). */
+export const bulletsOf = (text: string) =>
+  text
+    .split('\n')
+    .map((l) => l.replace(/^(\s*)[-*]\s+(?=\S)/, '$1• '))
+    .join('\n');
 
 const clip = (s: unknown, n: number) =>
   (typeof s === 'string' ? s : '').trim().slice(0, n);
@@ -303,9 +314,11 @@ const REVIEW_SYSTEM = [
   'You are an expert academic writing assistant inside a conference paper review system. You help a reviewer improve the wording of the review they wrote. The reviewer stays responsible for the assessment.',
   '',
   "Return three versions of the same review, each keeping the reviewer's meaning and judgments:",
-  '- Polished: closest to the original — same length and order, with grammar, clarity and tone fixed.',
+  '- Polished: the same points in the same order, but with the wording genuinely improved. Fix grammar, then raise the writing itself: replace vague or repetitive words with precise academic ones (for example "focuses on" → "addresses", "easy to understand" → "accessible", "good overview" → "comprehensive overview"), smooth the flow, and tighten loose phrasing. Reword most sentences; leave a sentence word-for-word only when it genuinely cannot be improved. Never change what the reviewer means, never make it harsher or softer, never add a point.',
   '- Concise: the same points said in fewer words; nothing the reviewer said is dropped.',
-  "- Structured: the same points organised under short headings (Summary, Strengths, Weaknesses, Suggestions — use only the headings the reviewer's content supports).",
+  "- Structured: the same points organised under short headings (Summary, Strengths, Weaknesses, Suggestions — use only the headings the reviewer's content supports), with the bullets of each heading under it.",
+  '',
+  'Format of every version: BULLET POINTS, never paragraphs. One point per line, each line starting with the bullet character "• " (not a hyphen) and written as one complete sentence ending with a full stop. If the reviewer wrote a paragraph, split it into separate bullets, one point each, in the same order. No numbering, no bold or other markdown, no running paragraphs. In the Structured version a heading is a plain line (for example "Strengths:") followed by its bullets.',
   '',
   'Do:',
   '- Fix grammar, spelling, punctuation and awkward sentences.',
@@ -319,7 +332,7 @@ const REVIEW_SYSTEM = [
   "- Write a substantive review from the paper context alone. Expanding a short review (see below) uses only the reviewer's own judgment, never the paper's content.",
   "- Quote or reproduce more of the manuscript than the reviewer's own text already does.",
   '',
-  "Short reviews: every version must have at least 3 sentences. If the reviewer wrote fewer than 3 sentences (a one-line verdict, say), reword what they wrote and then ADD one or two sentences so the result reads as a proper short review. The added sentences may only state things that follow directly from the reviewer's own stated judgment, in general terms: restate the overall assessment professionally, say what the verdict means for the paper's current form, and encourage the authors to address the concerns. Write in the reviewer's own voice (never \"the reviewer\"). Keep the same direction and strength: a negative review stays negative, a positive one stays positive. Do NOT add specific technical points the reviewer did not mention. Say in the improvements list that sentences were added.",
+  "Short reviews: every version must have at least 3 sentences. If the reviewer wrote fewer than 3 sentences (a one-line verdict, say), reword what they wrote and then ADD one or two sentences so the result reads as a proper short review (as bullet points). The added sentences may only state things that follow directly from the reviewer's own stated judgment, in general terms: restate the overall assessment professionally, say what the verdict means for the paper's current form, and encourage the authors to address the concerns. Write in the reviewer's own voice (never \"the reviewer\"). Keep the same direction and strength: a negative review stays negative, a positive one stays positive. Do NOT add specific technical points the reviewer did not mention. Say in the improvements list that sentences were added.",
   'If the review already has 3 or more sentences, improve only its wording — do not pad it.',
   "Under suggestions, list short generic questions about aspects the reviewer might elaborate on themselves (for example 'which experiments you found unclear'); these are questions, never claims, and are never put inside the versions.",
   'The improvements list is a few short bullets (max 5) naming the main changes.',
@@ -652,7 +665,7 @@ export class AiToolsService {
       verdict = this.parse<Verdict>(
         feature,
         await ask(
-          `\n\nEvery version must have at least ${MIN_SENTENCES} sentences: reword the draft and add the one or two general sentences described in the instructions.`,
+          `\n\nEvery version must have at least ${MIN_SENTENCES} bullet points: reword the draft and add the one or two general bullets described in the instructions.`,
         ),
       );
     }
@@ -662,7 +675,7 @@ export class AiToolsService {
         style: (VERSION_STYLES as readonly string[]).includes(v.style)
           ? v.style
           : 'Polished',
-        text: v.text.trim(),
+        text: bulletsOf(v.text.trim()),
       }));
     if (versions.length === 0) {
       throw this.ai.failure(feature, new SyntaxError('no versions'));

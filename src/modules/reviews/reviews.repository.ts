@@ -255,6 +255,33 @@ export class ReviewsRepository {
     return new Map(rows.map((r) => [r.reviewerId, r.n]));
   }
 
+  /**
+   * Who already holds a place on the paper: reviewers with a live assignment (not declined or taken off) and committee members
+   * the paper is held for until they accept their invitation. "Number of reviewers per paper" counts these.
+   */
+  async reviewerSlots(
+    executor: Executor,
+    submissionId: string,
+  ): Promise<{ reviewerIds: Set<string>; memberIds: Set<string> }> {
+    const assigned = await executor
+      .select({ reviewerId: reviewAssignments.reviewerId })
+      .from(reviewAssignments)
+      .where(
+        and(
+          eq(reviewAssignments.submissionId, submissionId),
+          inArray(reviewAssignments.status, [...ACTIVE_ASSIGNMENTS]),
+        ),
+      );
+    const held = await executor
+      .select({ memberId: pendingReviewAssignments.memberId })
+      .from(pendingReviewAssignments)
+      .where(eq(pendingReviewAssignments.submissionId, submissionId));
+    return {
+      reviewerIds: new Set(assigned.map((r) => r.reviewerId)),
+      memberIds: new Set(held.map((r) => r.memberId)),
+    };
+  }
+
   /** The reviewer's own assignment rows on a paper, whatever their state. */
   async existingAssignments(
     tx: Tx,
@@ -514,6 +541,10 @@ export class ReviewsRepository {
   }
 
   /** The paper's authors as the conflict check sees them: every listed author (name, email, typed affiliation) and the submitter (sign-in address, profile affiliation). */
+  /**
+   * The authors listed on the paper, for the same-institution check. Not the person who pressed "Submit" when they are not listed
+   * (a colleague, a student, the chair on their behalf): sharing their organisation says nothing about the authors.
+   */
   async authorPeople(
     executor: Executor,
     submissionId: string,
@@ -528,25 +559,7 @@ export class ReviewsRepository {
       })
       .from(submissionAuthors)
       .where(eq(submissionAuthors.submissionId, submissionId));
-    const submitter = await executor
-      .select({
-        firstName: profiles.firstName,
-        lastName: profiles.lastName,
-        email: users.email,
-        affiliation: profiles.affiliation,
-      })
-      .from(submissions)
-      .innerJoin(users, eq(users.id, submissions.submitterId))
-      .leftJoin(profiles, eq(profiles.id, submissions.submitterId))
-      .where(eq(submissions.id, submissionId));
-    return [
-      ...listed,
-      ...submitter.map((s) => ({
-        name: [s.firstName, s.lastName].filter(Boolean).join(' ') || null,
-        email: s.email,
-        affiliation: s.affiliation,
-      })),
-    ];
+    return listed;
   }
 
   /** Sign-in address and profile affiliation of some accounts (the reviewers being assigned). */

@@ -87,6 +87,12 @@ export function reviewLimitsOf(settings: unknown): ReviewLimits {
   };
 }
 
+/** What Review settings shows when the chair never saved a number: two reviewers per paper. */
+export const DEFAULT_REVIEWERS_PER_PAPER = 2;
+/** "Number of reviewers per paper" as the conference has it: the most reviewers one paper can be given. */
+export const reviewersPerPaperOf = (settings: unknown): number =>
+  reviewLimitsOf(settings).reviewersPerPaper ?? DEFAULT_REVIEWERS_PER_PAPER;
+
 /** The day a date string stands for, as a Date at the start of that day (UTC) unless it carries a time. */
 export function opensAtDate(value: string): Date | null {
   const d = new Date(

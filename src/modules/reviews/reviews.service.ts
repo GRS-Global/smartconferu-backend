@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { conferences, submissions } from '../../core/database/schema/index.js';
 import { AuditService } from '../../core/audit/audit.service.js';
 import {
+  reviewersPerPaperOf,
   reviewLimitsOf,
   reviewPolicyOf,
 } from '../../core/policy/conference-policy.js';
@@ -511,6 +512,26 @@ export class ReviewsService {
           );
         }
         (kind === 'assign' && member.userId ? now : later).push(member);
+      }
+
+      // "Number of reviewers per paper" (Review settings): a paper is never given more reviewers than that.
+      const settings = await this.submissions.conferenceSettings(
+        tx,
+        submission.conferenceId,
+      );
+      const target = reviewersPerPaperOf(settings);
+      const slots = await this.reviews.reviewerSlots(tx, submissionId);
+      const adding =
+        now.filter((m) => !slots.reviewerIds.has(m.userId!)).length +
+        later.filter((m) => !slots.memberIds.has(m.id)).length;
+      const have = slots.reviewerIds.size + slots.memberIds.size;
+      if (adding > 0 && have + adding > target) {
+        const plural = (n: number) => `${n} reviewer${n === 1 ? '' : 's'}`;
+        throw AppException.businessRule(
+          have >= target
+            ? `This paper already has ${plural(have)}, the number set in Review settings (Number of reviewers per paper). Take one off first, or raise the number in Review settings.`
+            : `This paper has ${plural(have)} and Review settings allows ${target}, so only ${plural(target - have)} more can be assigned.`,
+        );
       }
 
       // "Maximum papers per reviewer" (Review settings): nobody is given more than that.
