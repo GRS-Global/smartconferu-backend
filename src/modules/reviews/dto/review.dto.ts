@@ -593,6 +593,19 @@ export class ReviewFormResponse {
   })
   decision: SentDecisionResponse | null;
   @ApiProperty({
+    type: [String],
+    description:
+      'Review-form fields the chair hid from reviewers (the reviewer is not asked them); empty for a chair.',
+  })
+  hiddenFields: string[];
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description:
+      'Why the reviewer can no longer write this review (the 3-day grace period after the review period is over), or null.',
+  })
+  lockedReason!: string | null;
+  @ApiProperty({
     description: 'The review round of this assignment (1, 2 ...).',
   })
   round: number;

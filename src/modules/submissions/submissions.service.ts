@@ -1,3 +1,7 @@
+import {
+  portalClosedReason,
+  submissionPolicyOf,
+} from '../../core/policy/conference-policy.js';
 import { lookupAffiliations } from './author-lookup.js';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { AuditService } from '../../core/audit/audit.service.js';
@@ -175,6 +179,48 @@ export class SubmissionsService {
     };
   }
 
+  /**
+   * What the chair set in Conference Settings > Submissions: the portal switch, the opening date, the total
+   * limit, one paper per author and the per-author limit. (A chair submitting for an author is not held by them.)
+   */
+  private async refuseAgainstPolicy(
+    tx: Tx,
+    user: AuthUser,
+    conferenceId: string,
+  ): Promise<void> {
+    const policy = submissionPolicyOf(
+      await this.submissions.conferenceSettings(tx, conferenceId),
+    );
+    const closed = portalClosedReason(policy, new Date());
+    if (closed) {
+      throw AppException.businessRule(closed);
+    }
+    if (
+      policy.maxSubmissions !== null &&
+      (await this.submissions.countSent(tx, conferenceId)) >=
+        policy.maxSubmissions
+    ) {
+      throw AppException.businessRule(
+        'This conference has reached its submission limit.',
+      );
+    }
+    const mine = await this.submissions.countSent(tx, conferenceId, user.id);
+    if (!policy.allowMultiple && mine >= 1) {
+      throw AppException.businessRule(
+        'This conference takes one paper per author, and you have already submitted yours.',
+      );
+    }
+    if (
+      policy.allowMultiple &&
+      policy.maxPerAuthor !== null &&
+      mine >= policy.maxPerAuthor
+    ) {
+      throw AppException.businessRule(
+        `This conference takes at most ${policy.maxPerAuthor} paper${policy.maxPerAuthor === 1 ? '' : 's'} per author, and you have reached that limit.`,
+      );
+    }
+  }
+
   async create(
     user: AuthUser,
     conferenceId: string,
@@ -227,6 +273,9 @@ export class SubmissionsService {
         );
       }
 
+      if (!onBehalf) {
+        await this.refuseAgainstPolicy(tx, user, conferenceId);
+      }
       await this.refuseDuplicateTitle(tx, user, conferenceId, dto.title);
 
       const submission = await this.submissions.insert(tx, {
@@ -374,6 +423,9 @@ export class SubmissionsService {
         throw AppException.businessRule('This paper can no longer be changed.');
       }
       if (!rules.canEditDetails(access)) {
+        if (rules.updatesTurnedOff(access)) {
+          throw AppException.businessRule(rules.updatesRefusal(access));
+        }
         throw AppException.forbidden(
           'Only the authors of this paper can change its details (a chair can until an author claims it).',
         );
@@ -420,6 +472,9 @@ export class SubmissionsService {
         throw AppException.businessRule('This paper can no longer be changed.');
       }
       if (!rules.canEditAuthors(access)) {
+        if (rules.updatesTurnedOff(access)) {
+          throw AppException.businessRule(rules.updatesRefusal(access));
+        }
         throw AppException.forbidden(
           'Only the person who submitted this paper can change its authors (a chair can until an author claims it).',
         );

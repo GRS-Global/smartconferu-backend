@@ -5,6 +5,7 @@ import { ChairOverviewController } from './chair-overview.controller.js';
 import { ChairOverviewService } from './chair-overview.service.js';
 import { DecisionsService } from './decisions.service.js';
 import { ReviewRemindersService } from './reminders/review-reminders.service.js';
+import { ReviewNoticesService } from './reminders/review-notices.service.js';
 import { ReviewBoardController } from './review-board.controller.js';
 import { ReviewEmailsService } from './review-emails.service.js';
 import {
@@ -43,8 +44,9 @@ import { ReviewsService } from './reviews.service.js';
     DecisionsService,
     ReviewEmailsService,
     ReviewRemindersService,
+    ReviewNoticesService,
     ChairOverviewService,
   ],
-  exports: [ReviewsRepository, ReviewRemindersService],
+  exports: [ReviewsRepository, ReviewRemindersService, ReviewNoticesService],
 })
 export class ReviewsModule {}

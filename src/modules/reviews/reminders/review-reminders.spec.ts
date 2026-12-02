@@ -1,4 +1,6 @@
 import {
+  graceEndOf,
+  lockedReason,
   offsetMinutes,
   planReviewReminders,
   REVIEW_TIMELINE_DEFAULTS,
@@ -69,5 +71,32 @@ describe('review reminders', () => {
       assignments: [{ ...base, dueAt: new Date('2027-03-20T23:59:59Z') }],
     });
     expect(plan).toHaveLength(1);
+  });
+
+  it('keeps the form open 3 days after the later of the deadline and the period end', () => {
+    const a = { ...base, dueAt: new Date('2027-03-10T23:59:59Z') };
+    expect(graceEndOf(a, 0, timelineOf({}))).toBe('2027-03-13');
+    expect(graceEndOf(a, 0, timelineOf({ closesAt: '2027-03-20' }))).toBe(
+      '2027-03-23',
+    );
+    const late = { ...base, dueAt: new Date('2027-03-25T23:59:59Z') };
+    expect(graceEndOf(late, 0, timelineOf({ closesAt: '2027-03-20' }))).toBe(
+      '2027-03-28',
+    );
+  });
+
+  it('locks the form the day after the grace period, not before', () => {
+    const a = { ...base, dueAt: new Date('2027-03-10T23:59:59Z') };
+    const line = timelineOf({});
+    expect(
+      lockedReason(a, new Date('2027-03-13T22:00:00Z'), 0, line),
+    ).toBeNull();
+    expect(lockedReason(a, new Date('2027-03-14T00:30:00Z'), 0, line)).toMatch(
+      /locked/,
+    );
+    // The conference's own day counts: 20:00 UTC on the 13th is already the 14th in Thailand.
+    expect(
+      lockedReason(a, new Date('2027-03-13T20:00:00Z'), 420, line),
+    ).toMatch(/locked/);
   });
 });

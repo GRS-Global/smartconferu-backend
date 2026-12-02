@@ -127,6 +127,9 @@ describe('Frontend connection helpers', () => {
       expect(bare.body).toEqual({
         tracks: [],
         tracksOn: true,
+        typesOn: true,
+        abstractFirst: true,
+        closedReason: null,
         presentationTypes: [],
         extras: [],
         guidelines: DEFAULT_SUBMISSION_GUIDELINES,
@@ -534,7 +537,7 @@ describe('Frontend connection helpers', () => {
           .some(
             (m) =>
               m.to === reviewer.email &&
-              /New review deadline for/.test(m.subject),
+              /Your review deadline is extended to/.test(m.subject),
           ),
       ).toBe(true);
     });
@@ -615,7 +618,7 @@ describe('Frontend connection helpers', () => {
           .some(
             (m) =>
               m.to === author.email &&
-              /Please fix .* by 1 Mar 2099/.test(m.subject),
+              /Action needed: please fix your submission/.test(m.subject),
           ),
       ).toBe(true);
       // the corrected file answers it

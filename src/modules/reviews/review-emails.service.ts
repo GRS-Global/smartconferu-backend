@@ -7,6 +7,7 @@ import {
 } from '../../core/email/email-render.js';
 import type {
   TemplateEmail,
+  OutgoingEmail,
   WrittenEmail,
 } from '../../core/email/email-queue.service.js';
 import {
@@ -31,6 +32,9 @@ const DECISION_TEMPLATES: Partial<Record<DecisionOutcome, string>> = {
   reject: 'rejection',
   waitlist: 'waitlisted',
 };
+
+/** A revision decision named "Major revision" (or similar) sends the major-revision email; any other revision sends the minor one. */
+export const MAJOR_REVISION = /major|substantial|significant/i;
 
 const multiline = (text: string) => escapeHtml(text).replace(/\n/g, '<br>');
 
@@ -214,91 +218,94 @@ export class ReviewEmailsService {
     }));
   }
 
-  /** The chair moved a reviewer's deadline on one paper → the reviewer. */
+  /** The chair moved a reviewer's deadline on one paper → the reviewer (template reviewDeadlineExtended). */
   dueDateChanged(
     ctx: PaperContext,
     reviewer: Person,
     date: string,
-  ): WrittenEmail {
+  ): TemplateEmail {
     return {
       ...this.base(ctx),
-      key: 'reviewDueDateChanged',
-      label: 'Review deadline changed',
+      template: 'reviewDeadlineExtended',
       recipientType: 'Reviewer',
       to: reviewer,
-      subject: `New review deadline for ${this.pid(ctx)}: ${emailDate(date)}`,
-      body:
-        `<p>Dear ${escapeHtml(firstName(reviewer.name, reviewer.email))},</p>` +
-        `<p>The chair set a new deadline for your review of <b>${escapeHtml(ctx.submission.title)}</b> (${escapeHtml(this.pid(ctx))}): <b>${escapeHtml(emailDate(date))}</b>.</p>` +
-        `<p><a href="${escapeHtml(this.reviewerLink(ctx))}" style="color:#4F46E5">${escapeHtml(this.reviewerLink(ctx))}</a></p>`,
+      values: {
+        first_name: firstName(reviewer.name, reviewer.email),
+        new_deadline: emailDate(date),
+        paper_title: ctx.submission.title,
+        submission_id: this.pid(ctx),
+        review_link: this.reviewerLink(ctx),
+      },
     };
   }
 
-  /** The chair nudges a reviewer about one paper ("Remind"), with an optional note. */
+  /** The chair nudges a reviewer about one paper ("Remind"), with an optional note (template reviewerPersonalReminder). */
   reminder(
     ctx: PaperContext,
     reviewer: Person,
     ask: { dueAt: Date | null; note: string | null },
-  ): WrittenEmail {
+  ): TemplateEmail {
     const due = emailDate(ask.dueAt);
+    const note = ask.note?.trim();
     return {
       ...this.base(ctx),
-      key: 'reviewReminderFromChair',
-      label: 'Review reminder',
+      template: 'reviewerPersonalReminder',
       recipientType: 'Reviewer',
       to: reviewer,
-      subject: `Reminder: your review of ${this.pid(ctx)}${due ? ` is due ${due}` : ''}`,
-      body:
-        `<p>Dear ${escapeHtml(firstName(reviewer.name, reviewer.email))},</p>` +
-        `<p>The chair of <b>${escapeHtml(ctx.conference.acronym)}</b> reminds you that your review of <b>${escapeHtml(ctx.submission.title)}</b> (${escapeHtml(this.pid(ctx))}) is still waiting${due ? `; it is due <b>${escapeHtml(due)}</b>` : ''}.</p>` +
-        (ask.note ? `<p>“${multiline(ask.note)}”</p>` : '') +
-        `<p><a href="${escapeHtml(this.reviewerLink(ctx))}" style="color:#4F46E5">${escapeHtml(this.reviewerLink(ctx))}</a></p>`,
+      values: {
+        first_name: firstName(reviewer.name, reviewer.email),
+        message: note
+          ? multiline(note)
+          : `Your review of ${escapeHtml(this.pid(ctx))} is still waiting.`,
+        paper_title: ctx.submission.title,
+        submission_id: this.pid(ctx),
+        grace_end: due || 'the review deadline',
+        chair_name: ctx.actor.name,
+        review_link: this.reviewerLink(ctx),
+      },
     };
   }
 
-  /** The chair writes to a reviewer about one paper. */
+  /** The chair writes to a reviewer about one paper (template chairMessageReviewer). */
   chairMessage(
     ctx: PaperContext,
     reviewer: Person,
     message: string,
-  ): WrittenEmail {
+  ): TemplateEmail {
     return {
       ...this.base(ctx),
-      key: 'reviewerMessage',
-      label: 'Message from the chair',
+      template: 'chairMessageReviewer',
       recipientType: 'Reviewer',
       to: reviewer,
-      subject: `Message about ${this.pid(ctx)} from the chair`,
-      body:
-        `<p>Dear ${escapeHtml(firstName(reviewer.name, reviewer.email))},</p>` +
-        `<p>The chair of <b>${escapeHtml(ctx.conference.acronym)}</b> wrote to you about <b>${escapeHtml(ctx.submission.title)}</b> (${escapeHtml(this.pid(ctx))}):</p>` +
-        `<p>“${multiline(message)}”</p>` +
-        `<p><a href="${escapeHtml(this.reviewerLink(ctx))}" style="color:#4F46E5">${escapeHtml(this.reviewerLink(ctx))}</a></p>`,
+      values: {
+        first_name: firstName(reviewer.name, reviewer.email),
+        message: multiline(message),
+        paper_title: ctx.submission.title,
+        submission_id: this.pid(ctx),
+        review_link: this.reviewerLink(ctx),
+      },
     };
   }
 
-  /** The chair answered the request → the reviewer. */
+  /** The chair answered the request → the reviewer (approved: template reviewDeadlineExtended). */
   extensionDecided(
     ctx: PaperContext,
     reviewer: Person,
     answer: { approved: boolean; date: string; note: string | null },
-  ): WrittenEmail {
+  ): OutgoingEmail {
+    if (answer.approved) {
+      return this.dueDateChanged(ctx, reviewer, answer.date);
+    }
     return {
       ...this.base(ctx),
-      key: answer.approved
-        ? 'reviewExtensionApproved'
-        : 'reviewExtensionDeclined',
-      label: answer.approved ? 'More time approved' : 'More time not approved',
+      key: 'reviewExtensionDeclined',
+      label: 'More time not approved',
       recipientType: 'Reviewer',
       to: reviewer,
-      subject: answer.approved
-        ? `New review deadline for ${this.pid(ctx)}: ${emailDate(answer.date)}`
-        : `More time for ${this.pid(ctx)} was not approved`,
+      subject: `More time for ${this.pid(ctx)} was not approved`,
       body:
         `<p>Dear ${escapeHtml(firstName(reviewer.name, reviewer.email))},</p>` +
-        (answer.approved
-          ? `<p>The chair approved your request: your review of <b>${escapeHtml(ctx.submission.title)}</b> (${escapeHtml(this.pid(ctx))}) is now due on <b>${escapeHtml(emailDate(answer.date))}</b>.</p>`
-          : `<p>The chair could not move the deadline of your review of <b>${escapeHtml(ctx.submission.title)}</b> (${escapeHtml(this.pid(ctx))}); it stays as it was.</p>`) +
+        `<p>The chair could not move the deadline of your review of <b>${escapeHtml(ctx.submission.title)}</b> (${escapeHtml(this.pid(ctx))}); it stays as it was.</p>` +
         (answer.note ? `<p>“${multiline(answer.note)}”</p>` : '') +
         `<p><a href="${escapeHtml(this.reviewerLink(ctx))}" style="color:#4F46E5">${escapeHtml(this.reviewerLink(ctx))}</a></p>`,
     };
@@ -343,7 +350,9 @@ export class ReviewEmailsService {
   ): Promise<TemplateEmail[]> {
     const template = sent.changed
       ? 'decisionChanged'
-      : DECISION_TEMPLATES[sent.outcome];
+      : sent.outcome === 'revise' && MAJOR_REVISION.test(sent.label)
+        ? 'majorRevision'
+        : DECISION_TEMPLATES[sent.outcome];
     if (!template) {
       return [];
     }

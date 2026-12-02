@@ -79,6 +79,56 @@ export function timelineOf(saved: unknown): ReviewTimeline {
   };
 }
 
+/** Days after the review period ends during which a reviewer can still write their review. */
+export const GRACE_DAYS = 3;
+
+/** The day a reviewer's review is due: the date the chair gave, else assignment day + reviewDays (never past the period end). */
+export function dueDayOf(
+  a: { assignedAt: Date; dueAt: Date | null },
+  offsetMin: number,
+  timeline: ReviewTimeline,
+): string {
+  if (a.dueAt) {
+    // The app saves a chosen date as that day at 23:59:59 UTC: keep the day the chair picked.
+    return a.dueAt.getUTCHours() === 23 && a.dueAt.getUTCMinutes() === 59
+      ? a.dueAt.toISOString().slice(0, 10)
+      : dayOf(a.dueAt, offsetMin);
+  }
+  const periodEnd = (timeline.closesAt ?? '').slice(0, 10);
+  const due = dayOf(
+    new Date(a.assignedAt.getTime() + timeline.reviewDays * DAY),
+    offsetMin,
+  );
+  return periodEnd && due > periodEnd ? periodEnd : due;
+}
+
+/** The last day the review form is open: GRACE_DAYS after the later of the reviewer's due day and the period end. */
+export function graceEndOf(
+  a: { assignedAt: Date; dueAt: Date | null },
+  offsetMin: number,
+  timeline: ReviewTimeline,
+): string {
+  const due = dueDayOf(a, offsetMin, timeline);
+  const periodEnd = (timeline.closesAt ?? '').slice(0, 10);
+  const base = periodEnd && periodEnd > due ? periodEnd : due;
+  return new Date(Date.parse(base) + GRACE_DAYS * DAY)
+    .toISOString()
+    .slice(0, 10);
+}
+
+/** The message when the review form is closed (grace over) on `today`, else null. */
+export function lockedReason(
+  a: { assignedAt: Date; dueAt: Date | null },
+  now: Date,
+  offsetMin: number,
+  timeline: ReviewTimeline,
+): string | null {
+  const end = graceEndOf(a, offsetMin, timeline);
+  return dayOf(now, offsetMin) > end
+    ? 'The review period and its 3-day grace period are over, so this review form is locked. Ask the chair if you need more time.'
+    : null;
+}
+
 /** The reminders due today for assignments still waiting for a review. */
 export function planReviewReminders({
   now,
@@ -92,25 +142,9 @@ export function planReviewReminders({
   assignments: readonly WaitingAssignment[];
 }): PlannedReminder[] {
   const today = dayOf(now, offsetMin);
-  const periodEnd = (timeline.closesAt ?? '').slice(0, 10);
   const plan: PlannedReminder[] = [];
   for (const a of assignments) {
-    let dueDay: string;
-    if (a.dueAt) {
-      // The app saves a chosen date as that day at 23:59:59 UTC: keep the day the chair picked.
-      dueDay =
-        a.dueAt.getUTCHours() === 23 && a.dueAt.getUTCMinutes() === 59
-          ? a.dueAt.toISOString().slice(0, 10)
-          : dayOf(a.dueAt, offsetMin);
-    } else {
-      dueDay = dayOf(
-        new Date(a.assignedAt.getTime() + timeline.reviewDays * DAY),
-        offsetMin,
-      );
-      if (periodEnd && dueDay > periodEnd) {
-        dueDay = periodEnd;
-      }
-    }
+    const dueDay = dueDayOf(a, offsetMin, timeline);
     const daysLeft = daysBetween(today, dueDay);
     const r1 = timeline.reminder1Enabled && daysLeft === timeline.reminder1Days;
     const r2 = timeline.reminder2Enabled && daysLeft === timeline.reminder2Days;

@@ -538,6 +538,8 @@ describe('Peer review and decisions', () => {
         form: null,
         instructions: { text: '', mode: 'html', pdf: null },
         decision: null,
+        hiddenFields: [],
+        lockedReason: null,
         round: 1,
         paperVersion: null,
         previousRounds: [],
@@ -737,7 +739,7 @@ describe('Peer review and decisions', () => {
           .some(
             (m) =>
               m.to === s.reviewer.email &&
-              /New review deadline for/.test(m.subject),
+              /Your review deadline is extended to/.test(m.subject),
           ),
       ).toBe(true);
 
@@ -775,15 +777,15 @@ describe('Peer review and decisions', () => {
       );
       await t.sendQueuedEmails();
       const mails = t.outbox().filter((m) => m.to === s.reviewer.email);
+      expect(mails.some((m) => /A note from .* about/.test(m.subject))).toBe(
+        true,
+      );
       expect(
-        mails.some((m) => /Reminder: your review of/.test(m.subject)),
-      ).toBe(true);
-      expect(
-        mails.some((m) => /Message about .* from the chair/.test(m.subject)),
+        mails.some((m) => /Question from the chair about/.test(m.subject)),
       ).toBe(true);
       const logged = await t.db.query<{ template_key: string }>(
         `select template_key from email_log where lower(to_email) = lower($1)
-          and template_key in ('reviewReminderFromChair', 'reviewerMessage')`,
+          and template_key in ('reviewerPersonalReminder', 'chairMessageReviewer')`,
         [s.reviewer.email],
       );
       expect(logged.rows).toHaveLength(2);
@@ -915,21 +917,7 @@ describe('Peer review and decisions', () => {
         .expect(200);
       expect(before.body.outcome).toBe('no_decision');
 
-      // Without the registration link, the acceptance can't go out.
-      await as(s.chair.token)
-        .patch(`/conferences/${s.conferenceId}`, { registrationUrl: null })
-        .expect(200);
-      const noLink = await as(s.chair.token)
-        .post(`/submissions/${s.submissionId}/decision/notify`)
-        .expect(422);
-      expect(noLink.body.message).toMatch(/Add the registration link/);
-      expect(await emailsTo(s.author.email)).toEqual([]);
-      await as(s.chair.token)
-        .patch(`/conferences/${s.conferenceId}`, {
-          registrationUrl: 'https://icx.example.org/register',
-        })
-        .expect(200);
-
+      // (The registration link is optional for now: REQUIRE_REGISTRATION_LINK in decisions.service.ts.)
       const sent = await as(s.chair.token)
         .post(`/submissions/${s.submissionId}/decision/notify`, {
           note: 'Well done.',

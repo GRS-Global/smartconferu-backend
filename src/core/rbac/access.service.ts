@@ -1,3 +1,4 @@
+import { paperPolicyOf } from '../policy/conference-policy.js';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { AuthUser } from '../auth/auth-user.js';
@@ -200,6 +201,8 @@ export class AccessService {
         notifiedOutcome: submissions.notifiedOutcome,
         submitterId: submissions.submitterId,
         reviewMode: conferences.reviewMode,
+        settings: conferences.settings,
+        submissionDeadline: conferences.submissionDeadline,
         isListedAuthor: sql<boolean>`exists (
           select 1 from ${submissionAuthors}
           where ${submissionAuthors.submissionId} = ${submissionId}
@@ -232,6 +235,7 @@ export class AccessService {
     return {
       submissionId,
       conference,
+      policy: paperPolicyOf(row.settings, row.submissionDeadline),
       reviewMode: row.reviewMode,
       status: row.status,
       outcome: row.outcome,

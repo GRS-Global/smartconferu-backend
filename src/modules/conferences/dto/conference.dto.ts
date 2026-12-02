@@ -427,6 +427,23 @@ export class SubmissionFormResponse {
       'False when the chair switched Tracks off: the form has no track field.',
   })
   tracksOn: boolean;
+  @ApiProperty({
+    description:
+      'False when the chair switched Presentation types off: the form does not ask for one.',
+  })
+  typesOn: boolean;
+  @ApiProperty({
+    description:
+      'True when authors may register a paper with its title and abstract first and upload the full paper later.',
+  })
+  abstractFirst: boolean;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    description:
+      "Why new submissions are not taken now (the chair's switch or the opening date), or null when they are.",
+  })
+  closedReason: string | null;
   @ApiProperty({ type: [String] }) presentationTypes: string[];
   @ApiProperty({
     description:

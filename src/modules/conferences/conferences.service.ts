@@ -1,3 +1,8 @@
+import {
+  portalClosedReason,
+  reviewPolicyOf,
+  submissionPolicyOf,
+} from '../../core/policy/conference-policy.js';
 import { CFP_LOCKED_MESSAGE, CFP_SHOWN_FIELDS, sameValue } from './cfp-lock.js';
 import { Injectable } from '@nestjs/common';
 import { AuditService } from '../../core/audit/audit.service.js';
@@ -611,9 +616,13 @@ export class ConferencesService {
       : [];
     const extras = obj(settings.submissionForm).extras;
     const guidelines = obj(settings.submissionPolicy).guidelines;
+    const policy = submissionPolicyOf(settings);
     return {
       tracks,
-      tracksOn: obj(settings.submissionPolicy).tracksOn !== false,
+      tracksOn: policy.tracksOn,
+      typesOn: policy.typesOn,
+      abstractFirst: reviewPolicyOf(settings).abstractFirst,
+      closedReason: portalClosedReason(policy, new Date()),
       presentationTypes: strings(settings.presentationTypes),
       extras: Array.isArray(extras)
         ? (extras as Record<string, unknown>[])

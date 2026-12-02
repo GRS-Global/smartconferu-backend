@@ -211,6 +211,7 @@ export function accessFor(
   return {
     submissionId: submission.id,
     conference,
+    policy: bundle.policy,
     reviewMode,
     status: submission.status,
     outcome: submission.outcome,

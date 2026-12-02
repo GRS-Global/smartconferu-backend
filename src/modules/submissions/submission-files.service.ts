@@ -66,9 +66,12 @@ const SUPPLEMENTARY_TYPES: FileType[] = ['pdf', 'docx', 'doc', 'zip'];
 
 /** An author of an accepted paper is told why they can't change its files; anyone else gets the plain refusal. */
 function acceptedOrForbidden(
-  access: Parameters<typeof rules.isAccepted>[0],
+  access: Parameters<typeof rules.updatesTurnedOff>[0],
   forbidden: string,
 ): AppException {
+  if (rules.updatesTurnedOff(access)) {
+    return AppException.businessRule(rules.updatesRefusal(access));
+  }
   return rules.isAuthorOf(access) && rules.isAccepted(access)
     ? AppException.businessRule(
         'This paper has been accepted, so its files can no longer be changed. Please contact the chairs if something has to be corrected.',

@@ -176,6 +176,106 @@ describe('Background jobs', () => {
     expect(bell.rows).toHaveLength(2);
   });
 
+  const sentTo = async (email: string, keys: string[]) =>
+    (
+      await t.db.query<{ template_key: string }>(
+        `select template_key from email_log
+          where lower(to_email) = lower($1) and template_key = any($2)
+          order by created_at`,
+        [email, keys],
+      )
+    ).rows.map((r) => r.template_key);
+  const NOTICES = [
+    'reviewOverdue',
+    'overdueDigestChair',
+    'reviewFormLocked',
+    'missedReviewsChair',
+  ];
+
+  it('warns about overdue reviews, then tells reviewer and chair when the grace period is over', async () => {
+    const { reviewers } = await reviewing();
+    const [rae] = reviewers;
+    const chair = (
+      await t.db.query<{ email: string }>(
+        `select u.email from conference_members m join users u on u.id = m.user_id where m.role = 'chair'`,
+      )
+    ).rows[0].email;
+
+    // Before and on the deadline nothing is overdue.
+    await t.runJobs(new Date(now.getTime() + 3 * DAY));
+    expect(await sentTo(rae.email, NOTICES)).toEqual([]);
+
+    // Day after the deadline: reviewer told, chair gets the list.
+    const first = await t.runJobs(new Date(now.getTime() + 4 * DAY));
+    expect(first.reviewNotices?.queued).toBeGreaterThanOrEqual(3);
+    expect(await sentTo(rae.email, NOTICES)).toEqual(['reviewOverdue']);
+    expect(await sentTo(chair, NOTICES)).toEqual(['overdueDigestChair']);
+
+    // Last day of the 3-day grace period: reviewer again, chair list again .
+    await t.runJobs(new Date(now.getTime() + 6 * DAY));
+    expect(await sentTo(rae.email, NOTICES)).toEqual([
+      'reviewOverdue',
+      'reviewOverdue',
+    ]);
+
+    // The day after: form locked for the reviewer, the chair is told the paper needs action.
+    await t.runJobs(new Date(now.getTime() + 7 * DAY));
+    expect(await sentTo(rae.email, ['reviewFormLocked'])).toEqual([
+      'reviewFormLocked',
+    ]);
+    expect(await sentTo(chair, ['missedReviewsChair'])).toEqual([
+      'missedReviewsChair',
+    ]);
+    await t.sendQueuedEmails();
+    const missed = t
+      .outbox()
+      .find((m) => m.to === chair && /missed reviews/.test(m.subject));
+    expect(missed?.text).toContain('ICX-1 · A paper');
+  });
+
+  it('locks the review form three days after the review period', async () => {
+    const { reviewers, assignments } = await reviewing();
+    const sam = reviewers[1];
+    const mine = assignments.find(
+      (a: { reviewer: { userId: string } }) => a.reviewer.userId === sam.id,
+    );
+    const form = await http()
+      .get(api(`/assignments/${mine.id}/review-form`))
+      .set('Authorization', `Bearer ${sam.token}`)
+      .expect(200);
+    expect(form.body.lockedReason).toBeNull();
+
+    // Deadline 10 days ago: the grace period is over.
+    await t.db.query(
+      "update review_assignments set due_at = now() - interval '10 days'",
+    );
+    const locked = await http()
+      .get(api(`/assignments/${mine.id}/review-form`))
+      .set('Authorization', `Bearer ${sam.token}`)
+      .expect(200);
+    expect(locked.body.lockedReason).toMatch(/locked/);
+    const refused = await as(sam.token)
+      .put(`/assignments/${mine.id}/review`, {
+        score: 4,
+        answers: {},
+        submit: false,
+      })
+      .expect(422);
+    expect(refused.body.message).toMatch(/grace period/);
+
+    // Two days ago: still inside the grace period.
+    await t.db.query(
+      "update review_assignments set due_at = now() - interval '2 days'",
+    );
+    await as(sam.token)
+      .put(`/assignments/${mine.id}/review`, {
+        score: 4,
+        answers: {},
+        submit: false,
+      })
+      .expect(200);
+  });
+
   it('deletes sign-in links and sessions that expired over a week ago', async () => {
     const user = await t.createUser();
     await t.db.query(

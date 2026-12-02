@@ -90,8 +90,27 @@ export interface ConferenceAccess {
   isAuthor: boolean;
 }
 
+/** What the conference's settings allow on a paper (Conference Settings > Submissions / Review). */
+export interface PaperPolicy {
+  /** Authors may replace the PDF or edit the title, abstract and authors after submitting. */
+  allowUpdates: boolean;
+  /** Authors of an accepted paper may still update it (camera-ready, metadata). */
+  editAfterAccept: boolean;
+  /** Reviewers may open submissions that are not assigned to them. */
+  unassignedAccess: boolean;
+  /** The submission deadline is over: "Allow submission updates" only holds until then. */
+  deadlinePassed?: boolean;
+}
+export const DEFAULT_PAPER_POLICY: PaperPolicy = {
+  allowUpdates: true,
+  editAfterAccept: false,
+  unassignedAccess: false,
+};
+
 /** Everything needed to decide what a user may do with one paper. */
 export interface SubmissionAccess {
+  /** The conference's settings that bear on this paper; absent = the defaults. */
+  policy?: PaperPolicy;
   submissionId: string;
   conference: ConferenceAccess;
   reviewMode: ReviewMode;
@@ -398,7 +417,35 @@ export function isAssignedReviewer(s: SubmissionAccess): boolean {
  * Replaces: submissions: read.
  */
 export function canViewSubmission(s: SubmissionAccess): boolean {
-  return isAuthorOf(s) || isChair(s.conference) || isAssignedReviewer(s);
+  return (
+    isAuthorOf(s) ||
+    isChair(s.conference) ||
+    isAssignedReviewer(s) ||
+    canBrowseUnassigned(s)
+  );
+}
+
+/** The conference lets its reviewers open submissions that were not given to them ("Reviewer access to unassigned submissions"). */
+export function canBrowseUnassigned(s: SubmissionAccess): boolean {
+  return (
+    (s.policy ?? DEFAULT_PAPER_POLICY).unassignedAccess &&
+    s.status === 'submitted' &&
+    s.conference.activeRoles.includes('reviewer')
+  );
+}
+
+/**
+ * The authors may change the paper now: the conference allows updates, or the paper has no file yet (the first upload
+ * completes it) or the chair asked for a revision. A chair is never held by this switch.
+ */
+export function authorMayUpdate(s: SubmissionAccess): boolean {
+  const policy = s.policy ?? DEFAULT_PAPER_POLICY;
+  const open = !policy.deadlinePassed;
+  return (
+    (open && (policy.allowUpdates || s.outcome === 'upload_pending')) ||
+    s.outcome === 'revise' ||
+    (policy.editAfterAccept && isAccepted(s))
+  );
 }
 
 /**
@@ -424,9 +471,35 @@ export const canViewFiles = canViewSubmission;
  */
 export function canUploadFile(s: SubmissionAccess): boolean {
   if (s.status === 'withdrawn') return false;
-  // Once the paper is accepted its authors can't change anything about it; a chair still can.
-  return isChair(s.conference) || (isAuthorOf(s) && !isAccepted(s));
+  // Once the paper is accepted its authors can't change anything about it (unless the conference allows edits after acceptance); a chair still can.
+  return (
+    isChair(s.conference) ||
+    (isAuthorOf(s) &&
+      (!isAccepted(s) || (s.policy ?? DEFAULT_PAPER_POLICY).editAfterAccept) &&
+      authorMayUpdate(s))
+  );
 }
+
+/** An author is held back only by the conference's "Allow submission updates" switch (the paper is open otherwise). */
+export function updatesTurnedOff(s: SubmissionAccess): boolean {
+  return (
+    isAuthorOf(s) &&
+    !isChair(s.conference) &&
+    !isAccepted(s) &&
+    s.status !== 'withdrawn' &&
+    !authorMayUpdate(s)
+  );
+}
+
+export const UPDATES_OFF_MESSAGE =
+  'The organisers have turned off submission updates for this conference, so this paper can no longer be changed. Please contact them if something has to be corrected.';
+export const DEADLINE_PASSED_MESSAGE =
+  'The submission deadline has passed, so this paper can no longer be changed. Please contact the organisers if something has to be corrected.';
+/** Why an author may not change the paper now (the switch, or the deadline). */
+export const updatesRefusal = (s: SubmissionAccess): string =>
+  (s.policy ?? DEFAULT_PAPER_POLICY).allowUpdates
+    ? DEADLINE_PASSED_MESSAGE
+    : UPDATES_OFF_MESSAGE;
 
 /** The paper was accepted (or is already registered): its authors can no longer change anything about it. */
 export function isAccepted(s: SubmissionAccess): boolean {
@@ -435,7 +508,11 @@ export function isAccepted(s: SubmissionAccess): boolean {
 
 /** The paper has no decision yet and isn't withdrawn, so its details can change. */
 export function isOpenForChanges(s: SubmissionAccess): boolean {
-  return s.status !== 'withdrawn' && has(AUTHOR_EDITABLE_OUTCOMES, s.outcome);
+  return (
+    s.status !== 'withdrawn' &&
+    (has(AUTHOR_EDITABLE_OUTCOMES, s.outcome) ||
+      ((s.policy ?? DEFAULT_PAPER_POLICY).editAfterAccept && isAccepted(s)))
+  );
 }
 
 /**
@@ -448,7 +525,8 @@ export function canEditDetails(s: SubmissionAccess): boolean {
   const chair = isChair(s.conference);
   return (
     isOpenForChanges(s) &&
-    (s.isListedAuthor || (s.isSubmitter && !chair) || (chair && !s.isClaimed))
+    (((s.isListedAuthor || (s.isSubmitter && !chair)) && authorMayUpdate(s)) ||
+      (chair && !s.isClaimed))
   );
 }
 
@@ -460,7 +538,8 @@ export function canEditDetails(s: SubmissionAccess): boolean {
 export function canEditAuthors(s: SubmissionAccess): boolean {
   return (
     isOpenForChanges(s) &&
-    (s.isSubmitter || (isChair(s.conference) && !s.isClaimed))
+    ((s.isSubmitter && (isChair(s.conference) || authorMayUpdate(s))) ||
+      (isChair(s.conference) && !s.isClaimed))
   );
 }
 

@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import { authoredBy } from '../../core/rbac/authorship.js';
+import { paperPolicyOf } from '../../core/policy/conference-policy.js';
+import type { PaperPolicy } from '../../core/rbac/access-rules.js';
 import type { Executor, Tx } from '../../core/database/database.types.js';
 import {
   type AuthorPlace,
@@ -76,6 +78,8 @@ export interface PaperBundle {
   /** Their participation forms, in short. */
   forms: FormSummaryRow[];
   currency: string | null;
+  /** What the conference's settings allow on this paper. */
+  policy: PaperPolicy;
 }
 
 export interface FormSummaryRow {
@@ -153,6 +157,25 @@ export class SubmissionsRepository {
       .from(conferenceParticipants)
       .where(eq(conferenceParticipants.id, participantId));
     return row;
+  }
+
+  /** Papers sent to the conference (a withdrawn paper or a draft does not count); of one submitter when `submitterId` is given. */
+  async countSent(
+    executor: Executor,
+    conferenceId: string,
+    submitterId?: string,
+  ): Promise<number> {
+    const [row] = await executor
+      .select({ n: sql<number>`count(*)::int` })
+      .from(submissions)
+      .where(
+        and(
+          eq(submissions.conferenceId, conferenceId),
+          eq(submissions.status, 'submitted'),
+          submitterId ? eq(submissions.submitterId, submitterId) : undefined,
+        ),
+      );
+    return row?.n ?? 0;
   }
 
   async nextPaperNo(tx: Tx, conferenceId: string): Promise<number> {
@@ -449,7 +472,12 @@ export class SubmissionsRepository {
         conferenceIds.length === 0
           ? []
           : executor
-              .select({ id: conferences.id, currency: conferences.currency })
+              .select({
+                id: conferences.id,
+                currency: conferences.currency,
+                settings: conferences.settings,
+                submissionDeadline: conferences.submissionDeadline,
+              })
               .from(conferences)
               .where(inArray(conferences.id, conferenceIds)),
         ids.length === 0
@@ -483,6 +511,11 @@ export class SubmissionsRepository {
       currency:
         currencies.find((c) => c.id === submission.conferenceId)?.currency ??
         null,
+      policy: paperPolicyOf(
+        currencies.find((c) => c.id === submission.conferenceId)?.settings,
+        currencies.find((c) => c.id === submission.conferenceId)
+          ?.submissionDeadline ?? null,
+      ),
     }));
   }
 

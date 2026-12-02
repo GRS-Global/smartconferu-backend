@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { AuditService } from '../../core/audit/audit.service.js';
+import { reviewPolicyOf } from '../../core/policy/conference-policy.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
 import { EmailQueueService } from '../../core/email/email-queue.service.js';
@@ -26,6 +27,7 @@ import { ReviewEmailsService } from './review-emails.service.js';
 import { toDecisionType } from './review.mapper.js';
 import { ReviewsRepository } from './reviews.repository.js';
 import { appPaths } from '../../core/http/app-paths.js';
+/** Accepting needs the conference's registration link (the acceptance email points authors to it). OFF for now: to be switched back on later. */ const REQUIRE_REGISTRATION_LINK = false;
 
 const DEFAULT_COLOR = '#64748B';
 
@@ -90,8 +92,9 @@ export class DecisionsService {
         tx,
         submission.conferenceId,
       ))!;
-      // The acceptance email tells the authors where to register and pay.
+      // The acceptance email tells the authors where to register and pay. Optional for now (REQUIRE_REGISTRATION_LINK = false): the email then says "the registration page of the conference".
       if (
+        REQUIRE_REGISTRATION_LINK &&
         ACCEPTED_OUTCOMES.includes(submission.outcome) &&
         !info.registrationUrl
       ) {
@@ -105,7 +108,11 @@ export class DecisionsService {
         (submission.notifiedOutcome !== submission.outcome ||
           submission.notifiedDecisionTypeId !== submission.decisionTypeId);
       const note = dto.note !== undefined ? dto.note : submission.decisionNote;
-      const shareIds = dto.shareReviewIds ?? [];
+      // "Share results to authors" (Review settings): off = no review feedback goes to the authors, whatever was ticked.
+      const sharing = reviewPolicyOf(
+        await this.submissions.conferenceSettings(tx, submission.conferenceId),
+      ).shareResults;
+      const shareIds = sharing ? (dto.shareReviewIds ?? []) : [];
       if (
         (await this.reviews.shareReviews(tx, submissionId, shareIds)) !==
         shareIds.length
@@ -157,7 +164,7 @@ export class DecisionsService {
           label,
           note,
           changed,
-          shared: sent.filter((r) => r.sharedWithAuthor),
+          shared: sharing ? sent.filter((r) => r.sharedWithAuthor) : [],
           reviewers: [...people.values()],
           cameraReadyDeadline: dates?.cameraReadyDeadline ?? null,
           notificationDate: dates?.notificationDate ?? null,

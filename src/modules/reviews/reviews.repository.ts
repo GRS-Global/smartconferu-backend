@@ -224,6 +224,37 @@ export class ReviewsRepository {
     return row;
   }
 
+  /** How many papers each of these reviewers holds in the conference (declined, taken off and withdrawn papers do not count). */
+  async paperLoad(
+    executor: Executor,
+    conferenceId: string,
+    reviewerIds: readonly string[],
+  ): Promise<Map<string, number>> {
+    if (reviewerIds.length === 0) {
+      return new Map();
+    }
+    const rows = await executor
+      .select({
+        reviewerId: reviewAssignments.reviewerId,
+        n: sql<number>`count(*)::int`,
+      })
+      .from(reviewAssignments)
+      .innerJoin(
+        submissions,
+        eq(submissions.id, reviewAssignments.submissionId),
+      )
+      .where(
+        and(
+          eq(submissions.conferenceId, conferenceId),
+          ne(submissions.status, 'withdrawn'),
+          inArray(reviewAssignments.reviewerId, [...reviewerIds]),
+          inArray(reviewAssignments.status, [...ACTIVE_ASSIGNMENTS]),
+        ),
+      )
+      .groupBy(reviewAssignments.reviewerId);
+    return new Map(rows.map((r) => [r.reviewerId, r.n]));
+  }
+
   /** The reviewer's own assignment rows on a paper, whatever their state. */
   async existingAssignments(
     tx: Tx,

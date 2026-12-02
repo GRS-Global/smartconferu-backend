@@ -2,12 +2,21 @@ import { Injectable } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { conferences, submissions } from '../../core/database/schema/index.js';
 import { AuditService } from '../../core/audit/audit.service.js';
+import {
+  reviewLimitsOf,
+  reviewPolicyOf,
+} from '../../core/policy/conference-policy.js';
+import {
+  lockedReason,
+  offsetMinutes,
+  timelineOf,
+} from './reminders/review-reminders.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
 import type { Executor, Tx } from '../../core/database/database.types.js';
 import {
   EmailQueueService,
-  type WrittenEmail,
+  type OutgoingEmail,
 } from '../../core/email/email-queue.service.js';
 import {
   EmailRecipientsService,
@@ -116,6 +125,18 @@ export class ReviewsService {
 
   // Reading -----------------------------------------------------------------------------------
 
+  /** The conference lets authors read the reviewer feedback the chair shared (Review settings > Share results to authors). */
+  private async sharesResults(
+    executor: Executor,
+    access: SubmissionAccess,
+  ): Promise<boolean> {
+    const [row] = await executor
+      .select({ settings: conferences.settings })
+      .from(conferences)
+      .where(eq(conferences.id, access.conference.conferenceId));
+    return reviewPolicyOf(row?.settings).shareResults;
+  }
+
   /**
    * A paper's reviews as the user may see them: chairs everything, a reviewer their own
    * assignment, authors the reviews the chair shared (anonymised).
@@ -164,9 +185,11 @@ export class ReviewsService {
         view: 'author',
         assignments: [],
         pending: [],
-        authorReviews: toAuthorReviews(
-          await this.reviews.submittedReviews(executor, submissionId),
-        ),
+        authorReviews: (await this.sharesResults(executor, access))
+          ? toAuthorReviews(
+              await this.reviews.submittedReviews(executor, submissionId),
+            )
+          : [],
         summary: null,
       };
     }
@@ -334,7 +357,7 @@ export class ReviewsService {
     }
     const conferenceId = access.conference.conferenceId;
     const [conference] = await db
-      .select({ settings: conferences.settings })
+      .select({ settings: conferences.settings, details: conferences.details })
       .from(conferences)
       .where(eq(conferences.id, conferenceId));
     const settings = obj(conference?.settings);
@@ -365,6 +388,15 @@ export class ReviewsService {
         bundle.assignment.submissionId,
       ) ?? [];
     return {
+      hiddenFields: own ? reviewPolicyOf(settings).hiddenFields : [],
+      lockedReason: own
+        ? lockedReason(
+            bundle.assignment,
+            new Date(),
+            offsetMinutes(obj(conference?.details).timezone),
+            timelineOf(settings.reviewTimeline),
+          )
+        : null,
       round: roundState?.reviewRound ?? 1,
       paperVersion: roundState?.reviewRoundVersion ?? null,
       previousRounds: earlier.map((r) =>
@@ -479,6 +511,39 @@ export class ReviewsService {
           );
         }
         (kind === 'assign' && member.userId ? now : later).push(member);
+      }
+
+      // "Maximum papers per reviewer" (Review settings): nobody is given more than that.
+      const maxLoad = reviewLimitsOf(
+        await this.submissions.conferenceSettings(tx, submission.conferenceId),
+      ).maxPapersPerReviewer;
+      if (maxLoad !== null) {
+        const load = await this.reviews.paperLoad(
+          tx,
+          submission.conferenceId,
+          now.map((m) => m.userId!),
+        );
+        const held = new Set(
+          (
+            await this.reviews.existingAssignments(
+              tx,
+              submissionId,
+              now.map((m) => m.userId!),
+            )
+          )
+            .filter((a) =>
+              ['assigned', 'accepted', 'submitted'].includes(a.status),
+            )
+            .map((a) => a.reviewerId),
+        );
+        const full = now.find(
+          (m) => !held.has(m.userId!) && (load.get(m.userId!) ?? 0) >= maxLoad,
+        );
+        if (full) {
+          throw AppException.businessRule(
+            `${memberLabel(full)} already has ${maxLoad} paper${maxLoad === 1 ? '' : 's'}, the most a reviewer can be given in this conference (Review settings).`,
+          );
+        }
       }
 
       const dueAt = endOfDay(dto.dueDate);
@@ -991,7 +1056,7 @@ export class ReviewsService {
         ctx: Awaited<ReturnType<ReviewsService['context']>>,
         reviewer: Person,
         due: Date | null,
-      ) => WrittenEmail;
+      ) => OutgoingEmail;
     },
   ): Promise<void> {
     await this.database.transaction(async (tx) => {
@@ -1172,11 +1237,16 @@ export class ReviewsService {
     executor: Executor,
     conferenceId: string,
     answers: Record<string, unknown>,
+    /** The reviewer's own review: the fields hidden from reviewers are not asked, so they are not required. */
+    skipHidden = false,
   ): Promise<void> {
     const [conference] = await executor
       .select({ settings: conferences.settings })
       .from(conferences)
       .where(eq(conferences.id, conferenceId));
+    const hidden = skipHidden
+      ? reviewPolicyOf(conference?.settings).hiddenFields
+      : [];
     const form = obj(obj(conference?.settings).reviewForm);
     const required: { id: string; label: string }[] = Array.isArray(
       form.sections,
@@ -1201,7 +1271,9 @@ export class ReviewsService {
         : typeof v === 'string'
           ? v.trim() !== ''
           : typeof v === 'number' || typeof v === 'boolean';
-    const missing = required.filter((f) => !answered(answers[f.id]));
+    const missing = required.filter(
+      (f) => !hidden.includes(f.id) && !answered(answers[f.id]),
+    );
     if (missing.length) {
       throw AppException.validation(
         `Answer every required question before sending: ${missing.map((f) => f.label).join(', ')}.`,
@@ -1254,7 +1326,18 @@ export class ReviewsService {
           tx,
           access.conference.conferenceId,
           dto.answers ?? {},
+          true,
         );
+      }
+      if (existing?.status !== 'submitted') {
+        const locked = await this.lockOf(
+          tx,
+          access.conference.conferenceId,
+          assignment,
+        );
+        if (locked) {
+          throw AppException.businessRule(locked);
+        }
       }
       const firstSubmit = dto.submit && existing?.status !== 'submitted';
       const values = {
@@ -1545,6 +1628,25 @@ export class ReviewsService {
   }
 
   /** The user's own assignment, locked with its paper. 404 for anyone else's. */
+  /** Why the review form is closed (the grace period after the review period is over), or null. A chair is never held by it. */
+  private async lockOf(
+    executor: Executor,
+    conferenceId: string,
+    assignment: { assignedAt: Date; dueAt: Date | null },
+    now: Date = new Date(),
+  ): Promise<string | null> {
+    const [row] = await executor
+      .select({ settings: conferences.settings, details: conferences.details })
+      .from(conferences)
+      .where(eq(conferences.id, conferenceId));
+    return lockedReason(
+      assignment,
+      now,
+      offsetMinutes(obj(row?.details).timezone),
+      timelineOf(obj(row?.settings).reviewTimeline),
+    );
+  }
+
   private async ownAssignment(tx: Tx, user: AuthUser, assignmentId: string) {
     const assignment = await this.reviews.assignmentForUpdate(tx, assignmentId);
     if (!assignment || assignment.reviewerId !== user.id) {

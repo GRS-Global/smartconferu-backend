@@ -358,16 +358,16 @@ export class SubmissionEmailsService {
     );
     return updates.map((a): OutgoingEmail => ({
       ...this.base(ctx),
-      key: 'fixRequested',
-      label: 'Please fix your submission',
+      template: 'fixSubmission',
       recipientType: 'Author',
       to: a,
-      subject: `Please fix ${this.paperId(ctx)} by ${emailDate(ask.fixBy)}`,
-      body:
-        `<p>Dear ${escapeHtml(firstName(a.name, a.email))},</p>` +
-        `<p>The chair of <b>${escapeHtml(ctx.conference.acronym)}</b> asks you to fix something in <b>${escapeHtml(ctx.submission.title)}</b> (${escapeHtml(this.paperId(ctx))}) by <b>${escapeHtml(emailDate(ask.fixBy))}</b>:</p>` +
-        `<p>“${escapeHtml(ask.issue).replace(/\n/g, '<br>')}”</p>` +
-        `<p>Upload the corrected file from the paper's page: <a href="${escapeHtml(link)}" style="color:#4F46E5">${escapeHtml(link)}</a></p>`,
+      values: {
+        ...this.common(ctx),
+        first_name: firstName(a.name, a.email),
+        issue_text: escapeHtml(ask.issue).replace(/\n/g, '<br>'),
+        fix_by: emailDate(ask.fixBy),
+        submission_link: link,
+      },
     }));
   }
 

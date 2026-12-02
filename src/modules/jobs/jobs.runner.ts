@@ -12,6 +12,10 @@ import type { Tx } from '../../core/database/database.types.js';
 import { authTokens, sessions } from '../../core/database/schema/index.js';
 import { PaperRagService } from '../ai/paper-rag.service.js';
 import {
+  type NoticesRun,
+  ReviewNoticesService,
+} from '../reviews/reminders/review-notices.service.js';
+import {
   type ReminderRun,
   ReviewRemindersService,
 } from '../reviews/reminders/review-reminders.service.js';
@@ -28,11 +32,14 @@ const LOCKS = {
   reviewReminders: 7_201_001,
   cleanup: 7_201_002,
   screeningReminders: 7_201_003,
+  reviewNotices: 7_201_004,
 } as const;
 
 export interface JobsResult {
   /** null when another instance was running it. */
   reviewReminders: ReminderRun | null;
+  /** Overdue / locked review notices and reviewer activation reminders. */
+  reviewNotices: NoticesRun | null;
   /** The reminders to authors who owe a corrected / revised version (Initial Check, Plagiarism Check). */
   screeningReminders: ScreeningReminderRun | null;
   cleanup: { authTokens: number; sessions: number } | null;
@@ -61,6 +68,7 @@ export class JobsRunner
   constructor(
     private readonly database: DatabaseService,
     private readonly reminders: ReviewRemindersService,
+    private readonly notices: ReviewNoticesService,
     private readonly screeningReminders: ScreeningRemindersService,
     private readonly rag: PaperRagService,
     config: ConfigService<Env, true>,
@@ -104,6 +112,9 @@ export class JobsRunner
     const reviewReminders = await this.locked(LOCKS.reviewReminders, (tx) =>
       this.reminders.run(tx, now),
     );
+    const reviewNotices = await this.locked(LOCKS.reviewNotices, (tx) =>
+      this.notices.run(tx, now),
+    );
     const screeningReminders = await this.locked(
       LOCKS.screeningReminders,
       (tx) => this.screeningReminders.run(tx, now),
@@ -126,7 +137,13 @@ export class JobsRunner
         'Screening reminders queued',
       );
     }
-    return { reviewReminders, screeningReminders, cleanup, paperAi };
+    return {
+      reviewReminders,
+      reviewNotices,
+      screeningReminders,
+      cleanup,
+      paperAi,
+    };
   }
 
   private async cleanup(tx: Tx, now: Date) {
