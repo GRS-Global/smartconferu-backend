@@ -176,7 +176,7 @@ export class PlagiarismReportResponse {
   @ApiProperty() originalName: string;
   @ApiProperty({
     description:
-      'The name it is kept under: sim_<conference>_<paper no>.pdf (similarity) or AI_<conference>_<paper no>.pdf (AI).',
+      'The name it is kept under: <conference>_<paper no>_plagiarism_similarity_report.pdf or <conference>_<paper no>_plagiarism_ai_report.pdf (AI).',
   })
   name: string;
   @ApiProperty({

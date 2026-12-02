@@ -26,15 +26,16 @@ export interface UploadedReport {
 
 const MAX_FILES = 2;
 
-/** "SmartCom 2027" -> "smartcom": the first word of the acronym, lower case, letters and digits only. */
+/** "SmartCom 2027" -> "smartcom": the first word of the acronym, lower case, letters and digits only, without the digits at its end (the year). */
 export const reportTag = (acronym: string): string =>
   acronym
     .trim()
     .split(/\s+/)[0]
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '') || 'conf';
+    .replace(/[^a-z0-9]+/g, '')
+    .replace(/\d+$/, '') || 'conf';
 
-/** The name a report is kept under: sim_smartcom_800.pdf (similarity), AI_smartcom_800.pdf (AI); anything else keeps its own name. */
+/** The name a report is kept (and downloaded) under: smartcom_800_plagiarism_similarity_report.pdf, smartcom_800_plagiarism_ai_report.pdf; anything else keeps its own name. */
 export function reportName(
   kind: ReportKind,
   acronym: string,
@@ -42,10 +43,10 @@ export function reportName(
   original: string,
 ): string {
   if (kind === 'similarity') {
-    return `sim_${reportTag(acronym)}_${paperNo}.pdf`;
+    return `${reportTag(acronym)}_${paperNo}_plagiarism_similarity_report.pdf`;
   }
   if (kind === 'ai') {
-    return `AI_${reportTag(acronym)}_${paperNo}.pdf`;
+    return `${reportTag(acronym)}_${paperNo}_plagiarism_ai_report.pdf`;
   }
   const base = original
     .replace(/[^A-Za-z0-9._ -]+/g, '_')
@@ -207,7 +208,7 @@ export class PlagiarismReportsService {
       const { reading, problem } = readings[i];
       const kind = reading?.kind ?? 'unknown';
       let name = reportName(kind, info.acronym, paper.paperNo, f.originalname);
-      // Two reports of one kind in the same go keep apart: sim_smartcom_800_2.pdf.
+      // Two reports of one kind in the same go keep apart: smartcom_800_plagiarism_similarity_report_2.pdf.
       const stem = name.replace(/.pdf$/i, '');
       for (let n = 2; used.has(name); n++) {
         name = `${stem}_${n}.pdf`;

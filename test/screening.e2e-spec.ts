@@ -580,13 +580,13 @@ describe('Paper files, screening settings and AI mode', () => {
       const [ai, sim] = res.body.reports;
       expect(ai).toMatchObject({
         kind: 'ai',
-        name: 'AI_icx_1.pdf',
+        name: 'icx_1_plagiarism_ai_report.pdf',
         percent: null,
         display: '*%',
       });
       expect(sim).toMatchObject({
         kind: 'similarity',
-        name: 'sim_icx_1.pdf',
+        name: 'icx_1_plagiarism_similarity_report.pdf',
         percent: 18,
         display: '18%',
       });
@@ -634,8 +634,8 @@ describe('Paper files, screening settings and AI mode', () => {
         [similarity(), 'y.pdf'],
       ]).expect(201);
       expect(two.body.reports.map((r: { name: string }) => r.name)).toEqual([
-        'sim_icx_1.pdf',
-        'sim_icx_1_2.pdf',
+        'icx_1_plagiarism_similarity_report.pdf',
+        'icx_1_plagiarism_similarity_report_2.pdf',
       ]);
       const other = await send(chair.token, submissionId, [
         [textPdf(['A paper about graphs.']), 'My report.pdf'],
