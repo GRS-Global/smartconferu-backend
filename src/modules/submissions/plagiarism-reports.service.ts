@@ -14,6 +14,7 @@ import { Logger } from '@nestjs/common';
 import {
   type ReportKind,
   type ReportReading,
+  inspectReportPdf,
   readReportPdf,
 } from './screening/ithenticate-report.js';
 import { SubmissionsRepository } from './submissions.repository.js';
@@ -113,7 +114,8 @@ export class PlagiarismReportsService {
           { err: error, path },
           'Stored report could not be read',
         );
-        problem = 'The PDF could not be read. Is it a scanned image?';
+        problem =
+          "This file can't be opened: it is damaged, empty or a scanned picture. Upload the report again.";
       }
       const kind = reading?.kind ?? 'unknown';
       out.push({
@@ -185,22 +187,43 @@ export class PlagiarismReportsService {
     const paper = bundle.submission;
 
     // The reports are read together (each only for its first pages), so two files cost about one.
-    const readings: Array<{ reading: ReportReading | null; problem: string }> =
-      await Promise.all(
-        files.map(async (f) => {
-          try {
-            return {
-              reading: await readReportPdf(new Uint8Array(f.buffer)),
-              problem: '',
-            };
-          } catch {
-            return {
-              reading: null,
-              problem: 'The PDF could not be read. Is it a scanned image?',
-            };
-          }
-        }),
+    // A report that cannot be opened, or is blank, is refused before anything is stored: the chair is told which file and what to do.
+    const inspected = await Promise.all(
+      files.map(async (f) => {
+        try {
+          return {
+            ...(await inspectReportPdf(new Uint8Array(f.buffer))),
+            damaged: false,
+          };
+        } catch (error) {
+          this.logger.warn(
+            { err: error, file: f.originalname },
+            'Report PDF could not be opened',
+          );
+          return { reading: null, blank: false, damaged: true };
+        }
+      }),
+    );
+    const refused = files.flatMap((f, i) => {
+      if (inspected[i].damaged) {
+        return [
+          `"${f.originalname}" can't be opened: the file is damaged or incomplete.`,
+        ];
+      }
+      if (inspected[i].blank) {
+        return [
+          `"${f.originalname}" is blank: there is no text in it (an empty PDF or a scanned picture).`,
+        ];
+      }
+      return [];
+    });
+    if (refused.length > 0) {
+      throw AppException.validation(
+        `${refused.join(' ')} Nothing was uploaded. Download the report again from iThenticate and upload the new file.`,
       );
+    }
+    const readings: Array<{ reading: ReportReading | null; problem: string }> =
+      inspected.map((r) => ({ reading: r.reading, problem: '' }));
 
     const used = new Set<string>();
     const out: PlagiarismReportsResponse['reports'] = [];

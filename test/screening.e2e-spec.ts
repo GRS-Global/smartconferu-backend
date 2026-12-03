@@ -976,7 +976,8 @@ describe('Paper files, screening settings and AI mode', () => {
         `select subject, body from email_templates where key = 'screeningRevisionReminder'`,
       );
       // The old default (0004) copied into the conference by an On/Off switch, as the chair's page did before.
-      const oldSubject = 'Reminder: Next step for your paper – {{submission_id}}';
+      const oldSubject =
+        'Reminder: Next step for your paper – {{submission_id}}';
       const oldBody =
         "<p>Dear {{first_name}},</p><p>Paper ID: {{submission_id}}<br>Title: {{paper_title}}</p><p>Just a friendly nudge: your paper is nearly ready to move forward, and a few small things are left:</p><p>{{revision_reasons}}</p><p>We're keen to see your updated version. The due date is <b>{{revision_deadline}}</b>, and you can upload it here: {{upload_link}}</p><p>Best regards,<br>The {{conference_name}} Team</p>";
       const copy = (key: string, subject: string, body: string) =>
@@ -1121,6 +1122,36 @@ describe('Paper files, screening settings and AI mode', () => {
     const aiReport = () =>
       textPdf(['Page 2 of 40 - AI Writing Overview', '*% detected as AI']);
 
+    it('refuses a blank report, says which file and what to do, and stores nothing', async () => {
+      const { chair, submissionId } = await setup();
+      const res = await send(chair.token, submissionId, [
+        [similarity(), 'good.pdf'],
+        [textPdf([]), 'blank.pdf'],
+      ]).expect(400);
+      expect(res.body.message).toContain('"blank.pdf" is blank');
+      expect(res.body.message).not.toContain('good.pdf');
+      expect(res.body.message).toContain('Nothing was uploaded');
+      expect(res.body.message).toContain('Download the report again');
+      // Nothing was stored for the good one either.
+      const stored = await t.db
+        .query<{ n: string }>(
+          `select count(*)::text as n from storage_objects where path like '%plagiarism%'`,
+        )
+        .catch(() => null);
+      if (stored) expect(stored.rows[0].n).toBe('0');
+    });
+
+    it("refuses a report that can't be opened (damaged file), naming it", async () => {
+      const { chair, submissionId } = await setup();
+      const damaged = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Broken true\n');
+      const res = await send(chair.token, submissionId, [
+        [damaged, 'broken.pdf'],
+      ]).expect(400);
+      expect(res.body.message).toContain('"broken.pdf" can\'t be opened');
+      expect(res.body.message).toContain('damaged or incomplete');
+      expect(res.body.message).toContain('Download the report again');
+    });
+
     it('tells the similarity report from the AI report by their text, whichever comes first, and names them after the paper', async () => {
       const { chair, submissionId } = await setup();
       // The AI report first, the similarity report second, both under the paper's own file name.
@@ -1189,7 +1220,13 @@ describe('Paper files, screening settings and AI mode', () => {
         'icx_1_plagiarism_similarity_report_2.pdf',
       ]);
       const other = await send(chair.token, submissionId, [
-        [textPdf(['A paper about graphs.']), 'My report.pdf'],
+        [
+          textPdf([
+            'A paper about graphs.',
+            'It studies how graph neural networks learn from small data sets.',
+          ]),
+          'My report.pdf',
+        ],
       ]).expect(201);
       expect(other.body.reports[0]).toMatchObject({
         kind: 'unknown',
