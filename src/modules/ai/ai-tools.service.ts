@@ -49,6 +49,34 @@ export const sentenceCount = (text: string) =>
     text.split('\n').filter((l) => /^\s*[-•*]\s+\S/.test(l)).length,
   );
 
+/**
+ * The review speaks as "we", never "I": the model is told so, and this turns any "I" that slipped through into "we"
+ * (I'm → we're, I am → we are, my → our, me → us). "Type I error", "Phase I" and the like are left alone.
+ */
+export const weVoice = (text: string): string =>
+  text
+    .replace(/\bI['’]m\b/g, "we're")
+    .replace(/\bI['’]ve\b/g, "we've")
+    .replace(/\bI['’]d\b/g, "we'd")
+    .replace(/\bI['’]ll\b/g, "we'll")
+    .replace(/\bI am\b/g, 'we are')
+    .replace(/\bI was\b/g, 'we were')
+    .replace(
+      /(?<!\b(?:Type|Phase|Part|Section|Table|Figure|Class|Level|Stage|Group|Appendix|Chapter|Step|Case|Aim|Hypothesis|Model|Test|World War)\s)\bI\b(?=\s+[a-z])/g,
+      'we',
+    )
+    .replace(/\bmyself\b/g, 'ourselves')
+    .replace(/\bMyself\b/g, 'Ourselves')
+    .replace(/\bmy\b/g, 'our')
+    .replace(/\bMy\b/g, 'Our')
+    .replace(/\bme\b/g, 'us')
+    .replace(/\bMe\b/g, 'Us')
+    // A sentence, bullet or heading that now starts with "we" gets its capital.
+    .replace(
+      /(^\s*•\s+|\n\s*•\s+|^|[.!?]\s+)we\b/g,
+      (_m, lead: string) => `${lead}We`,
+    );
+
 /** Bullet lines of a version always start with "• ", whichever marker the model used ("- ", "* "). */
 export const bulletsOf = (text: string) =>
   text
@@ -325,6 +353,7 @@ const REVIEW_SYSTEM = [
   "- Rewrite unclear sentences into clear, concise, logically ordered academic language, keeping the reviewer's meaning.",
   '- Keep the tone professional, constructive, respectful and objective.',
   '- Write in the language of the original review.',
+  '- Write in the first person PLURAL: the review speaks as "we" ("our", "us", "ourselves"). Never use "I", "I\'m", "I\'ve", "me", "my" or "myself": where the reviewer wrote "I", write "we" ("I recognise" → "We recognise", "my concern" → "our concern"), with the verb agreeing ("we are", "we were").',
   '',
   'Never:',
   "- Change the reviewer's conclusions, ratings, recommendation, confidence or overall assessment of the paper. Soften or harshen nothing beyond tone.",
@@ -675,7 +704,7 @@ export class AiToolsService {
         style: (VERSION_STYLES as readonly string[]).includes(v.style)
           ? v.style
           : 'Polished',
-        text: bulletsOf(v.text.trim()),
+        text: bulletsOf(weVoice(v.text.trim())),
       }));
     if (versions.length === 0) {
       throw this.ai.failure(feature, new SyntaxError('no versions'));
