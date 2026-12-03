@@ -44,6 +44,8 @@ const HISTORY_TURNS = 6;
 const HISTORY_ITEM_LIMIT = 1500;
 /** Papers prepared per background run (each costs a few cents and up to a minute). */
 const BACKLOG_PER_RUN = 5;
+/** Papers moved to the current embedding model per background run (embeddings only, a few seconds each). */
+const REFRESH_PER_RUN = 50;
 
 const DIGEST_SCHEMA = {
   type: 'object',
@@ -107,6 +109,8 @@ interface Digest {
 
 export interface IngestResult {
   skipped?: boolean;
+  /** The stored chunks were embedded again with the current model; the digest was kept. */
+  refreshed?: boolean;
   chunks?: number;
   digest?: boolean;
   fileId: string;
@@ -190,10 +194,17 @@ export class PaperRagService {
     });
   }
 
-  /** Background job: papers whose latest version isn't prepared yet (a few per run). */
-  async ingestBacklog(): Promise<{ prepared: number; failed: number }> {
+  /**
+   * Background job: papers whose latest version isn't prepared yet (a few per run), then papers
+   * whose chunks were embedded with an earlier model (embedded again from their stored text).
+   */
+  async ingestBacklog(): Promise<{
+    prepared: number;
+    refreshed: number;
+    failed: number;
+  }> {
     if (!this.ai.configured || !this.ai.canEmbed) {
-      return { prepared: 0, failed: 0 };
+      return { prepared: 0, refreshed: 0, failed: 0 };
     }
     const latest = this.database.db
       .selectDistinctOn([submissionFiles.submissionId], {
@@ -244,7 +255,89 @@ export class PaperRagService {
         );
       }
     }
-    return { prepared, failed };
+    // Every paper, whatever its conference's state: it costs only embeddings, and a chat on it
+    // must not wait for the move.
+    const stale = await this.database.db
+      .selectDistinct({ submissionId: paperChunks.submissionId })
+      .from(paperChunks)
+      .where(ne(paperChunks.embeddingModel, EMBED_MODEL))
+      .limit(REFRESH_PER_RUN);
+    let refreshed = 0;
+    for (const { submissionId } of stale) {
+      try {
+        await this.refresh(submissionId, null);
+        refreshed += 1;
+      } catch (error) {
+        failed += 1;
+        this.logger.warn(
+          { err: error, submissionId },
+          'Paper not moved to the current embedding model',
+        );
+      }
+    }
+    return { prepared, refreshed, failed };
+  }
+
+  /**
+   * Embeds a paper's stored chunks again with the current model (after a model change): the same
+   * text as when it was prepared, no PDF read and no new digest. Returns the number of chunks.
+   */
+  private async refresh(
+    submissionId: string,
+    userId: string | null,
+  ): Promise<number> {
+    const db = this.database.db;
+    const rows = await db
+      .select({
+        id: paperChunks.id,
+        section: paperChunks.section,
+        content: paperChunks.content,
+      })
+      .from(paperChunks)
+      .where(
+        and(
+          eq(paperChunks.submissionId, submissionId),
+          ne(paperChunks.embeddingModel, EMBED_MODEL),
+        ),
+      )
+      .orderBy(asc(paperChunks.chunkIndex));
+    if (!rows.length) {
+      return 0;
+    }
+    const [paper] = await db
+      .select({ conferenceId: submissions.conferenceId })
+      .from(submissions)
+      .where(eq(submissions.id, submissionId));
+    const usage = {
+      userId,
+      conferenceId: paper?.conferenceId ?? null,
+      submissionId,
+      feature: 'paper_ingest',
+      provider: 'voyage' as const,
+      model: EMBED_MODEL,
+    };
+    let embedded: { vectors: number[][]; tokens: number };
+    try {
+      embedded = await this.ai.embed(
+        rows.map((c) => `${c.section ?? ''}\n${c.content}`),
+        'document',
+      );
+    } catch (error) {
+      await this.ai.record({ ...usage, status: 'error' });
+      throw error;
+    }
+    await this.ai.record({ ...usage, inputTokens: embedded.tokens });
+    // All of the paper's chunks change together, so a search never mixes two models. A row a new
+    // version replaced meanwhile is simply not found.
+    await this.database.transaction(async (tx) => {
+      for (const [i, row] of rows.entries()) {
+        await tx
+          .update(paperChunks)
+          .set({ embedding: embedded.vectors[i], embeddingModel: EMBED_MODEL })
+          .where(eq(paperChunks.id, row.id));
+      }
+    });
+    return rows.length;
   }
 
   private async ingest(
@@ -293,7 +386,10 @@ export class PaperRagService {
         .from(paperDigests)
         .where(eq(paperDigests.submissionId, submissionId));
       const [chunks] = await db
-        .select({ n: sql<number>`count(*)::int` })
+        .select({
+          n: sql<number>`count(*)::int`,
+          stale: sql<number>`(count(*) filter (where ${paperChunks.embeddingModel} <> ${EMBED_MODEL}))::int`,
+        })
         .from(paperChunks)
         .where(
           and(
@@ -302,7 +398,12 @@ export class PaperRagService {
           ),
         );
       if (digest?.fileId === file.id && (chunks?.n ?? 0) > 0) {
-        return { skipped: true, fileId: file.id };
+        if (!chunks?.stale) {
+          return { skipped: true, fileId: file.id };
+        }
+        // Prepared with an earlier embedding model: only the embeddings are made again.
+        await this.refresh(submissionId, userId);
+        return { refreshed: true, chunks: chunks.n, fileId: file.id };
       }
     }
 
@@ -648,7 +749,10 @@ export class PaperRagService {
       feature: 'paper_chat',
     };
     const [count] = await db
-      .select({ n: sql<number>`count(*)::int` })
+      .select({
+        n: sql<number>`count(*)::int`,
+        stale: sql<number>`(count(*) filter (where ${paperChunks.embeddingModel} <> ${EMBED_MODEL}))::int`,
+      })
       .from(paperChunks)
       .where(eq(paperChunks.submissionId, submissionId));
     if (!count?.n) {
@@ -656,6 +760,15 @@ export class PaperRagService {
       throw notReady(
         'This paper is still being prepared for AI. Try again in a minute.',
       );
+    }
+    if (count.stale) {
+      // Prepared before the embedding model changed: moved now (a few seconds), so the question
+      // is answered rather than refused. Its vectors can't be compared with the question's.
+      try {
+        await this.refresh(submissionId, user.id);
+      } catch (error) {
+        throw this.ai.failure(feature, error);
+      }
     }
     const [paper] = await db
       .select({ title: submissions.title })
@@ -679,7 +792,12 @@ export class PaperRagService {
         similarity: sql<number>`1 - (${distance})`,
       })
       .from(paperChunks)
-      .where(eq(paperChunks.submissionId, submissionId))
+      .where(
+        and(
+          eq(paperChunks.submissionId, submissionId),
+          eq(paperChunks.embeddingModel, EMBED_MODEL),
+        ),
+      )
       .orderBy(distance)
       .limit(CHAT_CHUNKS);
     // In paper order, which reads more naturally than similarity order.

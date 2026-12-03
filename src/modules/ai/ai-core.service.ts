@@ -6,16 +6,25 @@ import { DatabaseService } from '../../core/database/database.service.js';
 import { aiUsage } from '../../core/database/schema/index.js';
 import { AppException, ErrorCode } from '../../core/errors/app.exception.js';
 
-export const EMBED_MODEL = 'voyage-3.5';
+/**
+ * The embedding model. Its vectors can only be compared with vectors from the same model, so
+ * paper_chunks.embedding_model says which made each row: chunks from an earlier model are embedded
+ * again from their stored text (PaperRagService.refresh), never mixed into a search.
+ */
+export const EMBED_MODEL = 'voyage-4';
 export const EMBED_DIMENSIONS = 1024; // vector(1024) in paper_chunks
 const EMBED_BATCH = 64;
+/** Waits before each retry when Voyage is busy (429) or failing (5xx): about 30 s in all. */
+export const EMBED_RETRY_MS = [1000, 2000, 4000, 8000, 15000];
 
 /**
- * USD per million tokens, for ai_usage.cost_usd. A cached read costs 0.1× input, a cache write
- * 1.25× (prompt caching). Check the providers' pricing pages when they change.
+ * USD per million tokens, for ai_usage.cost_usd: the list price, before any free tokens on the
+ * account. A cached read costs 0.1× input, a cache write 1.25× (prompt caching). Check the
+ * providers' pricing pages when they change.
  */
 export const PRICES: Record<string, { input: number; output: number }> = {
   [EMBED_MODEL]: { input: 0.06, output: 0 },
+  'voyage-3.5': { input: 0.06, output: 0 },
   'claude-haiku-5-5': { input: 0.1, output: 0.5 },
   'claude-sonnet-5-5': { input: 2, output: 10 },
   'claude-opus-5-5': { input: 4, output: 20 },
@@ -86,6 +95,8 @@ export class AiCoreService {
   private readonly anthropic: Anthropic | null;
   private readonly voyageKey: string | null;
   private readonly voyageUrl: string;
+  /** The waits between retries; tests shorten them. */
+  retryMs: readonly number[] = EMBED_RETRY_MS;
 
   constructor(
     private readonly database: DatabaseService,
@@ -126,7 +137,11 @@ export class AiCoreService {
     return this.anthropic;
   }
 
-  /** Embeddings from Voyage AI. inputType "document" for paper chunks, "query" for a question. */
+  /**
+   * Embeddings from Voyage AI. inputType "document" for paper chunks, "query" for a question.
+   * A busy (429) or failing (5xx, network) Voyage is asked again after a growing wait; when it is
+   * still busy, 429 RATE_LIMITED.
+   */
   async embed(
     texts: readonly string[],
     inputType: 'document' | 'query',
@@ -141,37 +156,87 @@ export class AiCoreService {
     const vectors: number[][] = [];
     let tokens = 0;
     for (let i = 0; i < texts.length; i += EMBED_BATCH) {
-      const res = await fetch(this.voyageUrl, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${this.voyageKey}`,
-        },
-        body: JSON.stringify({
-          input: texts.slice(i, i + EMBED_BATCH),
-          model: EMBED_MODEL,
-          input_type: inputType,
-          output_dimension: EMBED_DIMENSIONS,
-        }),
-      });
-      const body = (await res.json().catch(() => ({}))) as {
-        data?: { index: number; embedding: number[] }[];
-        usage?: { total_tokens?: number };
-        detail?: string;
-      };
-      if (!res.ok || !body.data) {
-        throw new AppException(
-          HttpStatus.BAD_GATEWAY,
-          ErrorCode.AI_FAILED,
-          `Voyage AI: ${body.detail ?? `error ${res.status}`}`,
-        );
-      }
+      const body = await this.embedBatch(
+        texts.slice(i, i + EMBED_BATCH),
+        inputType,
+      );
       for (const d of [...body.data].sort((a, b) => a.index - b.index)) {
         vectors.push(d.embedding);
       }
       tokens += body.usage?.total_tokens ?? 0;
     }
     return { vectors, tokens };
+  }
+
+  private async embedBatch(
+    input: string[],
+    inputType: 'document' | 'query',
+  ): Promise<{
+    data: { index: number; embedding: number[] }[];
+    usage?: { total_tokens?: number };
+  }> {
+    for (let attempt = 0; ; attempt += 1) {
+      const last = attempt >= this.retryMs.length;
+      let status = 0;
+      let detail: string | undefined;
+      try {
+        const res = await fetch(this.voyageUrl, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${this.voyageKey}`,
+          },
+          body: JSON.stringify({
+            input,
+            model: EMBED_MODEL,
+            input_type: inputType,
+            output_dimension: EMBED_DIMENSIONS,
+          }),
+        });
+        const body = (await res.json().catch(() => ({}))) as {
+          data?: { index: number; embedding: number[] }[];
+          usage?: { total_tokens?: number };
+          detail?: string;
+        };
+        if (res.ok && body.data) {
+          return { data: body.data, usage: body.usage };
+        }
+        status = res.status;
+        detail = body.detail;
+      } catch (error) {
+        // Network failure: retried like a 5xx.
+        if (last) {
+          this.logger.error({ err: error }, 'Voyage AI unreachable');
+          throw new AppException(
+            HttpStatus.BAD_GATEWAY,
+            ErrorCode.AI_FAILED,
+            'Could not reach Voyage AI.',
+          );
+        }
+      }
+      const retryable = status === 0 || status === 429 || status >= 500;
+      if (!retryable || last) {
+        if (status === 429) {
+          throw new AppException(
+            HttpStatus.TOO_MANY_REQUESTS,
+            ErrorCode.RATE_LIMITED,
+            'Paper AI is busy — try again in a minute.',
+          );
+        }
+        throw new AppException(
+          HttpStatus.BAD_GATEWAY,
+          ErrorCode.AI_FAILED,
+          `Voyage AI: ${detail ?? `error ${status}`}`,
+        );
+      }
+      // Jittered, so several waiting calls don't all come back at once.
+      const wait = this.retryMs[attempt] * (0.75 + Math.random() * 0.5);
+      this.logger.warn(
+        { status, attempt: attempt + 1, waitMs: Math.round(wait) },
+        'Voyage AI busy, retrying',
+      );
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
   }
 
   /** One ai_usage row. Never fails the request: a row that can't be written is only logged. */

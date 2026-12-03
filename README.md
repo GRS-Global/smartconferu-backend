@@ -592,6 +592,13 @@ Claude through the official SDK (`ANTHROPIC_API_KEY`), Voyage AI embeddings for 
   text → section chunks → embeddings in `paper_chunks` (pgvector) → a Haiku digest in
   `paper_digests`. The jobs runner prepares any paper missed. `POST /submissions/{id}/ai/chat`
   (chairs and assigned reviewers) answers from the digest and the 5 closest chunks.
+- **Embedding model:** `voyage-4` (1024 dimensions; `EMBED_MODEL` in `ai-core.service.ts`).
+  Vectors of two models can't be compared, so each chunk stores its `embedding_model` and a
+  search uses only chunks of the current one. Chunks from an earlier model (voyage-3.5) are
+  embedded again from their stored text, keeping the digest (no PDF read, no Claude call): by
+  the jobs runner (50 papers a run, `paperAi.refreshed`), by "prepare" on that paper, or
+  before answering a question on it. A busy Voyage (429) or a 5xx is retried after 1, 2, 4,
+  8 and 15 s; still busy, the route answers 429 `RATE_LIMITED`.
 - Tests point `ANTHROPIC_BASE_URL` / `VOYAGE_BASE_URL` at a fake server (`test/support/fake-ai.ts`).
 
 ## Background jobs (modules/jobs)

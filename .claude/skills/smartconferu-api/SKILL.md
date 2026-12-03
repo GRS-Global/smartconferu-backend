@@ -120,7 +120,7 @@ Current jobs: review reminders, cleanup of expired tokens and sessions, and the 
 `ai_usage` and maps provider failures to `AI_FAILED` with a user-facing message. Models:
 `claude-haiku-5-5` (form fill, screening, digest, chat, review enhance), `claude-sonnet-5-5`
 (topics), `claude-opus-5-5` (website reader, with the server-side fallback beta). Structured
-output uses `output_config.format` json_schema. Embeddings use voyage-3.5 (1024 dims) with
+output uses `output_config.format` json_schema. Embeddings use voyage-4 (1024 dims; older chunks are re-embedded, see README) with
 pgvector cosine distance. Load the `claude-api` skill before changing Claude calls. Website
 fetching is SSRF-safe (`website-reader.ts`); keep it that way.
 

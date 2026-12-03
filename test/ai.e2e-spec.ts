@@ -1,4 +1,5 @@
 import request from 'supertest';
+import { AiCoreService } from '../src/modules/ai/ai-core.service.js';
 import { FakeAi, textPdf } from './support/fake-ai.js';
 import {
   createTestApp,
@@ -18,6 +19,8 @@ describe('AI features (against a fake Claude and Voyage)', () => {
       VOYAGE_API_KEY: 'test-key',
       VOYAGE_BASE_URL: url,
     });
+    // Retries after a 429 wait milliseconds here, not seconds.
+    t.app.get(AiCoreService).retryMs = [5, 5, 5];
   });
   afterAll(async () => {
     await t.close();
@@ -27,6 +30,7 @@ describe('AI features (against a fake Claude and Voyage)', () => {
     await t.reset();
     fake.calls.length = 0;
     fake.refuse = false;
+    fake.embedBusy = 0;
     fake.answer = () => ({});
   });
 
@@ -395,13 +399,122 @@ describe('AI features (against a fake Claude and Voyage)', () => {
     const { submissionId } = await paperWithPdf();
     fake.answer = () => digest;
     const run = await t.runJobs();
-    expect(run.paperAi).toEqual({ prepared: 1, failed: 0 });
+    expect(run.paperAi).toEqual({ prepared: 1, refreshed: 0, failed: 0 });
     const rows = await t.db.query(
       'select 1 from paper_digests where submission_id = $1',
       [submissionId],
     );
     expect(rows.rows).toHaveLength(1);
-    expect((await t.runJobs()).paperAi).toEqual({ prepared: 0, failed: 0 });
+    expect((await t.runJobs()).paperAi).toEqual({
+      prepared: 0,
+      refreshed: 0,
+      failed: 0,
+    });
+  });
+
+  it('embeds with voyage-4 and waits out a busy Voyage (429) before giving up', async () => {
+    const { chair, submissionId } = await paperWithPdf();
+    fake.answer = () => digest;
+    fake.embedBusy = 2;
+    await as(chair.token)
+      .post(`/submissions/${submissionId}/ai/ingest`)
+      .expect(200);
+    const sent = fake.embeddings();
+    expect(sent).toHaveLength(3); // two 429s, then the answer
+    expect(sent.at(-1)).toMatchObject({
+      model: 'voyage-4',
+      input_type: 'document',
+      output_dimension: 1024,
+    });
+    const models = await t.db.query<{ embedding_model: string }>(
+      'select distinct embedding_model from paper_chunks where submission_id = $1',
+      [submissionId],
+    );
+    expect(models.rows).toEqual([{ embedding_model: 'voyage-4' }]);
+
+    // Still busy after every retry: 429 for the app to show, not a broken paper.
+    fake.embedBusy = 10;
+    fake.answer = () => 'unused';
+    const busy = await as(chair.token)
+      .post(`/submissions/${submissionId}/ai/chat`, { question: 'Which data?' })
+      .expect(429);
+    expect(busy.body.code).toBe('RATE_LIMITED');
+  });
+
+  it('moves papers prepared with voyage-3.5 to voyage-4 from their stored text, keeping the summary', async () => {
+    const old = async (acronym: string) => {
+      const p = await paperWithPdf(acronym);
+      fake.answer = () => digest;
+      await as(p.chair.token)
+        .post(`/submissions/${p.submissionId}/ai/ingest`)
+        .expect(200);
+      // As it was stored before the switch.
+      await t.db.query(
+        "update paper_chunks set embedding_model = 'voyage-3.5', embedding = array_fill(0.5::real, array[1024])::vector where submission_id = $1",
+        [p.submissionId],
+      );
+      return p;
+    };
+    const model = async (submissionId: string) =>
+      (
+        await t.db.query<{ embedding_model: string; n: number }>(
+          'select embedding_model, count(*)::int as n from paper_chunks where submission_id = $1 group by 1',
+          [submissionId],
+        )
+      ).rows;
+    const a = await old('OLDA 2027');
+    const b = await old('OLDB 2027');
+    const c = await old('OLDC 2027');
+    const chunksOf = (await model(a.submissionId))[0].n;
+    const claudeCalls = fake.messages().length;
+    fake.calls.length = 0;
+
+    // The background job moves them: embeddings only, no PDF read again, no new summary.
+    const run = await t.runJobs();
+    expect(run.paperAi).toEqual({ prepared: 0, refreshed: 3, failed: 0 });
+    expect(await model(a.submissionId)).toEqual([
+      { embedding_model: 'voyage-4', n: chunksOf },
+    ]);
+    expect(fake.messages()).toHaveLength(0);
+    expect(fake.embeddings().every((e) => e.model === 'voyage-4')).toBe(true);
+    expect(claudeCalls).toBeGreaterThan(0);
+    expect((await t.runJobs()).paperAi).toEqual({
+      prepared: 0,
+      refreshed: 0,
+      failed: 0,
+    });
+
+    // A question on a paper not moved yet moves it first, then answers from the right chunks.
+    await t.db.query(
+      "update paper_chunks set embedding_model = 'voyage-3.5' where submission_id = $1",
+      [b.submissionId],
+    );
+    fake.answer = () => 'It uses CATH data [2. Method].';
+    const answer = await as(b.chair.token)
+      .post(`/submissions/${b.submissionId}/ai/chat`, {
+        question: 'Which data is the model trained on?',
+      })
+      .expect(200);
+    expect(answer.body.answer).toBe('It uses CATH data [2. Method].');
+    expect(answer.body.sources[0]).toMatchObject({ section: '2. Method' });
+    expect((await model(b.submissionId))[0].embedding_model).toBe('voyage-4');
+
+    // "Prepare for AI" on an old paper only embeds again; the summary stays.
+    await t.db.query(
+      "update paper_chunks set embedding_model = 'voyage-3.5' where submission_id = $1",
+      [c.submissionId],
+    );
+    fake.calls.length = 0;
+    const again = await as(c.chair.token)
+      .post(`/submissions/${c.submissionId}/ai/ingest`)
+      .expect(200);
+    expect(again.body).toMatchObject({ refreshed: true });
+    expect(fake.messages()).toHaveLength(0);
+    expect((await model(c.submissionId))[0].embedding_model).toBe('voyage-4');
+    const skipped = await as(c.chair.token)
+      .post(`/submissions/${c.submissionId}/ai/ingest`)
+      .expect(200);
+    expect(skipped.body.skipped).toBe(true);
   });
 
   it('refuses to read websites on private addresses', async () => {

@@ -17,6 +17,8 @@ export class FakeAi {
   answer: (body: Record<string, unknown>) => unknown = () => ({});
   /** Answer with stop_reason "refusal" instead. */
   refuse = false;
+  /** The next this-many embedding calls answer 429 (Voyage's rate limit). */
+  embedBusy = 0;
   private server?: Server;
 
   async start(): Promise<string> {
@@ -26,6 +28,16 @@ export class FakeAi {
         this.calls.push({ path, body });
         res.setHeader('content-type', 'application/json');
         if (path.endsWith('/v1/embeddings')) {
+          if (this.embedBusy > 0) {
+            this.embedBusy -= 1;
+            res.statusCode = 429;
+            res.end(
+              JSON.stringify({
+                detail: 'You have exceeded your TPM rate limit.',
+              }),
+            );
+            return;
+          }
           const input = body.input as string[];
           res.end(
             JSON.stringify({
@@ -62,6 +74,13 @@ export class FakeAi {
       this.server!.listen(0, '127.0.0.1', resolve),
     );
     return `http://127.0.0.1:${(this.server!.address() as AddressInfo).port}`;
+  }
+
+  /** The embedding requests so far. */
+  embeddings(): Record<string, unknown>[] {
+    return this.calls
+      .filter((c) => c.path.endsWith('/v1/embeddings'))
+      .map((c) => c.body);
   }
 
   /** The Claude requests so far (not the embeddings). */

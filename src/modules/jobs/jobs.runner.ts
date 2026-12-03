@@ -44,7 +44,8 @@ export interface JobsResult {
   screeningReminders: ScreeningReminderRun | null;
   cleanup: { authTokens: number; sessions: number } | null;
   /** Papers prepared for AI that weren't yet (none when AI isn't set up). */
-  paperAi: { prepared: number; failed: number };
+  /** Papers prepared for AI; refreshed: moved to the current embedding model. */
+  paperAi: { prepared: number; refreshed: number; failed: number };
 }
 
 /**
