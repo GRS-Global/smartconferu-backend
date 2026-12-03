@@ -92,6 +92,16 @@ export class UpdateMeDto {
   details?: Record<string, unknown>;
 }
 
+/** The time zone of the device the user is on (the browser's `Intl.DateTimeFormat().resolvedOptions().timeZone`). */
+export class TimeZoneDto {
+  @ApiProperty({ example: 'Asia/Kolkata', maxLength: 64 })
+  @Transform(trim)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(64)
+  timeZone: string;
+}
+
 export class AcceptTermsDto {
   @ApiProperty({ example: '2026-10-01' })
   @IsString()

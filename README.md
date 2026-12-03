@@ -207,6 +207,9 @@ How it works:
   (`/auth/email/change`) or connects to the account that owns it (`/auth/account/merge`).
 - **Terms of Service:** register requires `termsVersion`; the API stores the version and time on
   the account (`users.terms_accepted_at`). `POST /me/terms` records a later acceptance.
+- **Time zone:** `PUT /me/time-zone {timeZone: "Asia/Kolkata"}` (204; 422 for an unknown IANA
+  name) saves the zone of the device the user is on; the app sends it when a session starts.
+  Emails timed to someone's morning use it first (see screening reminders).
 
 ## Conferences, CFP and team (modules/conferences)
 
@@ -310,6 +313,20 @@ How it works:
   plagiarism step only after a passed initial check); a decision the chair sets is marked
   `chairSet`. `POST …/notify` emails the authors the correction, revision or rejection.
   `POST /submissions/{id}/decision` records a decision or a stage (e.g. "Plagiarism clear").
+- **Automatic screening reminders** (jobs runner, `screening/screening-reminders.service.ts`):
+  the "reminder" and "last chance" emails, the set number of days before the deadline the
+  chair gave. Each author gets them at **8:00 in their own time zone** (the first hourly run
+  after it), counting days on their own calendar. The zone, best first
+  (`ScreeningNoticeService.recipientZones`, `core/time/time-zones.ts`): the zone of the
+  device they last used the app on (`users.time_zone`, sent by the app with
+  `PUT /me/time-zone` when a session starts: where they really are), their profile country
+  (refined by their affiliation's city when it is the same country), their affiliation's
+  city and country on the paper (a city, state or province picks the zone in countries that
+  span several), else the conference's time zone. No author gets a reminder for a paper twice
+  within 20 hours (counting emails only logged in test mode); the bell rings once per reminder.
+- **Submitted on the authors' behalf:** the chair who submitted is not one of the authors. The
+  paper's author emails and bells go to the corresponding authors (and accounts listed as
+  authors), never to that chair.
 - **Not yet:** sending decisions to authors (the decisions module).
 
 ### AI mode (automatic initial check)

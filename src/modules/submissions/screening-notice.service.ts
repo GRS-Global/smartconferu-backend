@@ -16,11 +16,20 @@ import {
 } from './submissions.repository.js';
 import { SubmissionsService } from './submissions.service.js';
 import { appPaths } from '../../core/http/app-paths.js';
+import {
+  countryCode,
+  isTimeZone,
+  zoneOfPlace,
+} from '../../core/time/time-zones.js';
 
 export interface ScreeningNotice {
   stage: 'correction' | 'revision' | 'reject';
   kind: 'main' | 'reminder' | 'last';
   coAuthors: boolean;
+  /** Only these authors (emails): a reminder sent at each one's own morning. */
+  only?: readonly string[];
+  /** The bell for the paper's linked accounts (default true; once per reminder, not per author). */
+  bell?: boolean;
 }
 
 /**
@@ -36,6 +45,47 @@ export class ScreeningNoticeService {
     private readonly emails: EmailQueueService,
     private readonly paperEmails: SubmissionEmailsService,
   ) {}
+
+  /**
+   * Who a screening email goes to (the submitter and the corresponding authors, never a chair who
+   * submitted for them), each with the time zone they are most likely in, best first:
+   * 1. their own device's zone, saved when they use the app (where they really are);
+   * 2. their profile country (refined by their affiliation's city when that is the same country);
+   * 3. their affiliation's city and country on this paper.
+   * null when none is known (the caller uses the conference's zone).
+   */
+  async recipientZones(
+    tx: Tx,
+    submission: SubmissionRow,
+  ): Promise<{ email: string; zone: string | null }[]> {
+    const info = (await this.submissions.conferenceInfo(
+      tx,
+      submission.conferenceId,
+    ))!;
+    const ctx = await this.papers.context(tx, null, info, submission.id);
+    const people = await this.paperEmails.authorUpdates(tx, ctx);
+    const places = await this.submissions.placesByEmail(
+      tx,
+      people.map((p) => p.email),
+    );
+    return people.map(({ email }) => {
+      const key = email.trim().toLowerCase();
+      const account = places.get(key);
+      if (account?.timeZone && isTimeZone(account.timeZone)) {
+        return { email, zone: account.timeZone };
+      }
+      const author = ctx.authors.find(
+        (a) => a.email?.trim().toLowerCase() === key,
+      );
+      const affiliation = zoneOfPlace(author?.country, author?.city);
+      const profileCode = countryCode(account?.country);
+      const zone =
+        profileCode && profileCode !== countryCode(author?.country)
+          ? zoneOfPlace(account?.country)
+          : (affiliation ?? zoneOfPlace(account?.country));
+      return { email, zone };
+    });
+  }
 
   /** `by` is the chair, or null when AI mode sends it. */
   async send(
@@ -59,26 +109,27 @@ export class ScreeningNoticeService {
     ))!;
     const ctx = await this.papers.context(tx, by, info, submission.id);
     const pid = paperId(info.acronym, submission.paperNo);
-    await this.notifications.notify(
-      tx,
-      await this.submissions.linkedUserIds(tx, submission.id),
-      {
-        kind: 'screening',
-        title:
-          { main: '', reminder: 'Reminder: ', last: 'Last chance: ' }[
-            notice.kind ?? 'main'
-          ] +
-          {
-            correction: `Correction needed: ${pid}`,
-            revision: `Revision required: ${pid}`,
-            reject: `Not accepted at screening: ${pid}`,
-          }[notice.stage],
-        body: screeningReasons(record, notice.stage).text.slice(0, 300),
-        conferenceId: info.id,
-        submissionId: submission.id,
-        link: appPaths.authorPaper(info.slug, pid),
-      },
-    );
+    if (notice.bell !== false)
+      await this.notifications.notify(
+        tx,
+        await this.submissions.linkedUserIds(tx, submission.id),
+        {
+          kind: 'screening',
+          title:
+            { main: '', reminder: 'Reminder: ', last: 'Last chance: ' }[
+              notice.kind ?? 'main'
+            ] +
+            {
+              correction: `Correction needed: ${pid}`,
+              revision: `Revision required: ${pid}`,
+              reject: `Not accepted at screening: ${pid}`,
+            }[notice.stage],
+          body: screeningReasons(record, notice.stage).text.slice(0, 300),
+          conferenceId: info.id,
+          submissionId: submission.id,
+          link: appPaths.authorPaper(info.slug, pid),
+        },
+      );
     return this.emails.enqueue(
       tx,
       'screening_notified',

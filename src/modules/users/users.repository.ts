@@ -117,6 +117,23 @@ export class UsersRepository {
       .where(eq(users.id, userId));
   }
 
+  /** Saves the user's device time zone (no write when it is unchanged). */
+  async setTimeZone(
+    tx: Executor,
+    userId: string,
+    timeZone: string,
+  ): Promise<void> {
+    await tx
+      .update(users)
+      .set({ timeZone })
+      .where(
+        and(
+          eq(users.id, userId),
+          sql`${users.timeZone} is distinct from ${timeZone}`,
+        ),
+      );
+  }
+
   listConferences(tx: Executor, userId: string) {
     return tx
       .select({

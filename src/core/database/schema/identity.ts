@@ -34,6 +34,11 @@ export const users = pgTable(
     /** When the user accepted the Terms of Service, and which version (set by the API, never by the client). */
     termsAcceptedAt: timestamptz('terms_accepted_at'),
     termsVersion: text('terms_version'),
+    /**
+     * The IANA time zone of the device the user last used the app on ("Asia/Kolkata"), sent by the
+     * app. Where they really are, so emails timed to their morning use it before any address.
+     */
+    timeZone: text('time_zone'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
-import { authoredBy } from '../../core/rbac/authorship.js';
+import { authoredBy, isOnBehalf } from '../../core/rbac/authorship.js';
 import { paperPolicyOf } from '../../core/policy/conference-policy.js';
 import type { PaperPolicy } from '../../core/rbac/access-rules.js';
 import type { Executor, Tx } from '../../core/database/database.types.js';
@@ -654,13 +654,40 @@ export class SubmissionsRepository {
       );
   }
 
-  /** Linked accounts of the paper: the submitter and co-authors with an account. */
+  /** Where people with an account are (for emails timed to their morning): their device's time zone and profile country, by lower-case email. */
+  async placesByEmail(
+    executor: Executor,
+    emails: readonly string[],
+  ): Promise<Map<string, { timeZone: string | null; country: string | null }>> {
+    const wanted = [...new Set(emails.map((e) => e.trim().toLowerCase()))];
+    if (wanted.length === 0) return new Map();
+    const rows = await executor
+      .select({
+        email: users.email,
+        timeZone: users.timeZone,
+        country: profiles.country,
+      })
+      .from(users)
+      .leftJoin(profiles, eq(profiles.id, users.id))
+      .where(inArray(sql`lower(${users.email})`, wanted));
+    return new Map(
+      rows.map((r) => [
+        (r.email ?? '').toLowerCase(),
+        { timeZone: r.timeZone, country: r.country },
+      ]),
+    );
+  }
+
+  /** Linked accounts of the paper: the submitter (not a chair who submitted it on the authors' behalf) and co-authors with an account. */
   async linkedUserIds(
     executor: Executor,
     submissionId: string,
   ): Promise<string[]> {
     const [row] = await executor
-      .select({ submitterId: submissions.submitterId })
+      .select({
+        submitterId: submissions.submitterId,
+        details: submissions.details,
+      })
       .from(submissions)
       .where(eq(submissions.id, submissionId));
     const authors = await executor
@@ -674,7 +701,8 @@ export class SubmissionsRepository {
       );
     return [
       ...new Set([
-        ...(row ? [row.submitterId] : []),
+        // A chair who submitted for the authors is not one of them.
+        ...(row && !isOnBehalf(row.details) ? [row.submitterId] : []),
         ...authors.map((a) => a.userId!),
       ]),
     ];

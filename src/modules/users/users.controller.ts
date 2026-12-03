@@ -6,9 +6,11 @@ import {
   HttpStatus,
   Patch,
   Post,
+  Put,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiNoContentResponse,
   ApiOkResponse,
   ApiOperation,
   ApiTags,
@@ -17,7 +19,11 @@ import type { AuthUser } from '../../core/auth/auth-user.js';
 import { CurrentUser } from '../../core/auth/auth.decorators.js';
 import { DashboardResponse } from './dto/dashboard.response.js';
 import { MeResponse, MyConferenceResponse } from './dto/me.response.js';
-import { AcceptTermsDto, UpdateMeDto } from './dto/update-me.dto.js';
+import {
+  AcceptTermsDto,
+  TimeZoneDto,
+  UpdateMeDto,
+} from './dto/update-me.dto.js';
 import { UsersService } from './users.service.js';
 
 @ApiTags('me')
@@ -55,6 +61,20 @@ export class UsersController {
     @Body() dto: AcceptTermsDto,
   ): Promise<MeResponse> {
     return this.users.acceptTerms(user, dto.version);
+  }
+
+  @Put('time-zone')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary:
+      "Save the time zone of the user's device (sent by the app when it opens), so emails timed to their morning reach them at the right hour",
+  })
+  @ApiNoContentResponse()
+  setTimeZone(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: TimeZoneDto,
+  ): Promise<void> {
+    return this.users.setTimeZone(user, dto.timeZone);
   }
 
   @Get('dashboard')

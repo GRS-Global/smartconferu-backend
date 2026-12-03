@@ -5,6 +5,7 @@ import type { Executor } from '../../core/database/database.types.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import { FileStorage } from '../../core/storage/file-storage.js';
 import { storagePaths } from '../../core/storage/storage-paths.js';
+import { isTimeZone } from '../../core/time/time-zones.js';
 import type { DashboardResponse } from './dto/dashboard.response.js';
 import type { MeResponse, MyConferenceResponse } from './dto/me.response.js';
 import type { UpdateMeDto } from './dto/update-me.dto.js';
@@ -83,6 +84,16 @@ export class UsersService {
   }
 
   /** Records acceptance of a Terms version (a first provider sign-in, or a newer version). */
+  /** Saves the time zone of the device the user is on (422 for a name that isn't a time zone). */
+  async setTimeZone(user: AuthUser, timeZone: string): Promise<void> {
+    if (!isTimeZone(timeZone)) {
+      throw AppException.businessRule(
+        `"${timeZone.slice(0, 64)}" is not a time zone.`,
+      );
+    }
+    await this.users.setTimeZone(this.database.db, user.id, timeZone);
+  }
+
   async acceptTerms(user: AuthUser, version: string): Promise<MeResponse> {
     return this.database.transaction(async (tx) => {
       await this.users.acceptTerms(tx, user.id, version);

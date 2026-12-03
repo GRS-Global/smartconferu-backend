@@ -7,10 +7,16 @@ import {
   submissionFiles,
   submissions,
 } from '../../../core/database/schema/index.js';
-import { offsetMinutes } from '../../reviews/reminders/review-reminders.js';
+import { localClock, offsetClock } from '../../../core/time/time-zones.js';
+import {
+  dayOf,
+  daysBetween,
+  offsetMinutes,
+} from '../../reviews/reminders/review-reminders.js';
 import { ScreeningNoticeService } from '../screening-notice.service.js';
 import { screeningConfigOf } from './screening-rules.js';
 import {
+  deadlineDay,
   planScreeningReminders,
   SCREENING_STAGES,
   screeningRemindersOf,
@@ -31,8 +37,10 @@ const REMINDER_TEMPLATES = [
   'screeningRevisionReminder',
   'screeningRevisionLastChance',
 ];
-/** Nobody gets the same reminder for the same paper twice within this many hours. */
+/** Nobody gets a reminder for the same paper twice within this many hours. */
 const ONCE_PER_HOURS = 20;
+/** The local time a reminder goes out (or the first run after it): 8:00 in the author's time zone. */
+export const SEND_AT_MINUTES = 8 * 60;
 /** Papers still being screened: nothing is sent once a paper has gone on, been decided or withdrawn. */
 const SCREENING_OUTCOMES = ['no_decision', 'upload_pending'] as const;
 
@@ -46,8 +54,13 @@ export interface ScreeningReminderRun {
  * Sends the screening reminders due today: to the authors of a paper whose Initial Check (a corrected
  * version) or Plagiarism Check (a revised version) was emailed with a deadline and who have not
  * uploaded a newer version since. Settings: Initial Check / Plagiarism pages, "reminders" (the days
- * the authors get are in the screening criteria). Safe to run every hour: a reminder already queued
- * or sent in the last 20 hours is not sent again.
+ * the authors get are in the screening criteria).
+ *
+ * Each author gets it at 8:00 in their own time zone (ScreeningNoticeService.recipientZones: their
+ * device's zone, else their country / affiliation, else the conference's), counting the days left
+ * on their own calendar. The jobs run every hour, so it goes with the first run after 8:00. Safe to
+ * run any number of times: an author who got a reminder for the paper in the last 20 hours (even one
+ * only logged, in test mode) is not sent another; the bell rings once per reminder.
  */
 @Injectable()
 export class ScreeningRemindersService {
@@ -110,20 +123,23 @@ export class ScreeningRemindersService {
         ).map((r) => [r.id, r.count]),
       );
       const earlier = await tx
-        .select({ id: emailLog.submissionId })
+        .select({ id: emailLog.submissionId, to: emailLog.toEmail })
         .from(emailLog)
         .where(
           and(
             eq(emailLog.conferenceId, conf.id),
             inArray(emailLog.templateKey, REMINDER_TEMPLATES),
-            inArray(emailLog.status, ['queued', 'sending', 'sent']),
             gt(
               emailLog.createdAt,
               new Date(now.getTime() - ONCE_PER_HOURS * 3_600_000),
             ),
           ),
         );
-      const already = new Set(earlier.map((e) => e.id));
+      /** "paper|email" already reminded; papers whose bell already rang. */
+      const already = new Set(
+        earlier.map((e) => `${e.id}|${e.to.trim().toLowerCase()}`),
+      );
+      const belled = new Set(earlier.map((e) => e.id));
       const offsetMin = offsetMinutes(
         (conf.details as Record<string, unknown>).timezone,
       );
@@ -139,31 +155,54 @@ export class ScreeningRemindersService {
             ? []
             : [{ paper, version, submissionId: paper.id, deadline }];
         });
-        const plan = planScreeningReminders({
-          now,
-          offsetMin,
-          timeline: reminders[stage],
-          items: waiting,
-        });
-        remindersDue += plan.length;
-        for (const due of plan) {
-          if (already.has(due.submissionId)) continue;
-          const item = waiting.find(
-            (w) => w.submissionId === due.submissionId,
-          )!;
-          const sent = await this.notices.send(
+        const timeline = reminders[stage];
+        const confToday = dayOf(now, offsetMin);
+        const days = [
+          ...(timeline.reminder1Enabled ? [timeline.reminder1Days] : []),
+          ...(timeline.reminder2Enabled ? [timeline.reminder2Days] : []),
+        ];
+        for (const item of waiting) {
+          // Anyone's calendar is within a day of the conference's: skip papers nowhere near a reminder.
+          const dueDay = deadlineDay(item.deadline);
+          if (!dueDay) continue;
+          const left = daysBetween(confToday, dueDay);
+          if (!days.some((d) => Math.abs(left - d) <= 1)) continue;
+
+          for (const person of await this.notices.recipientZones(
             tx,
             item.paper,
-            item.version,
-            {
-              stage: stage === 'initialCheck' ? 'correction' : 'revision',
-              kind: due.kind,
-              coAuthors: false,
-            },
-            null,
-          );
-          queued += sent.queued;
-          already.add(due.submissionId);
+          )) {
+            const clock = person.zone
+              ? localClock(now, person.zone)
+              : offsetClock(now, offsetMin);
+            if (clock.minutes < SEND_AT_MINUTES) continue;
+            const [due] = planScreeningReminders({
+              now,
+              today: clock.day,
+              timeline,
+              items: [item],
+            });
+            if (!due) continue;
+            remindersDue += 1;
+            const key = `${item.submissionId}|${person.email.trim().toLowerCase()}`;
+            if (already.has(key)) continue;
+            const sent = await this.notices.send(
+              tx,
+              item.paper,
+              item.version,
+              {
+                stage: stage === 'initialCheck' ? 'correction' : 'revision',
+                kind: due.kind,
+                coAuthors: false,
+                only: [person.email],
+                bell: !belled.has(item.submissionId),
+              },
+              null,
+            );
+            queued += sent.queued;
+            already.add(key);
+            belled.add(item.submissionId);
+          }
         }
       }
     }

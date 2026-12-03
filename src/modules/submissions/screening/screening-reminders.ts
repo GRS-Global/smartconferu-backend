@@ -7,7 +7,7 @@ import {
  * The automatic reminders to authors who were asked to send a corrected version (Initial Check) or a
  * revised one (Plagiarism Check). Like the review reminders: reminder 1 comes `reminder1Days` days
  * before the deadline the chair gave, reminder 2 `reminder2Days` days before it (0 = the last day).
- * "Today" is the conference's own day. Reminder 1 uses the "reminder" email, reminder 2 the "last
+ * "Today" is the author's own day (their time zone), and the email goes at 8:00 their time. Reminder 1 uses the "reminder" email, reminder 2 the "last
  * chance" one (the same two emails the chair can send by hand).
  */
 export interface ScreeningReminderTimeline {
@@ -88,19 +88,24 @@ export interface PlannedScreeningReminder {
   kind: 'reminder' | 'last';
 }
 
-/** The reminders due today for papers still waiting for the author's new version. */
+/**
+ * The reminders due today for papers still waiting for the author's new version. `today`: the
+ * author's own calendar day (else the day `offsetMin` ahead of UTC, the conference's).
+ */
 export function planScreeningReminders({
   now,
-  offsetMin,
+  offsetMin = 0,
+  today: day,
   timeline,
   items,
 }: {
   now: Date;
-  offsetMin: number;
+  offsetMin?: number;
+  today?: string;
   timeline: ScreeningReminderTimeline;
   items: readonly WaitingAuthor[];
 }): PlannedScreeningReminder[] {
-  const today = dayOf(now, offsetMin);
+  const today = day ?? dayOf(now, offsetMin);
   const plan: PlannedScreeningReminder[] = [];
   for (const item of items) {
     const dueDay = deadlineDay(item.deadline);

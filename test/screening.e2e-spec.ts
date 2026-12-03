@@ -352,6 +352,9 @@ describe('Paper files, screening settings and AI mode', () => {
   describe('automatic reminders to authors', () => {
     const DAY = 86_400_000;
     const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+    /** `plusDays` from today at `utc` (default 03:00 UTC = 8:30 in India, where the test author is). */
+    const at = (plusDays = 0, utc = '03:00') =>
+      new Date(`${isoDay(new Date(Date.now() + plusDays * DAY))}T${utc}:00Z`);
     const keysTo = async (email: string) =>
       (
         await t.db.query<{ template_key: string }>(
@@ -394,7 +397,7 @@ describe('Paper files, screening settings and AI mode', () => {
     it('reminds an author three days before the deadline and on its last day, once each', async () => {
       const { author } = await waitingForCorrection(3);
       // Three days left: reminder 1 (the default), once.
-      const first = await t.runJobs(new Date());
+      const first = await t.runJobs(at());
       expect(first.screeningReminders).toMatchObject({
         remindersDue: 1,
         queued: 1,
@@ -402,10 +405,10 @@ describe('Paper files, screening settings and AI mode', () => {
       expect(await keysTo(author.email)).toEqual([
         'screeningCorrectionReminder',
       ]);
-      await t.runJobs(new Date());
+      await t.runJobs(at());
       expect(await keysTo(author.email)).toHaveLength(1);
       // The last day: reminder 2, the "last chance" email.
-      await t.runJobs(new Date(Date.now() + 3 * DAY));
+      await t.runJobs(at(3));
       expect(await keysTo(author.email)).toEqual([
         'screeningCorrectionReminder',
         'screeningCorrectionLastChance',
@@ -416,7 +419,7 @@ describe('Paper files, screening settings and AI mode', () => {
       const { chair, author, conferenceId, submissionId } =
         await waitingForCorrection(5);
       // Nothing is due five days out with the defaults (3 days, last day).
-      expect((await t.runJobs(new Date())).screeningReminders).toMatchObject({
+      expect((await t.runJobs(at())).screeningReminders).toMatchObject({
         remindersDue: 0,
       });
       // Reminder 1 moved to five days before: now it is due.
@@ -434,7 +437,7 @@ describe('Paper files, screening settings and AI mode', () => {
           },
         })
         .expect(200);
-      const due = await t.runJobs(new Date());
+      const due = await t.runJobs(at());
       expect(due.screeningReminders).toMatchObject({ remindersDue: 1 });
       expect(await keysTo(author.email)).toEqual([
         'screeningCorrectionReminder',
@@ -453,7 +456,7 @@ describe('Paper files, screening settings and AI mode', () => {
           },
         })
         .expect(200);
-      expect((await t.runJobs(new Date())).screeningReminders).toMatchObject({
+      expect((await t.runJobs(at())).screeningReminders).toMatchObject({
         remindersDue: 0,
         queued: 0,
       });
@@ -467,9 +470,89 @@ describe('Paper files, screening settings and AI mode', () => {
         .upload(submissionId, pdf(), 'paper-v2.pdf')
         .expect(201);
       await t.db.query('delete from email_log');
+      expect((await t.runJobs(at(5))).screeningReminders).toMatchObject({
+        remindersDue: 0,
+      });
+    });
+
+    it("sends each author's reminder at 8:00 in their own time zone, their device's first", async () => {
+      const { author, submissionId } = await waitingForCorrection(3);
+      // A corresponding co-author with no account, at Stanford: Pacific time from the affiliation.
+      await t.db.query(
+        `insert into submission_authors (submission_id, position, name, email, affiliation, city, country, is_corresponding)
+         values ($1, 5, 'Sam Stanford', 'sam@stanford.example', 'Stanford University', 'Stanford', 'United States', true)`,
+        [submissionId],
+      );
+      const bells = async () =>
+        Number(
+          (
+            await t.db.query<{ n: number }>(
+              "select count(*)::int as n from notifications where kind = 'screening' and submission_id = $1",
+              [submissionId],
+            )
+          ).rows[0].n,
+        );
+      const before = await bells();
+
+      // 7:30 in India, the evening before in California: nobody yet.
       expect(
-        (await t.runJobs(new Date(Date.now() + 5 * DAY))).screeningReminders,
-      ).toMatchObject({ remindersDue: 0 });
+        (await t.runJobs(at(0, '02:00'))).screeningReminders,
+      ).toMatchObject({ remindersDue: 0, queued: 0 });
+      // 8:30 in India: the Indian author only.
+      expect(
+        (await t.runJobs(at(0, '03:00'))).screeningReminders,
+      ).toMatchObject({ remindersDue: 1, queued: 1 });
+      expect(await keysTo(author.email)).toEqual([
+        'screeningCorrectionReminder',
+      ]);
+      expect(await keysTo('sam@stanford.example')).toEqual([]);
+      // 9:10 in California (10:10 in summer): now Sam, and India not again.
+      await t.runJobs(at(0, '17:10'));
+      expect(await keysTo('sam@stanford.example')).toEqual([
+        'screeningCorrectionReminder',
+      ]);
+      expect(await keysTo(author.email)).toHaveLength(1);
+      // One bell for the reminder, however many authors it reached.
+      expect((await bells()) - before).toBe(1);
+
+      // The Indian author's affiliation says India, but their device says New York: their
+      // next reminder (the last day) follows the device.
+      await as(author.token)
+        .put('/me/time-zone', { timeZone: 'America/New_York' })
+        .expect(204);
+      await as(author.token)
+        .put('/me/time-zone', { timeZone: 'Mars/Base' })
+        .expect(422);
+      expect(
+        (await t.runJobs(at(3, '03:00'))).screeningReminders,
+      ).toMatchObject({ queued: 0 }); // 22:00 the day before in New York
+      await t.runJobs(at(3, '14:00')); // 9:00 or 10:00 in New York
+      expect(await keysTo(author.email)).toEqual([
+        'screeningCorrectionReminder',
+        'screeningCorrectionLastChance',
+      ]);
+    });
+
+    it("never reminds a chair who submitted the paper on the authors' behalf", async () => {
+      const { chair, author, submissionId } = await waitingForCorrection(3);
+      await t.db.query(
+        `update submissions set submitter_id = $2, details = details || '{"onBehalf": true}'::jsonb where id = $1`,
+        [submissionId, chair.id],
+      );
+      await t.db.query(
+        'update submission_authors set is_corresponding = true where submission_id = $1 and lower(email) = lower($2)',
+        [submissionId, author.email],
+      );
+      await t.runJobs(at());
+      expect(await keysTo(author.email)).toEqual([
+        'screeningCorrectionReminder',
+      ]);
+      expect(await keysTo(chair.email)).toEqual([]);
+      const chairBells = await t.db.query(
+        "select 1 from notifications where kind = 'screening' and user_id = $1",
+        [chair.id],
+      );
+      expect(chairBells.rows).toHaveLength(0);
     });
   });
 

@@ -20,6 +20,7 @@ import {
 import { paperId } from './submission.mapper.js';
 import type { AuthorRow, SubmissionRow } from './submissions.repository.js';
 import { appPaths } from '../../core/http/app-paths.js';
+import { isOnBehalf } from '../../core/rbac/authorship.js';
 
 /** Everything the paper emails are built from. */
 export interface PaperContext {
@@ -85,8 +86,10 @@ export class SubmissionEmailsService {
       hasAccount: a.userId !== null,
       corresponding: a.isCorresponding,
     });
+    // A chair who submitted for the authors is not one of them: the authors' emails go to the
+    // corresponding authors only.
     const updates = unique([
-      ...(submitter
+      ...(submitter && !isOnBehalf(ctx.submission.details)
         ? [
             {
               email: submitter.email,
@@ -410,6 +413,8 @@ export class SubmissionEmailsService {
       stage: 'correction' | 'revision' | 'reject';
       kind: 'main' | 'reminder' | 'last';
       coAuthors: boolean;
+      /** Only these authors (emails), for a reminder timed to each one's morning. */
+      only?: readonly string[];
     },
   ): Promise<OutgoingEmail[]> {
     const { record, stage, kind } = notice;
@@ -442,7 +447,12 @@ export class SubmissionEmailsService {
           : '—',
       reason: reasons.html,
     };
-    const { updates, coAuthors } = await this.authorRecipients(executor, ctx);
+    const all = await this.authorRecipients(executor, ctx);
+    const only = notice.only ? new Set(notice.only.map(key)) : null;
+    const updates = only
+      ? all.updates.filter((a) => only.has(key(a.email)))
+      : all.updates;
+    const coAuthors = only ? [] : all.coAuthors;
     // A Plagiarism Check revision or rejection carries the report(s) the chair added to that version.
     const attachments =
       stage === 'correction' ? [] : screeningReportFiles(record);
