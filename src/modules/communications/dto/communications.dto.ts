@@ -175,6 +175,19 @@ export class PlatformTemplateResponse {
   @ApiProperty({ nullable: true, type: String }) recipients: string | null;
   @ApiProperty() subject: string;
   @ApiProperty() body: string;
+  @ApiProperty({
+    nullable: true,
+    type: [String],
+    description:
+      'The merge fields this email really fills, or null when it has not declared them (the editor then offers its general list).',
+  })
+  fields: string[] | null;
+  @ApiProperty({
+    type: [String],
+    description:
+      'Fields this email still fills although the editor no longer offers them (older texts may use them).',
+  })
+  alsoFilled: string[];
   @ApiProperty({ nullable: true, type: String, format: 'date-time' })
   updatedAt: string | null;
 }

@@ -5,6 +5,10 @@ import {
   type TestUser,
 } from './support/test-app.js';
 import { textPdf } from './support/fake-ai.js';
+import {
+  TEMPLATE_ALSO_FILLED,
+  TEMPLATE_FIELDS,
+} from '../src/core/email/template-fields.js';
 
 /** Enough of a PDF for the type check (the API doesn't read papers; the app does). */
 const pdf = (tag = 'paper') => Buffer.from(`%PDF-1.7\n% ${tag}\n%%EOF\n`);
@@ -1328,6 +1332,197 @@ describe('Paper files, screening settings and AI mode', () => {
         [similarity(), 'b.pdf'],
         [similarity(), 'c.pdf'],
       ]).expect((r) => expect(r.status).toBeGreaterThanOrEqual(400));
+    });
+  });
+
+  describe('merge fields', () => {
+    it('every field a screening email lists really comes out filled, and the default text uses only listed fields', async () => {
+      const { chair, author, conferenceId, submissionId } = await setup();
+      // A paper with a co-author who is not corresponding, for the co-author email.
+      const coEmail = 'coauthor@example.test';
+      const second = await as(author.token)
+        .post(`/conferences/${conferenceId}/submissions`, {
+          title: 'A second paper',
+          abstract: 'Abstract.',
+          keywords: ['test'],
+          authors: [
+            {
+              affiliation: 'Test University',
+              city: 'Pune',
+              country: 'India',
+              name: 'Ada Author',
+              email: author.email,
+              corresponding: true,
+            },
+            {
+              affiliation: 'Other University',
+              city: 'Delhi',
+              country: 'India',
+              name: 'Bo Coauthor',
+              email: coEmail,
+              corresponding: false,
+            },
+          ],
+        })
+        .expect(201);
+      for (const id of [submissionId, second.body.id as string]) {
+        await as(author.token).upload(id, pdf(), 'paper.pdf').expect(201);
+      }
+      const saveRecord = (id: string, record: Record<string, unknown>) =>
+        as(chair.token)
+          .put(`/submissions/${id}/screening/1`, { record })
+          .expect(200);
+      const full = {
+        check: { decision: 'passed' },
+        correction: {
+          reasons: ['The abstract is missing.'],
+          deadline: 'Dec 20, 2026',
+        },
+        report: { similarity: 32, ai: 9, files: [] },
+        outcome: {
+          kind: 'revision',
+          reasons: ['Similarity too high'],
+          deadline: 'Dec 20, 2026',
+        },
+      };
+      await saveRecord(submissionId, full);
+      await saveRecord(second.body.id as string, full);
+
+      const send: Record<
+        string,
+        {
+          stage: 'correction' | 'revision' | 'reject';
+          kind: string;
+          id: string;
+          co?: boolean;
+        }
+      > = {
+        screeningCorrection: {
+          stage: 'correction',
+          kind: 'main',
+          id: submissionId,
+        },
+        screeningCorrectionReminder: {
+          stage: 'correction',
+          kind: 'reminder',
+          id: submissionId,
+        },
+        screeningCorrectionLastChance: {
+          stage: 'correction',
+          kind: 'last',
+          id: submissionId,
+        },
+        screeningRevision: {
+          stage: 'revision',
+          kind: 'main',
+          id: submissionId,
+        },
+        screeningRevisionReminder: {
+          stage: 'revision',
+          kind: 'reminder',
+          id: submissionId,
+        },
+        screeningRevisionLastChance: {
+          stage: 'revision',
+          kind: 'last',
+          id: submissionId,
+        },
+        screeningRevisionFinal: {
+          stage: 'revision',
+          kind: 'final',
+          id: submissionId,
+        },
+        deskRejection: { stage: 'reject', kind: 'main', id: submissionId },
+        screeningCoAuthor: {
+          stage: 'revision',
+          kind: 'reminder',
+          id: second.body.id as string,
+          co: true,
+        },
+      };
+      // Every screening email is checked below.
+      for (const key of Object.keys(TEMPLATE_FIELDS).filter(
+        (k) =>
+          /^(screening|deskRejection)/.test(k) && TEMPLATE_FIELDS[k].length > 0,
+      )) {
+        expect(send[key], `${key} is not sent by this test`).toBeDefined();
+      }
+
+      // Every email the chair can edit is listed (so a new one cannot be forgotten), and the platform's own text
+      // uses only fields the email fills.
+      const defaults = await t.db.query<{
+        key: string;
+        module: string;
+        subject: string;
+        body: string;
+      }>(
+        `select key, module, subject, body from email_templates where module <> 'account'`,
+      );
+      expect(defaults.rows.length).toBeGreaterThan(50);
+      for (const row of defaults.rows) {
+        const listed = TEMPLATE_FIELDS[row.key];
+        expect(listed, `${row.key} has no merge-field list`).toBeDefined();
+        // An email the system does not send yet has no fields to check.
+        if (listed.length === 0) continue;
+        const allowed = new Set([
+          ...listed,
+          ...(TEMPLATE_ALSO_FILLED[row.key] ?? []),
+        ]);
+        const used = [
+          ...`${row.subject} ${row.body}`.matchAll(/{{\s*(\w+)\s*}}/g),
+        ].map((m) => m[1]);
+        expect(
+          used.filter((f) => !allowed.has(f)),
+          `${row.key} uses a field it does not fill`,
+        ).toEqual([]);
+      }
+
+      // Email Templates is told the same list (the editor shows exactly these under "Merge fields").
+      const listed = await as(chair.token)
+        .get(`/conferences/${conferenceId}/email-templates`)
+        .expect(200);
+      const lastChance = (
+        listed.body.templates as { key: string; fields: string[] | null }[]
+      ).find((x) => x.key === 'screeningRevisionLastChance');
+      expect(lastChance?.fields).toEqual([
+        ...TEMPLATE_FIELDS.screeningRevisionLastChance,
+      ]);
+      // The plagiarism emails carry their own wording (plagiarism_findings), not the fixed "reasons" sentence.
+      expect(lastChance?.fields).not.toContain('revision_reasons');
+
+      for (const [key, how] of Object.entries(send)) {
+        const fields = [
+          ...TEMPLATE_FIELDS[key],
+          ...(TEMPLATE_ALSO_FILLED[key] ?? []),
+        ];
+        await as(chair.token)
+          .put(`/conferences/${conferenceId}/email-templates/${key}`, {
+            subject: 'Subject {{conference_acronym}}',
+            body: `<p>${fields.map((f) => `[${f}=={{${f}}}]`).join(' ')}</p>`,
+          })
+          .expect(200);
+        await as(chair.token)
+          .post(`/submissions/${how.id}/screening/1/notify`, {
+            stage: how.stage,
+            kind: how.kind,
+            ...(how.co ? { coAuthors: true } : {}),
+          })
+          .expect(200);
+        const to = how.co ? coEmail : author.email;
+        const rows = await t.db.query<{ body: string }>(
+          `select body from email_log where to_email = $1 and template_key = $2 order by created_at desc limit 1`,
+          [to, key],
+        );
+        expect(rows.rows[0], `${key}: no email was queued`).toBeDefined();
+        const empty = [...rows.rows[0].body.matchAll(/\[(\w+)==\]/g)].map(
+          (m) => m[1],
+        );
+        // kind_note is empty on the first email of a series by design (it only adds "Reminder: ").
+        expect(
+          empty.filter((f) => f !== 'kind_note'),
+          `${key}: fields that came out empty`,
+        ).toEqual([]);
+      }
     });
   });
 

@@ -23,6 +23,10 @@ import {
   VALID_EMAIL,
 } from '../../core/email/email-render.js';
 import { EMAIL_SAMPLE_VALUES } from '../../core/email/email-samples.js';
+import {
+  TEMPLATE_ALSO_FILLED,
+  TEMPLATE_FIELDS,
+} from '../../core/email/template-fields.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import { decodeCursor, keyset, page } from '../../core/http/pagination.js';
@@ -62,6 +66,8 @@ const toPlatform = (t: PlatformRow): PlatformTemplateResponse => ({
   recipients: t.recipients,
   subject: t.subject,
   body: t.body,
+  fields: TEMPLATE_FIELDS[t.key] ? [...TEMPLATE_FIELDS[t.key]] : null,
+  alsoFilled: [...(TEMPLATE_ALSO_FILLED[t.key] ?? [])],
   updatedAt: t.updatedAt.toISOString(),
 });
 
