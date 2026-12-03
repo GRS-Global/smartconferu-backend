@@ -52,6 +52,8 @@ import {
   ResendOnBehalfDto,
   SaveRegistrationDto,
   ScreeningNoticeDto,
+  ScreeningPreviewDto,
+  ScreeningPreviewResponse,
   ScreeningRecordDto,
   SubmissionResponse,
   UpdateDetailsDto,
@@ -513,6 +515,22 @@ export class SubmissionsController {
       throw AppException.validation('Unknown paper version.');
     }
     return this.screening.saveRecord(user, submissionId, version, dto.record);
+  }
+
+  @Post(':submissionId/screening/:version/preview')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'The screening email as it would be sent now (the conference template, the saved decision, the due date being chosen); nothing is sent (chairs)',
+  })
+  @ApiOkResponse({ type: ScreeningPreviewResponse })
+  previewScreening(
+    @CurrentUser() user: AuthUser,
+    @SubmissionId() submissionId: string,
+    @Version() version: number,
+    @Body() dto: ScreeningPreviewDto,
+  ): Promise<ScreeningPreviewResponse> {
+    return this.screening.preview(user, submissionId, version, dto);
   }
 
   @Post(':submissionId/screening/:version/notify')

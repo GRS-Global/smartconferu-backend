@@ -12,6 +12,8 @@ import type {
   EmailsQueuedResponse,
   RecordDecisionDto,
   ScreeningNoticeDto,
+  ScreeningPreviewDto,
+  ScreeningPreviewResponse,
   SubmissionResponse,
 } from './dto/submission.dto.js';
 import type {
@@ -226,6 +228,26 @@ export class ScreeningService {
       // A revised paper may now have cleared its checks: its next review round can start.
       await this.hooks.afterScreening(tx, submissionId, user);
       return this.papers.view(tx, user, submissionId);
+    });
+  }
+
+  /** The email a screening notice would send, as the template renders it now; nothing is sent or saved. */
+  async preview(
+    user: AuthUser,
+    submissionId: string,
+    version: number,
+    dto: ScreeningPreviewDto,
+  ): Promise<ScreeningPreviewResponse> {
+    return this.database.transaction(async (tx) => {
+      const { submission } = await this.requireChair(tx, user, submissionId);
+      return this.notices.preview(
+        tx,
+        submission,
+        version,
+        { stage: dto.stage, kind: dto.kind ?? 'main' },
+        user,
+        dto.deadline,
+      );
     });
   }
 

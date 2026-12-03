@@ -89,6 +89,62 @@ export class ScreeningNoticeService {
     });
   }
 
+  /**
+   * The email a screening notice would send to the corresponding author, rendered from the template as it is
+   * now (the conference's copy wins), without sending anything. `deadline` (ISO day) stands in for the due
+   * date the chair is choosing in the dialog and has not saved yet.
+   */
+  async preview(
+    tx: Tx,
+    submission: SubmissionRow,
+    version: number,
+    notice: Pick<ScreeningNotice, 'stage' | 'kind'>,
+    by: AuthUser,
+    deadline?: string,
+  ) {
+    const saved = (
+      submission.screening as Record<string, ScreeningRecord | undefined>
+    )[String(version)];
+    if (!saved) {
+      throw AppException.businessRule(
+        'Save the screening decision before previewing the email.',
+      );
+    }
+    const record: ScreeningRecord = deadline
+      ? { ...saved, outcome: { ...saved.outcome, deadline } }
+      : saved;
+    const info = (await this.submissions.conferenceInfo(
+      tx,
+      submission.conferenceId,
+    ))!;
+    const ctx = await this.papers.context(tx, by, info, submission.id);
+    const plagiarism =
+      notice.stage === 'revision'
+        ? {
+            limits: screeningConfigOf(
+              await this.submissions.conferenceSettings(tx, info.id),
+            ).criteria,
+            place: await this.submissions.conferencePlace(tx, info.id),
+          }
+        : undefined;
+    const emails = await this.paperEmails.screening(tx, ctx, {
+      record,
+      stage: notice.stage,
+      kind: notice.kind,
+      coAuthors: false,
+      ...(plagiarism ? { plagiarism } : {}),
+    });
+    const first = emails.find(
+      (e): e is Extract<typeof e, { template: string }> => 'template' in e,
+    );
+    if (!first) {
+      throw AppException.businessRule(
+        'No author of this paper has an email address on file.',
+      );
+    }
+    return this.emails.preview(tx, first);
+  }
+
   /** `by` is the chair, or null when AI mode sends it. */
   async send(
     tx: Tx,

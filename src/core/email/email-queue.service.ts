@@ -181,6 +181,37 @@ export class EmailQueueService {
     return { queued: rows.length, skipped };
   }
 
+  /**
+   * One templated email exactly as it would be sent (the conference's copy of the template wins over the
+   * platform default), without queueing it. `off` is true when the conference turned that email off.
+   */
+  async preview(
+    executor: Executor,
+    email: TemplateEmail,
+  ): Promise<{ subject: string; html: string; text: string; off: boolean }> {
+    const templates = await this.loadTemplates(executor, [email]);
+    const template = templates.resolve(email.template, email.conference);
+    if (!template) {
+      return { subject: '', html: '', text: '', off: true };
+    }
+    const values = {
+      conference_name: email.conference?.title ?? '',
+      conference_acronym: email.conference?.acronym ?? '',
+      ...email.values,
+    };
+    const body = renderTemplate(template.body, values, { html: true });
+    return {
+      subject: renderTemplate(template.subject, values, { html: false }),
+      html: frameEmail(body, {
+        title: template.label,
+        conferenceName: email.conference?.title,
+        conferenceAcronym: email.conference?.acronym,
+      }),
+      text: htmlToText(body),
+      off: false,
+    };
+  }
+
   /** The templates these emails need, read once: platform defaults and the conferences' copies. */
   private async loadTemplates(
     executor: Executor,

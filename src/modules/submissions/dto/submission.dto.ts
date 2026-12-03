@@ -319,6 +319,44 @@ export class ScreeningNoticeDto {
   coAuthors?: boolean;
 }
 
+export class ScreeningPreviewDto {
+  @ApiProperty({ enum: SCREENING_STAGES })
+  @IsIn(SCREENING_STAGES)
+  stage: (typeof SCREENING_STAGES)[number];
+
+  @ApiPropertyOptional({ enum: SCREENING_KINDS, default: 'main' })
+  @IsOptional()
+  @IsIn(SCREENING_KINDS)
+  kind?: (typeof SCREENING_KINDS)[number];
+
+  @ApiPropertyOptional({
+    description:
+      'The new-version due date the chair is choosing and has not saved yet (YYYY-MM-DD).',
+  })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  deadline?: string;
+}
+
+export class ScreeningPreviewResponse {
+  @ApiProperty({ description: 'The subject as it would be sent.' })
+  subject: string;
+
+  @ApiProperty({
+    description: 'The whole email (with the platform frame) as HTML.',
+  })
+  html: string;
+
+  @ApiProperty({ description: 'The message as plain text.' })
+  text: string;
+
+  @ApiProperty({
+    description:
+      'True when the conference turned this email off (nothing would be sent).',
+  })
+  off: boolean;
+}
+
 export class RecordDecisionDto {
   @ApiProperty({ description: "One of the conference's decision types." })
   @IsUUID()

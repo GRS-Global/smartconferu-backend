@@ -1023,6 +1023,85 @@ describe('Paper files, screening settings and AI mode', () => {
       expect(plain(mail.body)).toContain('This is a gentle reminder');
     });
 
+    it("the dialog's preview is the real email: it follows the template, the due date being chosen, and equals what is sent", async () => {
+      const { chair, author, submissionId, conferenceId } = await waiting(
+        { similarity: 40, ai: 5 },
+        3,
+      );
+      const preview = (body: Record<string, unknown>) =>
+        http()
+          .post(api(`/submissions/${submissionId}/screening/1/preview`))
+          .set('Authorization', `Bearer ${chair.token}`)
+          .send({ stage: 'revision', ...body });
+
+      // The standard wording while the template is untouched.
+      const standard = await preview({ kind: 'reminder' }).expect(200);
+      expect(standard.body.subject).toBe(
+        'Reminder: Similarity - ICX 2027 | Notification for Paper Id – ICX-1',
+      );
+      expect(standard.body.text).toContain('This is a gentle reminder');
+      expect(standard.body.off).toBe(false);
+      expect(standard.body.html).toContain('<html');
+
+      // The due date the chair is choosing, not saved yet, shows in the preview of the main email.
+      const dated = await preview({ kind: 'main', deadline: '2027-02-10' });
+      expect(dated.body.text).toContain('10 February 2027');
+
+      // The chair edits the template in Email Templates: the preview follows at once, and the real email is the same.
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/screeningRevisionReminder`,
+          {
+            enabled: true,
+            subject: 'My edited reminder for {{submission_id}}',
+            body: '<p>Edited text, due {{revision_deadline}}.</p>',
+          },
+        )
+        .expect(200);
+      const edited = await preview({ kind: 'reminder' }).expect(200);
+      expect(edited.body.subject).toBe('My edited reminder for ICX-1');
+      expect(edited.body.text).toContain('Edited text, due');
+      expect(edited.body.text).not.toContain('gentle reminder');
+      await http()
+        .post(api(`/submissions/${submissionId}/screening/1/notify`))
+        .set('Authorization', `Bearer ${chair.token}`)
+        .send({ stage: 'revision', kind: 'reminder', coAuthors: false })
+        .expect(200);
+      await t.sendQueuedEmails();
+      const mails = await mailsTo(author.email);
+      const sent = mails[mails.length - 1];
+      expect(sent.subject).toBe(edited.body.subject);
+      expect(plain(sent.body).replace(/\s+/g, ' ').trim()).toBe(
+        (edited.body.text as string).replace(/\s+/g, ' ').trim(),
+      );
+
+      // Turned off in Email Templates: the preview says so.
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/screeningRevisionReminder`,
+          {
+            enabled: false,
+            subject: 'My edited reminder for {{submission_id}}',
+            body: '<p>Edited text.</p>',
+          },
+        )
+        .expect(200);
+      const off = await preview({ kind: 'reminder' }).expect(200);
+      expect(off.body.off).toBe(true);
+    });
+
+    it('the preview is for chairs of the conference only', async () => {
+      const { author, submissionId } = await waiting(
+        { similarity: 40, ai: 5 },
+        3,
+      );
+      await http()
+        .post(api(`/submissions/${submissionId}/screening/1/preview`))
+        .set('Authorization', `Bearer ${author.token}`)
+        .send({ stage: 'revision', kind: 'reminder' })
+        .expect((r) => expect(r.status).toBeGreaterThanOrEqual(403));
+    });
+
     it('Reminder 1 goes out in the new format, for a similarity-only paper', async () => {
       const { author } = await waiting({ similarity: 40, ai: 5 }, 3);
       await t.runJobs(at());
