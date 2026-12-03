@@ -317,6 +317,18 @@ export class ScreeningNoticeDto {
   @IsOptional()
   @IsBoolean()
   coAuthors?: boolean;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      'Names of report files (as kept on the version) to leave out of this email. The files stay on the version and on the author’s paper page.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsString({ each: true })
+  @MaxLength(300, { each: true })
+  skipFiles?: string[];
 }
 
 export class ScreeningPreviewDto {

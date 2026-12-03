@@ -271,6 +271,7 @@ export class ScreeningService {
           stage: dto.stage,
           kind: dto.kind ?? 'main',
           coAuthors: dto.coAuthors ?? false,
+          ...(dto.skipFiles?.length ? { skipFiles: dto.skipFiles } : {}),
         },
         user,
       );

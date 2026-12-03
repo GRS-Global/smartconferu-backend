@@ -1425,6 +1425,51 @@ describe('Paper files, screening settings and AI mode', () => {
           .find((m) => m.to === author.email)
           ?.attachments?.map((a) => a.filename),
       ).toEqual(['iThenticate.pdf']);
+
+      // Two reports: the Similarity report is attached first and the AI report second, whatever order they were added in;
+      // a file the chair took off this email is left out (it stays on the version).
+      const upAi = await http()
+        .post(api('/files'))
+        .query({ purpose: 'screening_report', conferenceId, submissionId })
+        .set('Authorization', `Bearer ${chair.token}`)
+        .attach('file', pdf('AI report'), 'AI_icx_1.pdf')
+        .expect(201);
+      await as(chair.token)
+        .put(`/submissions/${submissionId}/screening/1`, {
+          record: {
+            check: { decision: 'passed' },
+            report: {
+              similarity: 32,
+              files: ['AI_icx_1.pdf', 'sim_icx_1.pdf'],
+              file: 'AI_icx_1.pdf',
+            },
+            paths: {
+              'AI_icx_1.pdf': upAi.body.path as string,
+              'sim_icx_1.pdf': path,
+            },
+            outcome: { kind: 'reject', reasons: ['Plagiarism'] },
+          },
+        })
+        .expect(200);
+      const sendReject = async (skipFiles?: string[]) => {
+        t.outbox().length = 0;
+        await as(chair.token)
+          .post(`/submissions/${submissionId}/screening/1/notify`, {
+            stage: 'reject',
+            ...(skipFiles ? { skipFiles } : {}),
+          })
+          .expect(200);
+        await t.sendQueuedEmails();
+        return t
+          .outbox()
+          .find((m) => m.to === author.email)
+          ?.attachments?.map((a) => a.filename);
+      };
+      expect(await sendReject()).toEqual(['sim_icx_1.pdf', 'AI_icx_1.pdf']);
+      expect(await sendReject(['AI_icx_1.pdf'])).toEqual(['sim_icx_1.pdf']);
+      expect(await sendReject(['AI_icx_1.pdf', 'sim_icx_1.pdf'])).toEqual(
+        undefined,
+      );
       await save({ kind: 'clear' });
       await open(author.token).expect(200);
     });

@@ -464,6 +464,8 @@ export class SubmissionEmailsService {
       coAuthors: boolean;
       /** Only these authors (emails), for a reminder timed to each one's morning. */
       only?: readonly string[];
+      /** Report files (names) left off this email. */
+      skipFiles?: readonly string[];
       /** Plagiarism Check revisions: the conference's limits and place, for the standard wording. */
       plagiarism?: PlagiarismContext;
     },
@@ -515,7 +517,9 @@ export class SubmissionEmailsService {
     const coAuthors = only ? [] : all.coAuthors;
     // A Plagiarism Check revision or rejection carries the report(s) the chair added to that version.
     const attachments =
-      stage === 'correction' ? [] : screeningReportFiles(record);
+      stage === 'correction'
+        ? []
+        : screeningReportFiles(record, notice.skipFiles);
     const out: OutgoingEmail[] = updates.map((a): TemplateEmail => ({
       ...this.base(ctx),
       template,
@@ -586,9 +590,17 @@ export interface ScreeningRecord {
   paths?: Record<string, unknown>;
 }
 
-/** The plagiarism report files of a screening record, as email attachments (stored path + the name the chair gave it). */
+/** Similarity report first, AI report second, anything else after them. */
+const reportRank = (name: string) =>
+  /^sim_|similarity/i.test(name) ? 0 : /^ai_|_ai_report/i.test(name) ? 1 : 2;
+
+/**
+ * The plagiarism report files of a screening record, as email attachments (stored path + the name the
+ * chair gave it), the Similarity report first and the AI report second. `skip` = names the chair took off.
+ */
 export function screeningReportFiles(
   record: ScreeningRecord,
+  skip: readonly string[] = [],
 ): { path: string; fileName: string }[] {
   const names = Array.isArray(record.report?.files)
     ? record.report.files
@@ -597,6 +609,7 @@ export function screeningReportFiles(
   const out: { path: string; fileName: string }[] = [];
   for (const name of names) {
     if (typeof name !== 'string' || !name || seen.has(name)) continue;
+    if (skip.includes(name)) continue;
     const path = record.paths?.[name];
     if (typeof path !== 'string' || !path || path.includes('..')) continue;
     seen.add(name);
@@ -605,7 +618,7 @@ export function screeningReportFiles(
       fileName: /\.pdf$/i.test(name) ? name : `${name}.pdf`,
     });
   }
-  return out;
+  return out.sort((a, b) => reportRank(a.fileName) - reportRank(b.fileName));
 }
 
 /**

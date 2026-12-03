@@ -32,6 +32,8 @@ export interface ScreeningNotice {
   only?: readonly string[];
   /** The bell for the paper's linked accounts (default true; once per reminder, not per author). */
   bell?: boolean;
+  /** Report files (names) the chair took off this email; they stay on the version. */
+  skipFiles?: readonly string[];
 }
 
 /**
