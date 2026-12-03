@@ -33,6 +33,11 @@ export const HTML_VALUES = new Set([
   'correction_reasons',
   'revision_reasons',
   'reason',
+  'plagiarism_findings',
+  'overdue_list',
+  'inactive_list',
+  'issue_text',
+  'message',
 ]);
 
 export type TemplateValues = Record<string, string | number | null | undefined>;

@@ -260,6 +260,27 @@
       "when": 1796280646399,
       "tag": "0036_user-time-zone",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796284271517,
+      "tag": "0037_plagiarism-revision-email",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796287741078,
+      "tag": "0038_plagiarism-reminder-emails",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796289625508,
+      "tag": "0039_plagiarism-email-copies",
+      "breakpoints": true
     }
   ]
 }

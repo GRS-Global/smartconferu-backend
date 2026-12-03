@@ -636,6 +636,474 @@ describe('Paper files, screening settings and AI mode', () => {
     });
   });
 
+  describe('automatic reminders after a plagiarism revision', () => {
+    const DAY = 86_400_000;
+    const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+    /** `plusDays` from today at `utc` (default 03:00 UTC = 8:30 in India, where the test author is): reminders go at 8:00 in the author's own time zone. */
+    const at = (plusDays = 0, utc = '03:00') =>
+      new Date(`${isoDay(new Date(Date.now() + plusDays * DAY))}T${utc}:00Z`);
+    const keysTo = async (email: string) =>
+      (
+        await t.db.query<{ template_key: string }>(
+          'select template_key from email_log where lower(to_email) = lower($1) order by created_at',
+          [email],
+        )
+      ).rows.map((r) => r.template_key);
+
+    const recordDue = (days: number) => ({
+      record: {
+        check: { decision: 'passed' },
+        report: { similarity: 40, ai: 5 },
+        outcome: {
+          kind: 'revision',
+          emailedAt: 'Dec 1, 2026',
+          deadline: isoDay(new Date(Date.now() + days * DAY)),
+        },
+      },
+    });
+
+    /** A paper whose plagiarism check asked for a revision, emailed, with "New Version Due By" in `days` days. */
+    async function waitingForRevision(days: number) {
+      const s = await setup();
+      await as(s.author.token)
+        .upload(s.submissionId, pdf(), 'paper.pdf')
+        .expect(201);
+      await as(s.chair.token)
+        .put(`/submissions/${s.submissionId}/screening/1`, recordDue(days))
+        .expect(200);
+      await t.sendQueuedEmails();
+      t.outbox().length = 0;
+      await t.db.query('delete from email_log');
+      return s;
+    }
+
+    it('sends reminder 1 three days before the due date and reminder 2 on the last day, once each', async () => {
+      const { author } = await waitingForRevision(3);
+      const first = await t.runJobs(at());
+      expect(first.screeningReminders).toMatchObject({
+        remindersDue: 1,
+        queued: 1,
+      });
+      expect(await keysTo(author.email)).toEqual(['screeningRevisionReminder']);
+      await t.runJobs(at());
+      expect(await keysTo(author.email)).toHaveLength(1);
+      await t.runJobs(at(3));
+      expect(await keysTo(author.email)).toEqual([
+        'screeningRevisionReminder',
+        'screeningRevisionLastChance',
+      ]);
+    });
+
+    it('sends nothing at all when the revised paper comes before reminder 1', async () => {
+      const { author, submissionId } = await waitingForRevision(5);
+      // The author sends the revised version two days into the wait, before reminder 1 (3 days before the due date).
+      await as(author.token)
+        .upload(submissionId, pdf(), 'paper-v2.pdf')
+        .expect(201);
+      await t.db.query('delete from email_log');
+      // Reminder 1's day (due - 3 days) and the last day (due): neither goes.
+      expect((await t.runJobs(at(2))).screeningReminders).toMatchObject({
+        remindersDue: 0,
+        queued: 0,
+      });
+      expect((await t.runJobs(at(5))).screeningReminders).toMatchObject({
+        remindersDue: 0,
+        queued: 0,
+      });
+      expect(await keysTo(author.email)).toEqual([]);
+    });
+
+    it('sends reminder 2 only when the revised paper comes between the two reminders', async () => {
+      const { author, submissionId } = await waitingForRevision(3);
+      await t.runJobs(at());
+      expect(await keysTo(author.email)).toEqual(['screeningRevisionReminder']);
+      await as(author.token)
+        .upload(submissionId, pdf(), 'paper-v2.pdf')
+        .expect(201);
+      await t.db.query('delete from email_log');
+      await t.runJobs(at(3));
+      expect(await keysTo(author.email)).toEqual([]);
+    });
+
+    it("goes out at 8:00 in the author's own time zone, not before", async () => {
+      const { author } = await waitingForRevision(3);
+      // 7:30 in India (the test author's zone): too early, nothing.
+      expect(
+        (await t.runJobs(at(0, '02:00'))).screeningReminders,
+      ).toMatchObject({ remindersDue: 0, queued: 0 });
+      expect(await keysTo(author.email)).toEqual([]);
+      // 8:30 in India: reminder 1.
+      expect(
+        (await t.runJobs(at(0, '03:00'))).screeningReminders,
+      ).toMatchObject({ remindersDue: 1, queued: 1 });
+      expect(await keysTo(author.email)).toEqual(['screeningRevisionReminder']);
+    });
+
+    it('follows the due date: moving it moves the reminders', async () => {
+      const { chair, author, submissionId } = await waitingForRevision(10);
+      // Ten days out nothing is due.
+      expect((await t.runJobs(at())).screeningReminders).toMatchObject({
+        remindersDue: 0,
+      });
+      // The chair sets a new due date three days away (a "Last chance" email with a new date does this).
+      await as(chair.token)
+        .put(`/submissions/${submissionId}/screening/1`, recordDue(3))
+        .expect(200);
+      await t.db.query('delete from email_log');
+      expect((await t.runJobs(at())).screeningReminders).toMatchObject({
+        remindersDue: 1,
+        queued: 1,
+      });
+      expect(await keysTo(author.email)).toEqual(['screeningRevisionReminder']);
+    });
+  });
+
+  describe('the Plagiarism Check revision email', () => {
+    /** A paper whose plagiarism check asked for a revision, the report's figures in the record; the email the author got. */
+    async function revisionEmail(
+      figures: { similarity: number | null; ai: number | null },
+      options: { contact?: string | null; limits?: object } = {},
+    ) {
+      const s = await setup();
+      await t.db.query(
+        `update conferences set city = 'London', country = 'United Kingdom', contact_email = $2,
+           details = details || '{"timezone":"London | GMT +00:00"}'::jsonb
+         where id = $1`,
+        [
+          s.conferenceId,
+          options.contact === undefined
+            ? 'support@icx.example.test'
+            : options.contact,
+        ],
+      );
+      if (options.limits) {
+        await as(s.chair.token)
+          .put(`/conferences/${s.conferenceId}/screening-settings`, {
+            criteria: options.limits,
+          })
+          .expect(200);
+      }
+      await as(s.author.token)
+        .upload(s.submissionId, pdf(), 'paper.pdf')
+        .expect(201);
+      // The report is stored the real way (read, named after the paper), so the email carries it.
+      const stored = await http()
+        .post(api(`/submissions/${s.submissionId}/plagiarism-reports`))
+        .set('Authorization', `Bearer ${s.chair.token}`)
+        .attach(
+          'files',
+          textPdf(['Integrity Overview', '40% Overall Similarity']),
+          'r.pdf',
+        )
+        .expect(201);
+      const file = stored.body.reports[0] as { name: string; path: string };
+      await as(s.chair.token)
+        .put(`/submissions/${s.submissionId}/screening/1`, {
+          record: {
+            check: { decision: 'passed' },
+            report: { ...figures, files: [file.name], file: file.name },
+            paths: { [file.name]: file.path },
+            outcome: {
+              kind: 'revision',
+              deadline: '2027-02-10',
+              emailedAt: 'Dec 3, 2026',
+            },
+          },
+        })
+        .expect(200);
+      await t.sendQueuedEmails();
+      t.outbox().length = 0;
+      await t.db.query('delete from email_log');
+      await http()
+        .post(api(`/submissions/${s.submissionId}/screening/1/notify`))
+        .set('Authorization', `Bearer ${s.chair.token}`)
+        .send({ stage: 'revision', kind: 'main', coAuthors: false })
+        .expect(200);
+      await t.sendQueuedEmails();
+      const mail = t.outbox().find((m) => m.to === s.author.email)!;
+      return { ...s, mail };
+    }
+
+    it('similarity over its limit: the similarity email alone', async () => {
+      const { mail } = await revisionEmail({ similarity: 40, ai: 5 });
+      expect(mail.subject).toBe(
+        'Similarity - ICX 2027 | Notification for Paper Id – ICX-1',
+      );
+      expect(mail.text).toContain('Dear Author,');
+      expect(mail.text).toContain('Greetings from Team ICX 2027!');
+      expect(mail.text).toContain(
+        'the overall similarity should generally be within 20%. However, the current similarity level in your manuscript is approximately 40%',
+      );
+      expect(mail.text).not.toMatch(/AI-paraphrased/);
+      expect(mail.text).toContain(
+        'Revised Paper Deadline: 10 February 2027, 11:59:59 PM London time',
+      );
+      expect(mail.text).toContain(
+        'The revised manuscript must be submitted only to support@icx.example.test.',
+      );
+      expect(mail.text).toContain(
+        'the plagiarism/similarity report has been attached to this email',
+      );
+      expect(mail.text).toMatch(
+        /Best Regards,\s*Team ICX 2027,\s*London, United Kingdom/,
+      );
+      expect(mail.attachments?.map((a) => a.filename)).toEqual([
+        'icx_1_plagiarism_similarity_report.pdf',
+      ]);
+      expect(mail.html).not.toContain('&lt;p&gt;');
+    });
+
+    it('AI content over its limit: the AI email alone', async () => {
+      const { mail } = await revisionEmail({ similarity: 10, ai: 69 });
+      expect(mail.subject).toBe(
+        'AI - ICX 2027 | Notification for Paper Id – ICX-1',
+      );
+      expect(mail.text).toContain(
+        'the AI-paraphrased content should not exceed 20%. The current report indicates 69% AI-paraphrased content',
+      );
+      expect(mail.text).not.toMatch(/overall similarity should generally/);
+      expect(mail.text).toContain(
+        'the relevant report has been attached to this email',
+      );
+      expect(mail.text).toContain('Thank you for your prompt cooperation.');
+    });
+
+    it('both over their limits: one email with both', async () => {
+      const { mail } = await revisionEmail({ similarity: 30, ai: 69 });
+      expect(mail.subject).toBe(
+        'Similarity & AI - ICX 2027 | Notification for Paper Id – ICX-1',
+      );
+      expect(mail.text).toContain('approximately 30%');
+      expect(mail.text).toContain('69% AI-paraphrased content');
+      expect(mail.text).toContain(
+        'the plagiarism/similarity and AI reports have been attached to this email',
+      );
+      expect(mail.text).toContain(
+        'Kindly ensure that the revised version meets the required similarity and AI-content criteria',
+      );
+      // Once each: the findings are not repeated.
+      expect(mail.text.match(/Greetings from Team/g)).toHaveLength(1);
+    });
+
+    it("follows the conference's limits, and claims no figure when none is over its limit", async () => {
+      // The chair set the similarity limit to 50: 40% is within it, nothing is over.
+      const { mail } = await revisionEmail(
+        { similarity: 40, ai: 5 },
+        { limits: { similarityLimit: 50 } },
+      );
+      expect(mail.subject).toBe(
+        'Plagiarism - ICX 2027 | Notification for Paper Id – ICX-1',
+      );
+      expect(mail.text).not.toMatch(/approximately 40%/);
+      expect(mail.text).toContain('higher than the conference accepts');
+    });
+
+    it('without a contact e-mail it sends the author to the submission page', async () => {
+      const { mail } = await revisionEmail(
+        { similarity: 40, ai: null },
+        { contact: null },
+      );
+      expect(mail.text).toMatch(
+        /The revised manuscript must be uploaded only from your submission page: https?:\/\//,
+      );
+      expect(mail.text).not.toContain('submitted only to');
+    });
+  });
+
+  describe('the Plagiarism Check reminders and last chance keep the standard format', () => {
+    const DAY = 86_400_000;
+    const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+    /** `plusDays` from today at 03:00 UTC (8:30 in India, where the test author is): reminders go at 8:00 in the author's zone. */
+    const at = (plusDays = 0) =>
+      new Date(`${isoDay(new Date(Date.now() + plusDays * DAY))}T03:00:00Z`);
+    const mailsTo = async (email: string) =>
+      (
+        await t.db.query<{
+          template_key: string;
+          subject: string;
+          body: string;
+        }>(
+          'select template_key, subject, body from email_log where lower(to_email) = lower($1) order by created_at',
+          [email],
+        )
+      ).rows;
+    const plain = (html: string) =>
+      html
+        .replace(/<\/p>|<\/li>|<br>/g, '\n')
+        .replace(/<[^>]+>/g, '')
+        .replace(/&amp;/g, '&');
+
+    /** A paper whose plagiarism check asked for a revision, the author emailed, due in `days` days. */
+    async function waiting(
+      figures: { similarity: number | null; ai: number | null },
+      days: number,
+    ) {
+      const s = await setup();
+      await t.db.query(
+        `update conferences set city = 'London', country = 'United Kingdom', contact_email = 'support@icx.example.test',
+           details = details || '{"timezone":"London | GMT +00:00"}'::jsonb
+         where id = $1`,
+        [s.conferenceId],
+      );
+      await as(s.author.token)
+        .upload(s.submissionId, pdf(), 'paper.pdf')
+        .expect(201);
+      const record = (day: number) => ({
+        record: {
+          check: { decision: 'passed' },
+          report: { ...figures },
+          outcome: {
+            kind: 'revision',
+            emailedAt: 'Dec 1, 2026',
+            deadline: isoDay(new Date(Date.now() + day * DAY)),
+          },
+        },
+      });
+      await as(s.chair.token)
+        .put(`/submissions/${s.submissionId}/screening/1`, record(days))
+        .expect(200);
+      await t.sendQueuedEmails();
+      await t.db.query('delete from email_log');
+      return { ...s, record };
+    }
+
+    it("a conference's untouched copy of the old text moves to the new format (0039), an edited copy stays", async () => {
+      const { author, conferenceId } = await waiting(
+        { similarity: 40, ai: 5 },
+        3,
+      );
+      const old = await t.db.query<{ subject: string; body: string }>(
+        `select subject, body from email_templates where key = 'screeningRevisionReminder'`,
+      );
+      // The old default (0004) copied into the conference by an On/Off switch, as the chair's page did before.
+      const oldSubject = 'Reminder: Next step for your paper – {{submission_id}}';
+      const oldBody =
+        "<p>Dear {{first_name}},</p><p>Paper ID: {{submission_id}}<br>Title: {{paper_title}}</p><p>Just a friendly nudge: your paper is nearly ready to move forward, and a few small things are left:</p><p>{{revision_reasons}}</p><p>We're keen to see your updated version. The due date is <b>{{revision_deadline}}</b>, and you can upload it here: {{upload_link}}</p><p>Best regards,<br>The {{conference_name}} Team</p>";
+      const copy = (key: string, subject: string, body: string) =>
+        t.db.query(
+          `insert into conference_email_templates (conference_id, key, enabled, subject, body)
+           values ($1, $2, true, $3, $4)
+           on conflict (conference_id, key) do update set subject = $3, body = $4`,
+          [conferenceId, key, subject, body],
+        );
+      await copy('screeningRevisionReminder', oldSubject, oldBody);
+      await copy(
+        'screeningRevisionLastChance',
+        'My own last chance',
+        '<p>Hello, my own text</p>',
+      );
+      const { readFileSync } = await import('node:fs');
+      const sql = readFileSync(
+        new URL('../drizzle/0039_plagiarism-email-copies.sql', import.meta.url),
+        'utf8',
+      );
+      for (const statement of sql.split('--> statement-breakpoint')) {
+        await t.db.exec(statement);
+      }
+      const rows = (
+        await t.db.query<{ key: string; subject: string; body: string }>(
+          'select key, subject, body from conference_email_templates where conference_id = $1',
+          [conferenceId],
+        )
+      ).rows;
+      const reminder = rows.find((r) => r.key === 'screeningRevisionReminder');
+      expect(reminder?.subject).toBe(old.rows[0].subject);
+      expect(reminder?.body).toBe(old.rows[0].body);
+      expect(
+        rows.find((r) => r.key === 'screeningRevisionLastChance')?.subject,
+      ).toBe('My own last chance');
+      // The real Reminder 1 now carries the standard format.
+      await t.runJobs(at());
+      const [mail] = await mailsTo(author.email);
+      expect(mail.template_key).toBe('screeningRevisionReminder');
+      expect(mail.subject).toBe(
+        'Reminder: Similarity - ICX 2027 | Notification for Paper Id – ICX-1',
+      );
+      expect(plain(mail.body)).toContain('This is a gentle reminder');
+    });
+
+    it('Reminder 1 goes out in the new format, for a similarity-only paper', async () => {
+      const { author } = await waiting({ similarity: 40, ai: 5 }, 3);
+      await t.runJobs(at());
+      const [mail] = await mailsTo(author.email);
+      expect(mail.template_key).toBe('screeningRevisionReminder');
+      expect(mail.subject).toBe(
+        'Reminder: Similarity - ICX 2027 | Notification for Paper Id – ICX-1',
+      );
+      const text = plain(mail.body);
+      expect(text).toContain('Dear Author,');
+      expect(text).toContain('Greetings from Team ICX 2027!');
+      expect(text).toContain('This is a gentle reminder');
+      expect(text).toContain(
+        'approximately 40%, against the conference requirement of within 20%',
+      );
+      expect(text).not.toMatch(/AI-paraphrased content in your manuscript/);
+      expect(text).toContain('Revised Paper Deadline:');
+      expect(text).toContain('11:59:59 PM London time');
+      expect(text).toContain('submitted only to support@icx.example.test.');
+      expect(text).toMatch(
+        /Best Regards,\s*Team ICX 2027,\s*London, United Kingdom/,
+      );
+      expect(text).not.toMatch(/Next step for your paper|Best regards,\s*The /);
+    });
+
+    it('Reminder 2 on the last day says so, for an AI-only paper', async () => {
+      const { author } = await waiting({ similarity: 10, ai: 69 }, 3);
+      await t.runJobs(at(3));
+      const [mail] = await mailsTo(author.email);
+      expect(mail.template_key).toBe('screeningRevisionLastChance');
+      expect(mail.subject).toBe(
+        'Last Day: AI - ICX 2027 | Notification for Paper Id – ICX-1',
+      );
+      const text = plain(mail.body);
+      expect(text).toContain(
+        'today is the last day to submit the revised version',
+      );
+      expect(text).toContain(
+        '69%, against the conference requirement of not more than 20%',
+      );
+      expect(text).toContain(
+        'the relevant report has been attached to this email again',
+      );
+    });
+
+    it("the chair's Last chance, after the deadline, with both findings, as often as needed", async () => {
+      const { chair, author, submissionId, record } = await waiting(
+        { similarity: 30, ai: 69 },
+        -2,
+      );
+      // The deadline has passed. The chair gives a new date and sends the last chance (twice).
+      await as(chair.token)
+        .put(`/submissions/${submissionId}/screening/1`, record(5))
+        .expect(200);
+      for (let i = 0; i < 2; i++) {
+        await t.db.query('delete from email_log');
+        await http()
+          .post(api(`/submissions/${submissionId}/screening/1/notify`))
+          .set('Authorization', `Bearer ${chair.token}`)
+          .send({ stage: 'revision', kind: 'final', coAuthors: false })
+          .expect(200);
+        const [mail] = await mailsTo(author.email);
+        expect(mail.template_key).toBe('screeningRevisionFinal');
+        expect(mail.subject).toBe(
+          'Last Chance: Similarity & AI - ICX 2027 | Notification for Paper Id – ICX-1',
+        );
+        const text = plain(mail.body);
+        expect(text).toContain(
+          'The deadline for the revised version of your manuscript has passed',
+        );
+        expect(text).toContain('approximately 30%');
+        expect(text).toContain('69%');
+        expect(text).toContain(
+          'the plagiarism/similarity and AI reports have been attached to this email again',
+        );
+        expect(text).toContain(
+          'we will not be able to take your paper further',
+        );
+      }
+    });
+  });
+
   describe('reading the iThenticate reports', () => {
     const send = (
       token: string,

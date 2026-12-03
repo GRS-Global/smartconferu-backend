@@ -69,9 +69,34 @@ export function screeningRemindersOf(
  * The calendar day (yyyy-mm-dd) of a deadline the chair saved: "2026-12-05" or a label such as
  * "Dec 5, 2026". "" when there is none or it can't be read.
  */
+const MONTHS = [
+  'jan',
+  'feb',
+  'mar',
+  'apr',
+  'may',
+  'jun',
+  'jul',
+  'aug',
+  'sep',
+  'oct',
+  'nov',
+  'dec',
+];
+
 export function deadlineDay(raw: unknown): string {
   if (typeof raw !== 'string' || raw.trim() === '') return '';
   if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+  // "Dec 5, 2026": that calendar day, never read through the server's time zone (midnight in Asia is still yesterday in UTC).
+  const label = /^([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})$/.exec(raw.trim());
+  if (label) {
+    const month = MONTHS.indexOf(label[1].slice(0, 3).toLowerCase());
+    if (month >= 0) {
+      return new Date(Date.UTC(Number(label[3]), month, Number(label[2])))
+        .toISOString()
+        .slice(0, 10);
+    }
+  }
   const date = new Date(raw);
   return Number.isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10);
 }

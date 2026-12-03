@@ -21,6 +21,11 @@ import { paperId } from './submission.mapper.js';
 import type { AuthorRow, SubmissionRow } from './submissions.repository.js';
 import { appPaths } from '../../core/http/app-paths.js';
 import { isOnBehalf } from '../../core/rbac/authorship.js';
+import {
+  longDeadline,
+  plagiarismWording,
+} from './screening/plagiarism-notice.js';
+import { deadlineDay } from './screening/screening-reminders.js';
 
 /** Everything the paper emails are built from. */
 export interface PaperContext {
@@ -402,6 +407,50 @@ export class SubmissionEmailsService {
   }
 
   /**
+   * The values of the standard Plagiarism Check revision email (template screeningRevision): which findings it
+   * carries (similarity, AI, or both), their figures and limits, the deadline with its time, the contact and the place.
+   */
+  private plagiarismValues(
+    ctx: PaperContext,
+    record: ScreeningRecord,
+    p: PlagiarismContext,
+    step: 'main' | 'reminder' | 'last' | 'final',
+  ): Record<string, string> {
+    const num = (v: unknown) =>
+      typeof v === 'number' ? v : v == null || v === '' ? null : Number(v);
+    const wording = plagiarismWording(
+      {
+        similarity: num(record.report?.similarity),
+        ai: num(record.report?.ai),
+        similarityLimit: p.limits.similarityLimit,
+        aiLimit: p.limits.aiLimit,
+      },
+      step,
+    );
+    const day = deadlineDay(record.outcome?.deadline);
+    const link = this.link(
+      appPaths.authorPaper(ctx.conference.slug, this.paperId(ctx)),
+    );
+    const contact = ctx.conference.contactEmail?.trim();
+    return {
+      plagiarism_kind: wording.kind,
+      plagiarism_findings: wording.findingsHtml,
+      closing_request: wording.closingRequest,
+      report_note: wording.reportNote,
+      thanks_line: wording.thanks,
+      revision_deadline:
+        longDeadline(day, p.place.timezone) ||
+        'the date on your submission page',
+      submit_line: contact
+        ? `The revised manuscript must be submitted only to ${contact}.`
+        : `The revised manuscript must be uploaded only from your submission page: ${link}`,
+      conference_location:
+        [p.place.city, p.place.country].filter(Boolean).join(', ') ||
+        ctx.conference.title,
+    };
+  }
+
+  /**
    * A screening decision on version n: correction (Initial Check), revision (Plagiarism Check) or
    * a rejection. Uses what the chair saved on that version. Co-authors only when asked.
    */
@@ -411,10 +460,12 @@ export class SubmissionEmailsService {
     notice: {
       record: ScreeningRecord;
       stage: 'correction' | 'revision' | 'reject';
-      kind: 'main' | 'reminder' | 'last';
+      kind: 'main' | 'reminder' | 'last' | 'final';
       coAuthors: boolean;
       /** Only these authors (emails), for a reminder timed to each one's morning. */
       only?: readonly string[];
+      /** Plagiarism Check revisions: the conference's limits and place, for the standard wording. */
+      plagiarism?: PlagiarismContext;
     },
   ): Promise<OutgoingEmail[]> {
     const { record, stage, kind } = notice;
@@ -423,9 +474,15 @@ export class SubmissionEmailsService {
     const suffix =
       stage === 'reject'
         ? ''
-        : ({ reminder: 'Reminder', last: 'LastChance', main: '' } as const)[
-            kind
-          ];
+        : (
+            {
+              reminder: 'Reminder',
+              last: 'LastChance',
+              // The chair's Last chance after the deadline: its own plagiarism email; the Initial Check has just the one last-chance email.
+              final: stage === 'revision' ? 'Final' : 'LastChance',
+              main: '',
+            } as const
+          )[kind];
     const template =
       stage === 'correction'
         ? `screeningCorrection${suffix}`
@@ -446,6 +503,9 @@ export class SubmissionEmailsService {
           ? String(record.report.similarity)
           : '—',
       reason: reasons.html,
+      ...(notice.plagiarism
+        ? this.plagiarismValues(ctx, record, notice.plagiarism, kind)
+        : {}),
     };
     const all = await this.authorRecipients(executor, ctx);
     const only = notice.only ? new Set(notice.only.map(key)) : null;
@@ -483,6 +543,7 @@ export class SubmissionEmailsService {
             kind_note: {
               reminder: 'Reminder: ',
               last: 'Final reminder: ',
+              final: 'Last chance: ',
               main: '',
             }[kind],
             deadline: reasons.deadline || 'the date on the submission page',
@@ -495,6 +556,16 @@ export class SubmissionEmailsService {
 }
 
 /** The parts of a screening record the emails use. */
+/** What the standard Plagiarism Check email needs about the conference: its limits and place. */
+export interface PlagiarismContext {
+  limits: { similarityLimit: number; aiLimit: number };
+  place: {
+    city: string | null;
+    country: string | null;
+    timezone: string | null;
+  };
+}
+
 export interface ScreeningRecord {
   check?: { comment?: string };
   correction?: { reasons?: string[]; note?: string; deadline?: string };
@@ -506,6 +577,7 @@ export interface ScreeningRecord {
   };
   report?: {
     similarity?: number | string | null;
+    ai?: number | string | null;
     /** The report files the chair added (names); `paths` maps each name to its stored file. */
     files?: unknown;
     file?: unknown;
@@ -590,7 +662,9 @@ export function screeningReasons(
       lines.map(escapeHtml).join('<br>') || 'Please see your submission page.',
     text: lines.join(' ') || 'Please see your submission page.',
     deadline: emailDate(
-      plagiarism ? record.outcome?.deadline : record.correction?.deadline,
+      deadlineDay(
+        plagiarism ? record.outcome?.deadline : record.correction?.deadline,
+      ),
     ),
   };
 }

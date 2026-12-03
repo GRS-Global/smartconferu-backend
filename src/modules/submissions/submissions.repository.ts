@@ -734,6 +734,26 @@ export class SubmissionsRepository {
 
   // Screening settings and files ----------------------------------------------------------------
 
+  /** Where the conference is (the signature of its emails) and the time zone its deadlines are read in. */
+  async conferencePlace(
+    executor: Executor,
+    conferenceId: string,
+  ): Promise<{
+    city: string | null;
+    country: string | null;
+    timezone: string | null;
+  }> {
+    const [row] = await executor
+      .select({
+        city: conferences.city,
+        country: conferences.country,
+        timezone: sql<string | null>`${conferences.details}->>'timezone'`,
+      })
+      .from(conferences)
+      .where(eq(conferences.id, conferenceId));
+    return row ?? { city: null, country: null, timezone: null };
+  }
+
   /** The conference's settings (the screening config lives under `screening`). */
   async conferenceSettings(
     executor: Executor,

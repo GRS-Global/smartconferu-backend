@@ -294,7 +294,7 @@ export class ScreeningRecordDto {
 }
 
 export const SCREENING_STAGES = ['correction', 'revision', 'reject'] as const;
-export const SCREENING_KINDS = ['main', 'reminder', 'last'] as const;
+export const SCREENING_KINDS = ['main', 'reminder', 'last', 'final'] as const;
 
 export class ScreeningNoticeDto {
   @ApiProperty({

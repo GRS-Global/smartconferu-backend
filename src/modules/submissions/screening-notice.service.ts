@@ -16,6 +16,7 @@ import {
 } from './submissions.repository.js';
 import { SubmissionsService } from './submissions.service.js';
 import { appPaths } from '../../core/http/app-paths.js';
+import { screeningConfigOf } from './screening/screening-rules.js';
 import {
   countryCode,
   isTimeZone,
@@ -24,7 +25,8 @@ import {
 
 export interface ScreeningNotice {
   stage: 'correction' | 'revision' | 'reject';
-  kind: 'main' | 'reminder' | 'last';
+  /** main: the first email; reminder: Reminder 1; last: Reminder 2 (the last day); final: the chair's Last chance after the deadline. */
+  kind: 'main' | 'reminder' | 'last' | 'final';
   coAuthors: boolean;
   /** Only these authors (emails): a reminder sent at each one's own morning. */
   only?: readonly string[];
@@ -116,9 +118,12 @@ export class ScreeningNoticeService {
         {
           kind: 'screening',
           title:
-            { main: '', reminder: 'Reminder: ', last: 'Last chance: ' }[
-              notice.kind ?? 'main'
-            ] +
+            {
+              main: '',
+              reminder: 'Reminder: ',
+              last: 'Last day: ',
+              final: 'Last chance: ',
+            }[notice.kind ?? 'main'] +
             {
               correction: `Correction needed: ${pid}`,
               revision: `Revision required: ${pid}`,
@@ -130,10 +135,23 @@ export class ScreeningNoticeService {
           link: appPaths.authorPaper(info.slug, pid),
         },
       );
+    const plagiarism =
+      notice.stage === 'revision'
+        ? {
+            limits: screeningConfigOf(
+              await this.submissions.conferenceSettings(tx, info.id),
+            ).criteria,
+            place: await this.submissions.conferencePlace(tx, info.id),
+          }
+        : undefined;
     return this.emails.enqueue(
       tx,
       'screening_notified',
-      await this.paperEmails.screening(tx, ctx, { record, ...notice }),
+      await this.paperEmails.screening(tx, ctx, {
+        record,
+        ...notice,
+        ...(plagiarism ? { plagiarism } : {}),
+      }),
       { sentBy: by?.id ?? null },
     );
   }

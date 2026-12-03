@@ -231,6 +231,13 @@ describe('Background jobs', () => {
       .outbox()
       .find((m) => m.to === chair && /missed reviews/.test(m.subject));
     expect(missed?.text).toContain('ICX-1 · A paper');
+    // The lists are real HTML in the email, not escaped tags.
+    expect(missed?.html).not.toContain('&lt;');
+    const overdue = t
+      .outbox()
+      .find((m) => m.to === rae.email && /Overdue/.test(m.subject));
+    expect(overdue?.html).toContain('<li>');
+    expect(overdue?.html).not.toContain('&lt;li&gt;');
   });
 
   it('locks the review form three days after the review period', async () => {
