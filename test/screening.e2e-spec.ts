@@ -7,11 +7,9 @@ import {
 import { textPdf } from './support/fake-ai.js';
 import {
   TEMPLATE_ALSO_FILLED,
-  TEMPLATE_CONDITIONS,
   TEMPLATE_FIELDS,
 } from '../src/core/email/template-fields.js';
 import { DEFAULT_TEMPLATES } from '../src/core/email/default-templates.js';
-import { conditionProblem } from '../src/core/email/email-render.js';
 
 /** Enough of a PDF for the type check (the API doesn't read papers; the app does). */
 const pdf = (tag = 'paper') => Buffer.from(`%PDF-1.7\n% ${tag}\n%%EOF\n`);
@@ -910,10 +908,10 @@ describe('Paper files, screening settings and AI mode', () => {
         { similarity: 40, ai: null },
         { contact: null },
       );
+      // {{contact_email}} is then "your submission page: <link>", so the template's sentence still reads well.
       expect(mail.text).toMatch(
-        /The revised manuscript must be uploaded only from your submission page: https?:\/\//,
+        /The revised manuscript must be submitted only to your submission page: https?:\/\//,
       );
-      expect(mail.text).not.toContain('submitted only to');
     });
   });
 
@@ -1451,7 +1449,9 @@ describe('Paper files, screening settings and AI mode', () => {
       // Every screening email is checked below.
       for (const key of Object.keys(TEMPLATE_FIELDS).filter(
         (k) =>
-          /^(screening|deskRejection)/.test(k) && TEMPLATE_FIELDS[k].length > 0,
+          /^(screening|deskRejection)/.test(k) &&
+          !k.includes('__') && // versions: see "the Plagiarism Check revision emails"
+          TEMPLATE_FIELDS[k].length > 0,
       )) {
         expect(send[key], `${key} is not sent by this test`).toBeDefined();
       }
@@ -1476,28 +1476,15 @@ describe('Paper files, screening settings and AI mode', () => {
           ...listed,
           ...(TEMPLATE_ALSO_FILLED[row.key] ?? []),
         ]);
-        const text = `${row.subject} ${row.body}`;
+        // Every {{…}} is a plain field name (no special syntax in any template).
         const used = [
-          ...text.replace(/{{\s*else\s*}}/g, '').matchAll(/{{\s*(\w+)\s*}}/g),
+          ...`${row.subject} ${row.body}`.matchAll(/{{\s*([^}]*?)\s*}}/g),
         ].map((m) => m[1]);
         expect(
           used.filter((f) => !allowed.has(f)),
           `${row.key} uses a field it does not fill`,
         ).toEqual([]);
-        // Its {{#if …}} parts test only its own conditions or fields, and are well formed.
-        const conditions = new Set([
-          ...allowed,
-          ...(TEMPLATE_CONDITIONS[row.key] ?? []).map((c) => c.name),
-        ]);
-        const tested = [...text.matchAll(/{{\s*#if\s+(\w+)\s*}}/g)].map(
-          (m) => m[1],
-        );
-        expect(
-          tested.filter((c) => !conditions.has(c)),
-          `${row.key} tests a condition it does not have`,
-        ).toEqual([]);
-        expect(conditionProblem(text), row.key).toBeNull();
-        // The texts that pick their sentences by case are the ones in default-templates.ts (0040).
+        // The plagiarism emails' versions are the texts in default-templates.ts (0040).
         const own = DEFAULT_TEMPLATES[row.key];
         if (own) {
           expect({ subject: row.subject, body: row.body }, row.key).toEqual(
@@ -1555,16 +1542,20 @@ describe('Paper files, screening settings and AI mode', () => {
     });
   });
 
-  describe('templates that pick their sentences by case', () => {
-    it('sends the sentences for what the report found, all of them editable in the template', async () => {
+  describe('the Plagiarism Check revision emails', () => {
+    it('sends the version that fits the report, each version an ordinary email the chair can edit', async () => {
       const { chair, author, conferenceId, submissionId } = await setup();
       await as(author.token)
         .upload(submissionId, pdf(), 'paper.pdf')
         .expect(201);
       const lastEmail = async () =>
         (
-          await t.db.query<{ subject: string; body: string }>(
-            `select subject, body from email_log where to_email = $1 and template_key = 'screeningRevision' order by created_at desc limit 1`,
+          await t.db.query<{
+            subject: string;
+            body: string;
+            template_key: string;
+          }>(
+            `select subject, body, template_key from email_log where to_email = $1 order by created_at desc limit 1`,
             [author.email],
           )
         ).rows[0];
@@ -1597,12 +1588,17 @@ describe('Paper files, screening settings and AI mode', () => {
         return lastEmail();
       };
 
-      // The conference's limits are 20% / 20% by default. Similarity only:
+      // The conference's limits are 20% / 20% by default. Similarity only, no contact email:
       const simOnly = await send(96, 5);
+      // Email Logs and the On/Off switch stay the email's own, whichever version went.
+      expect(simOnly.template_key).toBe('screeningRevision');
       expect(simOnly.subject).toMatch(/^Similarity - /);
       expect(simOnly.body).toContain('approximately 96%');
       expect(simOnly.body).not.toContain('AI-paraphrased content should not');
-      expect(simOnly.body).toContain('uploaded only from your submission page');
+      // No contact email: the revised paper goes to the submission page.
+      expect(simOnly.body).toMatch(
+        /submitted only to your submission page: http\S+\/author\//,
+      );
       expect(simOnly.body).not.toMatch(/{{|}}/);
       // Both, with a contact email:
       await t.db.query(
@@ -1610,50 +1606,122 @@ describe('Paper files, screening settings and AI mode', () => {
         [conferenceId],
       );
       const both = await send(96, 28);
+      expect(both.template_key).toBe('screeningRevision');
       expect(both.subject).toMatch(/^Similarity &(amp;)? AI - /);
       expect(both.body).toContain('approximately 96%');
       expect(both.body).toContain('indicates 28% AI-paraphrased content');
       expect(both.body).toContain('submitted only to help@icx.example');
 
-      // A chair rewrites one case's sentence in Email Templates: the email follows.
+      // Email Templates lists the email once, with its versions as tabs.
       const listed = await as(chair.token)
         .get(`/conferences/${conferenceId}/email-templates`)
         .expect(200);
-      const def = (
-        listed.body.templates as {
-          key: string;
-          subject: string;
-          body: string;
-          conditions: { name: string }[];
-          scenarios: { label: string; on: string[] }[];
-        }[]
-      ).find((x) => x.key === 'screeningRevision')!;
-      expect(def.conditions.map((c) => c.name)).toContain('only_ai_over');
-      expect(def.scenarios.map((s) => s.label)).toContain('AI content only');
+      const rows = listed.body.templates as {
+        key: string;
+        subject: string;
+        body: string;
+        versions: { key: string; label: string; hint: string }[];
+      }[];
+      const email = rows.find((x) => x.key === 'screeningRevision')!;
+      expect(email.versions.map((v) => v.label)).toEqual([
+        'Similarity too high',
+        'AI content too high',
+        'Both too high',
+        'Other reason',
+      ]);
+      const aiVersion = rows.find((x) => x.key === 'screeningRevision__ai')!;
+      expect(aiVersion.body).not.toMatch(/{{\s*#|{{\s*else/);
+
+      // The chair rewrites a sentence of the "AI content too high" version: that email follows.
       await as(chair.token)
-        .put(`/conferences/${conferenceId}/email-templates/screeningRevision`, {
-          subject: def.subject,
-          body: def.body.replace(
-            'we identified a significantly high level of AI-paraphrased content in the submitted paper.',
-            'our AI check flagged your paper.',
-          ),
-        })
+        .put(
+          `/conferences/${conferenceId}/email-templates/screeningRevision__ai`,
+          {
+            subject: aiVersion.subject,
+            body: aiVersion.body.replace(
+              'we identified a significantly high level of AI-paraphrased content in the submitted paper.',
+              'our AI check flagged your paper.',
+            ),
+          },
+        )
         .expect(200);
       const aiOnly = await send(5, 69);
+      expect(aiOnly.template_key).toBe('screeningRevision');
       expect(aiOnly.subject).toMatch(/^AI - /);
       expect(aiOnly.body).toContain('our AI check flagged your paper.');
       expect(aiOnly.body).not.toContain('approximately 5%');
+      // The other versions are untouched.
+      expect((await send(96, 5)).body).toContain(
+        'higher-than-acceptable level of similarity',
+      );
 
-      // A template whose parts are not closed is refused, and nothing is saved.
-      const bad = await as(chair.token)
-        .put(`/conferences/${conferenceId}/email-templates/screeningRevision`, {
-          subject: def.subject,
-          body: '<p>{{#if ai_over}}AI is over.</p>',
+      // The Send dialog's preview names the version it shows (what "Change the wording" opens).
+      const preview = await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/preview`, {
+          stage: 'revision',
+          kind: 'main',
+        })
+        .expect(200);
+      expect(preview.body.templateKey).toBe('screeningRevision');
+      // …with the versions to pick from and the one the report suggests (similarity 96% / AI 5% here).
+      expect(preview.body).toMatchObject({
+        version: 'similarity',
+        suggestedVersion: 'similarity',
+        figures: { similarity: 96, ai: 5, similarityLimit: 20, aiLimit: 20 },
+      });
+      expect(
+        (preview.body.versions as { id: string }[]).map((v) => v.id),
+      ).toEqual(['similarity', 'ai', 'both', 'other']);
+      // The chair previews another version, then sends it.
+      const picked = await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/preview`, {
+          stage: 'revision',
+          kind: 'main',
+          version: 'both',
+        })
+        .expect(200);
+      expect(picked.body).toMatchObject({
+        version: 'both',
+        suggestedVersion: 'similarity',
+        templateKey: 'screeningRevision__both',
+      });
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'revision',
+          kind: 'main',
+          version: 'both',
+        })
+        .expect(200);
+      expect((await lastEmail()).subject).toMatch(/^Similarity &(amp;)? AI - /);
+      // Its reminder follows the chair's pick, not the report.
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'revision',
+          kind: 'reminder',
+        })
+        .expect(200);
+      expect((await lastEmail()).subject).toMatch(
+        /^Reminder: Similarity &(amp;)? AI - /,
+      );
+      // An unknown version is refused.
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'revision',
+          kind: 'main',
+          version: 'everything',
         })
         .expect(400);
-      expect(bad.body.message).toBe(
-        '{{#if ai_over}} needs a matching {{/if}}.',
-      );
+
+      // Turning the email off stops every version.
+      await as(chair.token)
+        .put(`/conferences/${conferenceId}/email-templates/screeningRevision`, {
+          enabled: false,
+        })
+        .expect(200);
+      const before = await t.db.query('select 1 from email_log');
+      await send(5, 69);
+      const after = await t.db.query('select 1 from email_log');
+      expect(after.rows.length).toBe(before.rows.length);
     });
 
     it('greets an author without an account by the full name on the paper, and an account by its first name', async () => {

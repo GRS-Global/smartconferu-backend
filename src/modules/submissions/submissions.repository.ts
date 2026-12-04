@@ -654,6 +654,29 @@ export class SubmissionsRepository {
       );
   }
 
+  /**
+   * Remembers which version of the Plagiarism Check revision email a version of the paper was sent in
+   * (screening.<n>.outcome.emailVersion), so its reminders and last chance use the same one.
+   */
+  async setScreeningEmailVersion(
+    tx: Executor,
+    submissionId: string,
+    version: number,
+    choice: string,
+  ): Promise<void> {
+    await tx
+      .update(submissions)
+      .set({
+        screening: sql`jsonb_set(${submissions.screening}, ${`{${version},outcome,emailVersion}`}::text[], to_jsonb(${choice}::text), true)`,
+      })
+      .where(
+        and(
+          eq(submissions.id, submissionId),
+          sql`${submissions.screening} -> ${String(version)} -> 'outcome' is not null`,
+        ),
+      );
+  }
+
   /** Where people with an account are (for emails timed to their morning): their device's time zone and profile country, by lower-case email. */
   async placesByEmail(
     executor: Executor,

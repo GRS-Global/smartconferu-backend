@@ -31,6 +31,38 @@ export function plagiarismIssues(f: PlagiarismFigures): PlagiarismIssue[] {
   return out;
 }
 
+/** The figures of a version's screening record against the conference's limits (a figure not read is null). */
+export function plagiarismFigures(
+  record: { report?: { similarity?: unknown; ai?: unknown } | null },
+  p: { limits: { similarityLimit: number; aiLimit: number } },
+): PlagiarismFigures {
+  const num = (v: unknown) => {
+    const n =
+      typeof v === 'number' ? v : v == null || v === '' ? null : Number(v);
+    return n == null || Number.isNaN(n) ? null : n;
+  };
+  return {
+    similarity: num(record.report?.similarity),
+    ai: num(record.report?.ai),
+    similarityLimit: p.limits.similarityLimit,
+    aiLimit: p.limits.aiLimit,
+  };
+}
+
+/**
+ * Which version of a Plagiarism Check revision email fits the report (TEMPLATE_VERSIONS): '' (the email's
+ * own text) when only the similarity is over its limit, "ai" when only the AI content is, "both", or
+ * "other" when neither is (or no figure was read).
+ */
+export function plagiarismVersion(
+  f: PlagiarismFigures,
+): '' | 'ai' | 'both' | 'other' {
+  const issues = plagiarismIssues(f);
+  const sim = issues.includes('similarity');
+  const ai = issues.includes('ai');
+  return sim && ai ? 'both' : ai ? 'ai' : sim ? '' : 'other';
+}
+
 const CHECK_WITH_TOOL =
   'we strongly recommend checking the revised paper using a recognized plagiarism-detection tool such as iThenticate or Turnitin before sending it to us.';
 

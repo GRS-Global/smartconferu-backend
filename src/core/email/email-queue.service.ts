@@ -18,6 +18,7 @@ import {
   type TemplateValues,
   VALID_EMAIL,
 } from './email-render.js';
+import { versionKey } from './template-fields.js';
 
 /** The conference an email is about: its templates are used, its name fills the frame. */
 export interface EmailConference {
@@ -40,6 +41,11 @@ interface EmailBase {
 /** An email from a template (the conference's copy, else the platform default). */
 export interface TemplateEmail extends EmailBase {
   template: string;
+  /**
+   * The version of the email to send when its wording depends on the case (TEMPLATE_VERSIONS, e.g. "ai"); its
+   * text comes from `<template>__<version>`. On/Off, label and Email Logs stay the email's own.
+   */
+  version?: string;
   values?: TemplateValues;
 }
 
@@ -155,7 +161,11 @@ export class EmailQueueService {
       let body: string;
       let label: string;
       if ('template' in email) {
-        const template = templates.resolve(email.template, email.conference);
+        const template = templates.resolve(
+          email.template,
+          email.conference,
+          email.version,
+        );
         if (!template) {
           skipped += 1; // turned off by the conference
           continue;
@@ -223,16 +233,30 @@ export class EmailQueueService {
   async preview(
     executor: Executor,
     email: TemplateEmail,
-  ): Promise<{ subject: string; html: string; text: string; off: boolean }> {
+  ): Promise<{
+    subject: string;
+    html: string;
+    text: string;
+    off: boolean;
+    /** The template (or version) whose words these are: what "Change the wording" opens. */
+    templateKey: string;
+  }> {
     const templates = await this.loadTemplates(executor, [email]);
-    const template = templates.resolve(email.template, email.conference);
+    const names = await this.accountNames(executor, [email]);
+    const templateKey = versionKey(email.template, email.version);
+    const template = templates.resolve(
+      email.template,
+      email.conference,
+      email.version,
+    );
     if (!template) {
-      return { subject: '', html: '', text: '', off: true };
+      return { subject: '', html: '', text: '', off: true, templateKey };
     }
     const values = {
       conference_name: email.conference?.title ?? '',
       conference_acronym: email.conference?.acronym ?? '',
       ...email.values,
+      ...recipientNames(email, names.get(email.to.email.trim().toLowerCase())),
     };
     const body = renderTemplate(template.body, values, { html: true });
     return {
@@ -244,6 +268,7 @@ export class EmailQueueService {
       }),
       text: htmlToText(body),
       off: false,
+      templateKey,
     };
   }
 
@@ -284,7 +309,15 @@ export class EmailQueueService {
     emails: readonly OutgoingEmail[],
   ) {
     const templated = emails.filter((e): e is TemplateEmail => 'template' in e);
-    const keys = [...new Set(templated.map((e) => e.template))];
+    const keys = [
+      ...new Set(
+        templated.flatMap((e) =>
+          e.version
+            ? [e.template, versionKey(e.template, e.version)]
+            : [e.template],
+        ),
+      ),
+    ];
     const platform = new Map<string, typeof emailTemplates.$inferSelect>();
     const own = new Map<string, typeof conferenceEmailTemplates.$inferSelect>();
     if (keys.length > 0) {
@@ -315,26 +348,36 @@ export class EmailQueueService {
     }
 
     return {
-      /** The template to send, or null when the conference turned it off. */
+      /**
+       * The template to send, or null when the conference turned the email off. With a version, its words
+       * come from that version (the conference's copy, else the default; the email's own if it has none).
+       */
       resolve(
         key: string,
         conference: EmailConference | null | undefined,
+        version?: string,
       ): Template | null {
         const base = platform.get(key);
         if (!base) {
           throw new Error(`Unknown email template "${key}"`);
         }
-        const copy =
+        const copyOf = (k: string) =>
           base.module === 'account' || !conference
             ? undefined
-            : own.get(`${conference.id}:${key}`);
+            : own.get(`${conference.id}:${k}`);
+        const copy = copyOf(key);
         if (copy && !copy.enabled) {
           return null;
         }
+        const vKey = versionKey(key, version);
+        const words = platform.get(vKey) ?? base;
+        const wordsCopy = platform.has(vKey) ? copyOf(vKey) : copy;
         return {
           label: copy?.label?.trim() || base.label,
-          subject: copy?.subject.trim() ? copy.subject : base.subject,
-          body: copy?.body.trim() ? copy.body : base.body,
+          subject: wordsCopy?.subject.trim()
+            ? wordsCopy.subject
+            : words.subject,
+          body: wordsCopy?.body.trim() ? wordsCopy.body : words.body,
         };
       },
     };

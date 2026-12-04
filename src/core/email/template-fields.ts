@@ -51,7 +51,7 @@ const REVISION = [
   'contact_email',
   'conference_location',
 ] as const;
-/** Sentences the code used to write for these emails; still filled so older saved texts keep working. */
+/** Sentences the code used to write into these emails; still filled so a conference's edited older text keeps working. */
 const REVISION_SENTENCES = [
   'plagiarism_kind',
   'plagiarism_findings',
@@ -68,6 +68,7 @@ const CO_AUTHOR = [
   'submission_id',
   'paper_title',
   'corresponding_name',
+  'kind_note',
   'deadline',
   ...CONFERENCE,
 ] as const;
@@ -124,7 +125,6 @@ const LISTED: Readonly<Record<string, readonly string[]>> = {
   deskRejection: REJECTION,
   screeningCoAuthor: CO_AUTHOR,
   // Paper
-  coAuthorAdded: [...PAPER, 'claim_link'],
   submissionReceived: PAPER,
   newSubmissionAlert: PAPER,
   submittedOnBehalf: [...PAPER, 'chair_name'],
@@ -245,116 +245,97 @@ const LISTED: Readonly<Record<string, readonly string[]>> = {
   teamRoleChanged: [],
 };
 
+// ---- Versions -------------------------------------------------------------------------------------------------
+
 /**
- * Every email that greets its recipient by `{{first_name}}` also has `{{full_name}}`. Both are set when
- * the email is queued (recipientNames): the profile's names for an account, else the full name as
- * written on the paper.
+ * One version of an email whose wording depends on the case. Each version is a complete, ordinary email
+ * (its own row in email_templates, key `<email>__<id>`); the system sends the one that fits, and Email
+ * Templates shows them as tabs of the one email. The email's own key holds the first version. Its On/Off
+ * switch is the email's (EmailQueueService reads it from the email's key).
+ */
+export interface TemplateVersion {
+  /** '' for the email's own row, else the suffix of `<email>__<id>`. */
+  id: string;
+  /** The tab's name. */
+  label: string;
+  /** When it is sent. */
+  hint: string;
+}
+
+/** The Plagiarism Check revision emails: one version per what the report found (see plagiarismVersion). */
+const PLAGIARISM_VERSIONS: readonly TemplateVersion[] = [
+  {
+    id: '',
+    label: 'Similarity too high',
+    hint: 'Sent when only the similarity is over the conference’s limit.',
+  },
+  {
+    id: 'ai',
+    label: 'AI content too high',
+    hint: 'Sent when only the AI-paraphrased content is over the conference’s limit.',
+  },
+  {
+    id: 'both',
+    label: 'Both too high',
+    hint: 'Sent when the similarity and the AI-paraphrased content are both over their limits.',
+  },
+  {
+    id: 'other',
+    label: 'Other reason',
+    hint: 'Sent when the chair asks for a revision but neither figure is over its limit (or the report’s figures could not be read).',
+  },
+];
+
+export const TEMPLATE_VERSIONS: Readonly<
+  Record<string, readonly TemplateVersion[]>
+> = {
+  screeningRevision: PLAGIARISM_VERSIONS,
+  screeningRevisionReminder: PLAGIARISM_VERSIONS,
+  screeningRevisionLastChance: PLAGIARISM_VERSIONS,
+  screeningRevisionFinal: PLAGIARISM_VERSIONS,
+};
+
+/** The version a chair can pick for a Plagiarism Check revision email (the API's names; 'similarity' is the email's own text). */
+export const PLAGIARISM_VERSION_CHOICES = [
+  'similarity',
+  'ai',
+  'both',
+  'other',
+] as const;
+export type PlagiarismVersionChoice =
+  (typeof PLAGIARISM_VERSION_CHOICES)[number];
+/** A choice's version id in TEMPLATE_VERSIONS ('' for the email's own text). */
+export const versionIdOf = (choice: PlagiarismVersionChoice) =>
+  choice === 'similarity' ? '' : choice;
+/** A version id's public name. */
+export const choiceOf = (id: string): PlagiarismVersionChoice =>
+  id === '' ? 'similarity' : (id as PlagiarismVersionChoice);
+
+/** The template key of one version of an email ('' = the email's own key). */
+export const versionKey = (email: string, id: string | null | undefined) =>
+  id ? `${email}__${id}` : email;
+
+/** The email a template key belongs to: "screeningRevision__ai" → "screeningRevision". */
+export const emailOfKey = (key: string) => key.split('__')[0];
+
+/**
+ * What each email (and each of its versions) offers in the editor. Every email that greets its recipient
+ * by `{{first_name}}` also has `{{full_name}}`; both are set when the email is queued (recipientNames).
  */
 export const TEMPLATE_FIELDS: Readonly<Record<string, readonly string[]>> =
   Object.fromEntries(
-    Object.entries(LISTED).map(([key, list]) => [
-      key,
-      list.includes('first_name') && !list.includes('full_name')
-        ? [
-            ...list.slice(0, list.indexOf('first_name') + 1),
-            'full_name',
-            ...list.slice(list.indexOf('first_name') + 1),
-          ]
-        : list,
-    ]),
+    Object.entries(LISTED).flatMap(([key, list]) => {
+      const i = list.indexOf('first_name');
+      const fields =
+        i >= 0 && !list.includes('full_name')
+          ? [...list.slice(0, i + 1), 'full_name', ...list.slice(i + 1)]
+          : list;
+      return (TEMPLATE_VERSIONS[key] ?? [{ id: '' }]).map((v) => [
+        versionKey(key, v.id),
+        fields,
+      ]);
+    }),
   );
-
-/**
- * The conditions an email can test with `{{#if name}} … {{else}} … {{/if}}` (core/email/email-render.ts):
- * a part of the text that is only sent in some cases. Each is "on" or "off" for the email being sent.
- */
-export interface TemplateCondition {
-  name: string;
-  /** What it means, for the editor's list. */
-  label: string;
-}
-/** A case shown by the editor's "Preview as": the conditions on in it (the others are off). */
-export interface TemplateScenario {
-  label: string;
-  on: readonly string[];
-}
-
-const REVISION_CONDITIONS: readonly TemplateCondition[] = [
-  {
-    name: 'similarity_over',
-    label: 'Similarity is over the limit (alone or with AI)',
-  },
-  {
-    name: 'ai_over',
-    label: 'AI content is over the limit (alone or with similarity)',
-  },
-  { name: 'both_over', label: 'Both similarity and AI content are over' },
-  { name: 'only_similarity_over', label: 'Only similarity is over' },
-  { name: 'only_ai_over', label: 'Only AI content is over' },
-  { name: 'none_over', label: 'Neither is over (or no figure was read)' },
-  { name: 'contact_email', label: 'The conference has a contact email' },
-];
-const REVISION_SCENARIOS: readonly TemplateScenario[] = [
-  {
-    label: 'Similarity only',
-    on: ['similarity_over', 'only_similarity_over', 'contact_email'],
-  },
-  {
-    label: 'AI content only',
-    on: ['ai_over', 'only_ai_over', 'contact_email'],
-  },
-  {
-    label: 'Both',
-    on: ['similarity_over', 'ai_over', 'both_over', 'contact_email'],
-  },
-  { label: 'Neither over the limit', on: ['none_over', 'contact_email'] },
-  {
-    label: 'No contact email',
-    on: ['similarity_over', 'only_similarity_over'],
-  },
-];
-
-export const TEMPLATE_CONDITIONS: Readonly<
-  Record<string, readonly TemplateCondition[]>
-> = {
-  screeningRevision: REVISION_CONDITIONS,
-  screeningRevisionReminder: REVISION_CONDITIONS,
-  screeningRevisionLastChance: REVISION_CONDITIONS,
-  screeningRevisionFinal: REVISION_CONDITIONS,
-  screeningCoAuthor: [
-    { name: 'is_reminder', label: 'It is the reminder' },
-    { name: 'is_last_day', label: 'It is the last-day reminder' },
-    {
-      name: 'is_last_chance',
-      label: "It is the chair's last chance after the deadline",
-    },
-  ],
-  coAuthorAdded: [
-    {
-      name: 'is_corresponding_author',
-      label: 'The co-author is a corresponding author (gets the email updates)',
-    },
-  ],
-};
-
-export const TEMPLATE_SCENARIOS: Readonly<
-  Record<string, readonly TemplateScenario[]>
-> = {
-  screeningRevision: REVISION_SCENARIOS,
-  screeningRevisionReminder: REVISION_SCENARIOS,
-  screeningRevisionLastChance: REVISION_SCENARIOS,
-  screeningRevisionFinal: REVISION_SCENARIOS,
-  screeningCoAuthor: [
-    { label: 'First email', on: [] },
-    { label: 'Reminder', on: ['is_reminder'] },
-    { label: 'Last day', on: ['is_last_day'] },
-    { label: 'Last chance', on: ['is_last_chance'] },
-  ],
-  coAuthorAdded: [
-    { label: 'Corresponding author', on: ['is_corresponding_author'] },
-    { label: 'Other co-author', on: [] },
-  ],
-};
 
 const REVISION_ONLY = ['revision_reasons'] as const;
 const FROM_CORRECTION = ['correction_reasons', 'correction_deadline'] as const;
@@ -366,37 +347,29 @@ const FROM_REVISION = [
 /** A fixed sentence ("the date shown on your submission page"), not a date from the data. */
 const FIXED_DEADLINE = ['revision_deadline'] as const;
 
+const REVISION_ALSO = [
+  ...REVISION_ONLY,
+  ...FROM_CORRECTION,
+  'reason',
+  ...REVISION_SENTENCES,
+];
+/** The same list for an email and each of its versions. */
+const withVersions = (key: string, list: readonly string[]) =>
+  (TEMPLATE_VERSIONS[key] ?? [{ id: '' }]).map(
+    (v) => [versionKey(key, v.id), list] as const,
+  );
+
 export const TEMPLATE_ALSO_FILLED: Readonly<Record<string, readonly string[]>> =
   {
     screeningCorrection: FROM_REVISION,
     screeningCorrectionReminder: FROM_REVISION,
     screeningCorrectionLastChance: FROM_REVISION,
-    screeningRevision: [
-      ...REVISION_ONLY,
-      ...FROM_CORRECTION,
-      'reason',
-      ...REVISION_SENTENCES,
-    ],
-    screeningRevisionReminder: [
-      ...REVISION_ONLY,
-      ...FROM_CORRECTION,
-      'reason',
-      ...REVISION_SENTENCES,
-    ],
-    screeningRevisionLastChance: [
-      ...REVISION_ONLY,
-      ...FROM_CORRECTION,
-      'reason',
-      ...REVISION_SENTENCES,
-    ],
-    screeningRevisionFinal: [
-      ...REVISION_ONLY,
-      ...FROM_CORRECTION,
-      'reason',
-      ...REVISION_SENTENCES,
-    ],
-    screeningCoAuthor: ['kind_note'],
-    coAuthorAdded: ['updates_note'],
+    ...Object.fromEntries([
+      ...withVersions('screeningRevision', REVISION_ALSO),
+      ...withVersions('screeningRevisionReminder', REVISION_ALSO),
+      ...withVersions('screeningRevisionLastChance', REVISION_ALSO),
+      ...withVersions('screeningRevisionFinal', REVISION_ALSO),
+    ]),
     deskRejection: [...FROM_CORRECTION, ...FROM_REVISION],
     acceptance: FIXED_DEADLINE,
     rejection: FIXED_DEADLINE,

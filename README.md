@@ -594,20 +594,18 @@ Every `/admin/…` route needs a super admin in a two-step-verified session (`@S
   person once, with their name and paper filled in (at most 2000 people).
 - Super admins: `/admin/email-templates` (change a default: copies nobody changed follow it;
   `…/test` sends one with example values) and `/admin/email-log`.
-- **Merge fields are data only** (`core/email/template-fields.ts`: what each email offers, and
-  what it still fills for older texts). Every sentence is in the template, so any word can be
-  changed in Email Templates.
-- **Parts sent only in some cases:** `{{#if name}} … {{else}} … {{/if}}` (nestable;
-  `applyConditions` in `core/email/email-render.ts`). A part is kept when the value named is set
-  and not "0" / "false" / "no"; a paragraph left empty goes; an unpaired marker is never sent;
-  saving a template with unpaired markers answers 400. Each email's conditions and its "Preview
-  as" cases come with the template (`conditions`, `scenarios`). The plagiarism revision emails
-  use `similarity_over`, `ai_over`, `both_over`, `only_similarity_over`, `only_ai_over`,
-  `none_over` and `contact_email`, with the data fields `similarity_percent`,
-  `similarity_limit`, `ai_percent`, `ai_limit`, `contact_email`; the co-author emails
-  `is_corresponding_author`, and `is_reminder` / `is_last_day` / `is_last_chance`. Their default
-  texts are `core/email/default-templates.ts` (migration 0040; checked to write the same emails as
-  the old code-written sentences).
+- **Versions:** an email whose wording depends on the case has versions (`TEMPLATE_VERSIONS` in
+  `core/email/template-fields.ts`), each an ordinary template of its own (key `<email>__<id>`; the
+  email's own key is the first). The sender passes `version` and EmailQueueService takes the words
+  from that version (the conference's copy, else the default) while the On/Off switch, label and
+  Email Logs key stay the email's. Templates list them as `versions` on the email; the editor shows
+  tabs. The four Plagiarism Check revision emails (first, reminder, last day, last chance) have
+  "Similarity too high" (own key), "AI content too high" (`__ai`), "Both too high" (`__both`) and
+  "Other reason" (`__other`), picked by `plagiarismVersion` from the report against the
+  conference's limits. Their merge fields are data: `similarity_percent`, `similarity_limit`,
+  `ai_percent`, `ai_limit`, `contact_email` (the conference's, else "your submission page:
+  <link>"). Default texts: `core/email/default-templates.ts` (migration 0040; the spec checks they
+  send the same emails as the sentences the code used to write, still filled for edited copies).
 - **Names:** every email's `{{first_name}}` / `{{full_name}}` are set when it is queued: for an
   account, its profile's first and full name; for someone without one (a co-author who hasn't
   registered), the full name as written on the paper for both — no guessed first word.

@@ -165,14 +165,14 @@ export class AdminEmailLogQuery extends EmailLogQuery {
 
 // Responses ---------------------------------------------------------------------------------
 
-export class TemplateConditionResponse {
-  @ApiProperty({ example: 'similarity_over' }) name: string;
-  @ApiProperty({ example: 'Similarity is over the limit' }) label: string;
-}
-
-export class TemplateScenarioResponse {
-  @ApiProperty({ example: 'Similarity only' }) label: string;
-  @ApiProperty({ type: [String], example: ['similarity_over'] }) on: string[];
+export class TemplateVersionResponse {
+  @ApiProperty({ example: 'screeningRevision__ai' }) key: string;
+  @ApiProperty({ example: 'AI content too high' }) label: string;
+  @ApiProperty({
+    example:
+      'Sent when only the AI-paraphrased content is over the conference’s limit.',
+  })
+  hint: string;
 }
 
 export class PlatformTemplateResponse {
@@ -199,17 +199,11 @@ export class PlatformTemplateResponse {
   })
   alsoFilled: string[];
   @ApiProperty({
-    type: () => [TemplateConditionResponse],
+    type: () => [TemplateVersionResponse],
     description:
-      'Conditions the text can test with {{#if name}} … {{else}} … {{/if}}: a part sent only in some cases.',
+      'When the wording depends on the case: the versions of this email, each its own template (key "<email>__<id>"; the first is this one). The system sends the one that fits; the editor shows them as tabs. Empty for most emails.',
   })
-  conditions: TemplateConditionResponse[];
-  @ApiProperty({
-    type: () => [TemplateScenarioResponse],
-    description:
-      'The cases the editor can preview ("Preview as"): the conditions on in each; the others are off.',
-  })
-  scenarios: TemplateScenarioResponse[];
+  versions: TemplateVersionResponse[];
   @ApiProperty({ nullable: true, type: String, format: 'date-time' })
   updatedAt: string | null;
 }

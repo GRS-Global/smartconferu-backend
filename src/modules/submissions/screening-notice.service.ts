@@ -5,6 +5,7 @@ import { EmailQueueService } from '../../core/email/email-queue.service.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import { NotificationsService } from '../../core/notifications/notifications.service.js';
 import {
+  chosenPlagiarismVersion,
   type ScreeningRecord,
   screeningReasons,
   SubmissionEmailsService,
@@ -17,6 +18,15 @@ import {
 import { SubmissionsService } from './submissions.service.js';
 import { appPaths } from '../../core/http/app-paths.js';
 import { screeningConfigOf } from './screening/screening-rules.js';
+import {
+  plagiarismFigures,
+  plagiarismVersion,
+} from './screening/plagiarism-notice.js';
+import {
+  choiceOf,
+  type PlagiarismVersionChoice,
+  TEMPLATE_VERSIONS,
+} from '../../core/email/template-fields.js';
 import {
   countryCode,
   isTimeZone,
@@ -34,6 +44,8 @@ export interface ScreeningNotice {
   bell?: boolean;
   /** Report files (names) the chair took off this email; they stay on the version. */
   skipFiles?: readonly string[];
+  /** Plagiarism Check revision emails: the version the chair picked (else the saved one, else the report's). */
+  version?: PlagiarismVersionChoice;
 }
 
 /**
@@ -100,7 +112,7 @@ export class ScreeningNoticeService {
     tx: Tx,
     submission: SubmissionRow,
     version: number,
-    notice: Pick<ScreeningNotice, 'stage' | 'kind'>,
+    notice: Pick<ScreeningNotice, 'stage' | 'kind' | 'version'>,
     by: AuthUser,
     deadline?: string,
   ) {
@@ -135,6 +147,7 @@ export class ScreeningNoticeService {
       kind: notice.kind,
       coAuthors: false,
       ...(plagiarism ? { plagiarism } : {}),
+      ...(notice.version ? { version: notice.version } : {}),
     });
     const first = emails.find(
       (e): e is Extract<typeof e, { template: string }> => 'template' in e,
@@ -144,7 +157,25 @@ export class ScreeningNoticeService {
         'No author of this paper has an email address on file.',
       );
     }
-    return this.emails.preview(tx, first);
+    const email = await this.emails.preview(tx, first);
+    if (!plagiarism) {
+      return email;
+    }
+    // The versions the chair can pick, the one shown, and the one the report suggests (with its figures).
+    const figures = plagiarismFigures(record, plagiarism);
+    return {
+      ...email,
+      versions: TEMPLATE_VERSIONS.screeningRevision.map((v) => ({
+        id: choiceOf(v.id),
+        label: v.label,
+        hint: v.hint,
+      })),
+      version: choiceOf(
+        chosenPlagiarismVersion(record, plagiarism, notice.version),
+      ),
+      suggestedVersion: choiceOf(plagiarismVersion(figures)),
+      figures,
+    };
   }
 
   /** `by` is the chair, or null when AI mode sends it. */

@@ -42,109 +42,13 @@ export const HTML_VALUES = new Set([
 
 export type TemplateValues = Record<string, string | number | null | undefined>;
 
-/** Is a condition on? A value that is there and not "0", "false" or "no". */
-export function conditionHolds(
-  value: string | number | null | undefined,
-): boolean {
-  const v = String(value ?? '')
-    .trim()
-    .toLowerCase();
-  return v !== '' && v !== '0' && v !== 'false' && v !== 'no';
-}
-
-const MARKER = String.raw`{{\s*(?:#if\s+\w+|else|\/if)\s*}}`;
-/** A marker alone in a paragraph the editor made (`<p>{{#if x}}</p>`): the paragraph goes, the marker stays. */
-const MARKER_PARAGRAPH = new RegExp(
-  String.raw`<(p|div)(?:\s[^>]*)?>\s*(${MARKER})\s*(?:<br\s*\/?>)?\s*<\/\1>`,
-  'gi',
-);
-/** The innermost `{{#if name}} … {{else}} … {{/if}}` (no other #if inside it). */
-const INNERMOST_IF =
-  /{{\s*#if\s+(\w+)\s*}}((?:(?!{{\s*#if\b)[\s\S])*?){{\s*\/if\s*}}/i;
-const ELSE = /{{\s*else\s*}}/i;
-
-/**
- * Optional parts of a template: `{{#if similarity_over}} … {{/if}}`, with an optional
- * `{{else}} … ` before the `{{/if}}`; they can be nested. The part is kept when the value named is
- * on (conditionHolds). Markers left unpaired by a typing slip are dropped, never sent. In HTML, a
- * paragraph or list item left empty by a dropped part goes too (`<p><br></p>`, a deliberate blank
- * line, stays).
- */
-export function applyConditions(
-  text: string,
-  values: TemplateValues,
-  { html }: { html: boolean },
-): string {
-  let out = String(text || '');
-  if (!/{{\s*#if\b/i.test(out) && !/{{\s*(?:else|\/if)\s*}}/i.test(out)) {
-    return out;
-  }
-  if (html) {
-    out = out.replace(MARKER_PARAGRAPH, '$2');
-  }
-  for (let guard = 0; guard < 500; guard += 1) {
-    const m = INNERMOST_IF.exec(out);
-    if (!m) break;
-    const [whole, name, inner] = m;
-    const split = ELSE.exec(inner);
-    const yes = split ? inner.slice(0, split.index) : inner;
-    const no = split ? inner.slice(split.index + split[0].length) : '';
-    out =
-      out.slice(0, m.index) +
-      (conditionHolds(values[name]) ? yes : no) +
-      out.slice(m.index + whole.length);
-  }
-  out = out.replace(new RegExp(MARKER, 'gi'), '');
-  if (html) {
-    out = out.replace(/<(p|div|li)(?:\s[^>]*)?>\s*<\/\1>/gi, '');
-  }
-  return out;
-}
-
-/**
- * Whether a template's optional parts are well formed: every `{{#if name}}` closed by a `{{/if}}`,
- * at most one `{{else}}` in each, nothing closed that wasn't opened. null when fine, else what is wrong.
- */
-export function conditionProblem(text: string): string | null {
-  const tokens = String(text || '').match(
-    /{{\s*(?:#if(?:\s+\w*)?|else|\/if)\s*}}/gi,
-  );
-  const stack: { name: string; elses: number }[] = [];
-  for (const raw of tokens ?? []) {
-    const t = raw.replace(/[{}\s]/g, '').toLowerCase();
-    if (t.startsWith('#if')) {
-      const name = raw.replace(/^{{\s*#if\s*|\s*}}$/gi, '');
-      if (!/^\w+$/.test(name)) {
-        return 'Each {{#if …}} needs the name of a condition, e.g. {{#if ai_over}}.';
-      }
-      stack.push({ name, elses: 0 });
-    } else if (t === 'else') {
-      const top = stack.at(-1);
-      if (!top)
-        return '{{else}} is only allowed between {{#if …}} and {{/if}}.';
-      top.elses += 1;
-      if (top.elses > 1) {
-        return `{{#if ${top.name}}} has more than one {{else}}.`;
-      }
-    } else {
-      if (!stack.pop()) return 'There is a {{/if}} without its {{#if …}}.';
-    }
-  }
-  const open = stack.at(-1);
-  return open ? `{{#if ${open.name}}} needs a matching {{/if}}.` : null;
-}
-
-/**
- * `{{name}}` → its value, after the optional parts (applyConditions). In HTML, values are escaped
- * and `*_link` URLs become links.
- */
+/** `{{name}}` → its value. In HTML, values are escaped and `*_link` URLs become links. */
 export function renderTemplate(
   text: string,
   values: TemplateValues,
   { html }: { html: boolean },
 ): string {
-  const kept = applyConditions(text, values, { html });
-  return kept.replace(/{{\s*(\w+)\s*}}/g, (_, key: string) => {
+  return String(text || '').replace(/{{\s*(\w+)\s*}}/g, (_, key: string) => {
     const value = String(values[key] ?? '');
     if (!html) {
       return stripTags(value);

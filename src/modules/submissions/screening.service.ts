@@ -244,7 +244,11 @@ export class ScreeningService {
         tx,
         submission,
         version,
-        { stage: dto.stage, kind: dto.kind ?? 'main' },
+        {
+          stage: dto.stage,
+          kind: dto.kind ?? 'main',
+          ...(dto.version ? { version: dto.version } : {}),
+        },
         user,
         dto.deadline,
       );
@@ -272,9 +276,19 @@ export class ScreeningService {
           kind: dto.kind ?? 'main',
           coAuthors: dto.coAuthors ?? false,
           ...(dto.skipFiles?.length ? { skipFiles: dto.skipFiles } : {}),
+          ...(dto.version ? { version: dto.version } : {}),
         },
         user,
       );
+      // The version the chair picked: its reminders and last chance follow it.
+      if (dto.stage === 'revision' && dto.version) {
+        await this.submissions.setScreeningEmailVersion(
+          tx,
+          submissionId,
+          version,
+          dto.version,
+        );
+      }
       await this.audit.record(
         {
           action: 'submission.screening_notified',
@@ -282,7 +296,12 @@ export class ScreeningService {
           entityType: 'submission',
           entityId: submissionId,
           client,
-          data: { version, stage: dto.stage, kind: dto.kind ?? 'main' },
+          data: {
+            version,
+            stage: dto.stage,
+            kind: dto.kind ?? 'main',
+            ...(dto.version ? { emailVersion: dto.version } : {}),
+          },
         },
         tx,
       );

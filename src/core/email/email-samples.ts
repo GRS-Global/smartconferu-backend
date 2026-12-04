@@ -93,12 +93,6 @@ export const EMAIL_SAMPLE_VALUES: Readonly<Record<string, string>> = {
   ai_limit: '20',
   contact_email: 'support@ictcs2026.example.org',
   conference_location: 'New Delhi, India',
-  corresponding_name: 'Dr. Priya Nair',
-  // "Send me a test" shows one case of each email's {{#if …}} parts: both figures over the limit.
-  similarity_over: 'yes',
-  ai_over: 'yes',
-  both_over: 'yes',
-  is_corresponding_author: 'yes',
   new_decision: 'Accept',
   decision: 'Accept',
   registration_type: 'Physical',

@@ -22,8 +22,14 @@ import type { AuthorRow, SubmissionRow } from './submissions.repository.js';
 import { appPaths } from '../../core/http/app-paths.js';
 import { isOnBehalf } from '../../core/rbac/authorship.js';
 import {
+  PLAGIARISM_VERSION_CHOICES,
+  type PlagiarismVersionChoice,
+  versionIdOf,
+} from '../../core/email/template-fields.js';
+import {
   longDeadline,
-  plagiarismIssues,
+  plagiarismFigures,
+  plagiarismVersion,
   plagiarismWording,
 } from './screening/plagiarism-notice.js';
 import { deadlineDay } from './screening/screening-reminders.js';
@@ -163,10 +169,6 @@ export class SubmissionEmailsService {
         ...this.common(ctx),
         first_name: firstName(to.name, to.email),
         claim_link: this.link(to.hasAccount ? '/login' : '/register'),
-        // Condition for the template: this co-author gets the paper's email updates.
-        is_corresponding_author:
-          submitterIsAuthor && to.corresponding ? 'yes' : '',
-        // Only for older saved texts; the default template words this itself.
         updates_note:
           submitterIsAuthor && to.corresponding
             ? 'You are marked as a corresponding author, so you will receive every update about this paper by email.'
@@ -421,28 +423,14 @@ export class SubmissionEmailsService {
     p: PlagiarismContext,
     step: 'main' | 'reminder' | 'last' | 'final',
   ): Record<string, string> {
-    const num = (v: unknown) => {
-      const n =
-        typeof v === 'number' ? v : v == null || v === '' ? null : Number(v);
-      return n == null || Number.isNaN(n) ? null : n;
-    };
-    const figures = {
-      similarity: num(record.report?.similarity),
-      ai: num(record.report?.ai),
-      similarityLimit: p.limits.similarityLimit,
-      aiLimit: p.limits.aiLimit,
-    };
-    // Only the fields older saved texts still use; the default templates write these sentences themselves.
+    const figures = plagiarismFigures(record, p);
+    // The old sentences, only for a conference's edited older text; the versions write their own words.
     const wording = plagiarismWording(figures, step);
-    const issues = plagiarismIssues(figures);
-    const sim = issues.includes('similarity');
-    const ai = issues.includes('ai');
-    const on = (yes: boolean) => (yes ? 'yes' : '');
     const day = deadlineDay(record.outcome?.deadline);
     const link = this.link(
       appPaths.authorPaper(ctx.conference.slug, this.paperId(ctx)),
     );
-    const contact = ctx.conference.contactEmail?.trim() ?? '';
+    const contact = ctx.conference.contactEmail?.trim();
     return {
       // Data: the report's figures and the conference's limits ("—" for a figure not read).
       similarity_percent:
@@ -450,14 +438,9 @@ export class SubmissionEmailsService {
       similarity_limit: String(figures.similarityLimit),
       ai_percent: figures.ai == null ? '—' : String(figures.ai),
       ai_limit: String(figures.aiLimit),
-      contact_email: contact,
-      // Conditions for the template's {{#if …}} parts: which figure is over its limit.
-      similarity_over: on(sim),
-      ai_over: on(ai),
-      both_over: on(sim && ai),
-      only_similarity_over: on(sim && !ai),
-      only_ai_over: on(ai && !sim),
-      none_over: on(!sim && !ai),
+      // Where the revised paper goes: the conference's contact email, else the author's submission page
+      // (the template says "must be submitted only to {{contact_email}}").
+      contact_email: contact || `your submission page: ${link}`,
       plagiarism_kind: wording.kind,
       plagiarism_findings: wording.findingsHtml,
       closing_request: wording.closingRequest,
@@ -493,6 +476,8 @@ export class SubmissionEmailsService {
       skipFiles?: readonly string[];
       /** Plagiarism Check revisions: the conference's limits and place, for the standard wording. */
       plagiarism?: PlagiarismContext;
+      /** The version the chair picked (else the one the paper was sent before, else the report's). */
+      version?: PlagiarismVersionChoice;
     },
   ): Promise<OutgoingEmail[]> {
     const { record, stage, kind } = notice;
@@ -545,9 +530,15 @@ export class SubmissionEmailsService {
       stage === 'correction'
         ? []
         : screeningReportFiles(record, notice.skipFiles);
+    // A Plagiarism Check revision email is sent in the version that fits the report (similarity, AI, both, other).
+    const version =
+      stage === 'revision' && notice.plagiarism
+        ? chosenPlagiarismVersion(record, notice.plagiarism, notice.version)
+        : '';
     const out: OutgoingEmail[] = updates.map((a): TemplateEmail => ({
       ...this.base(ctx),
       template,
+      ...(version ? { version } : {}),
       recipientType: 'Author',
       to: a,
       values: { ...values, first_name: firstName(a.name, a.email) },
@@ -569,11 +560,6 @@ export class SubmissionEmailsService {
             paper_title: ctx.submission.title,
             submission_id: pid,
             corresponding_name: corresponding,
-            // Conditions for the template: which email of the request this is.
-            is_reminder: kind === 'reminder' ? 'yes' : '',
-            is_last_day: kind === 'last' ? 'yes' : '',
-            is_last_chance: kind === 'final' ? 'yes' : '',
-            // Only for older saved texts; the default template words this itself.
             kind_note: {
               reminder: 'Reminder: ',
               last: 'Final reminder: ',
@@ -587,6 +573,27 @@ export class SubmissionEmailsService {
     }
     return out;
   }
+}
+
+/**
+ * The version of a Plagiarism Check revision email a paper gets (its TEMPLATE_VERSIONS id): the chair's pick
+ * for this email, else the one the paper's revision email was sent in (so the reminders follow it), else
+ * the one that fits the report.
+ */
+export function chosenPlagiarismVersion(
+  record: ScreeningRecord,
+  p: PlagiarismContext,
+  picked?: PlagiarismVersionChoice,
+): string {
+  const saved = record.outcome?.emailVersion;
+  const choice =
+    picked ??
+    (PLAGIARISM_VERSION_CHOICES.includes(saved as PlagiarismVersionChoice)
+      ? (saved as PlagiarismVersionChoice)
+      : undefined);
+  return choice
+    ? versionIdOf(choice)
+    : plagiarismVersion(plagiarismFigures(record, p));
 }
 
 /** The parts of a screening record the emails use. */
@@ -608,6 +615,8 @@ export interface ScreeningRecord {
     reasons?: string[];
     note?: string;
     deadline?: string;
+    /** The version of the revision email the chair sent (similarity / ai / both / other): its reminders follow it. */
+    emailVersion?: string;
   };
   report?: {
     similarity?: number | string | null;

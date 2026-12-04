@@ -17,7 +17,6 @@ import { EmailQueueService } from '../../core/email/email-queue.service.js';
 import type { WrittenEmail } from '../../core/email/email-queue.service.js';
 import { EmailRecipientsService } from '../../core/email/email-recipients.service.js';
 import {
-  conditionProblem,
   emailDate,
   renderTemplate,
   stripTags,
@@ -26,9 +25,9 @@ import {
 import { EMAIL_SAMPLE_VALUES } from '../../core/email/email-samples.js';
 import {
   TEMPLATE_ALSO_FILLED,
-  TEMPLATE_CONDITIONS,
   TEMPLATE_FIELDS,
-  TEMPLATE_SCENARIOS,
+  TEMPLATE_VERSIONS,
+  versionKey,
 } from '../../core/email/template-fields.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
@@ -71,21 +70,13 @@ const toPlatform = (t: PlatformRow): PlatformTemplateResponse => ({
   body: t.body,
   fields: TEMPLATE_FIELDS[t.key] ? [...TEMPLATE_FIELDS[t.key]] : null,
   alsoFilled: [...(TEMPLATE_ALSO_FILLED[t.key] ?? [])],
-  conditions: (TEMPLATE_CONDITIONS[t.key] ?? []).map((c) => ({ ...c })),
-  scenarios: (TEMPLATE_SCENARIOS[t.key] ?? []).map((c) => ({
-    label: c.label,
-    on: [...c.on],
+  versions: (TEMPLATE_VERSIONS[t.key] ?? []).map((v) => ({
+    key: versionKey(t.key, v.id),
+    label: v.label,
+    hint: v.hint,
   })),
   updatedAt: t.updatedAt.toISOString(),
 });
-
-/** 400 when a template's {{#if …}} parts are not well formed (they would go out wrong). */
-function checkConditions(subject: string, body: string): void {
-  const problem = conditionProblem(subject) ?? conditionProblem(body);
-  if (problem) {
-    throw AppException.validation(problem);
-  }
-}
 
 /** Strips "Dr." and friends and splits a name: the first_name / last_name placeholders. */
 function nameParts(name: string, email: string) {
@@ -172,9 +163,6 @@ export class CommunicationsService {
             eq(conferenceEmailTemplates.key, key),
           ),
         );
-      if (dto.subject !== undefined || dto.body !== undefined) {
-        checkConditions(dto.subject ?? '', dto.body ?? '');
-      }
       const values = {
         enabled: dto.enabled ?? current?.enabled ?? true,
         subject: dto.subject ?? current?.subject ?? base?.subject ?? '',
@@ -641,7 +629,6 @@ export class CommunicationsService {
       if (!base) {
         throw AppException.notFound('The email template');
       }
-      checkConditions(dto.subject, dto.body);
       const [row] = await tx
         .update(emailTemplates)
         .set({
