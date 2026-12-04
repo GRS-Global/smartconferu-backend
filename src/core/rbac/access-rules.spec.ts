@@ -465,6 +465,20 @@ describe('access rules: submission', () => {
     });
   });
 
+  describe('canRestore', () => {
+    it('lets a chair bring a withdrawn paper back, nobody else', () => {
+      expect(rules.canRestore(chairOnPaper({ status: 'withdrawn' }))).toBe(
+        true,
+      );
+      expect(rules.canRestore(chairOnPaper())).toBe(false);
+      expect(rules.canRestore(submitter({ status: 'withdrawn' }))).toBe(false);
+      expect(rules.canRestore(coAuthor({ status: 'withdrawn' }))).toBe(false);
+      expect(
+        rules.canRestore(reviewer('assigned', { status: 'withdrawn' })),
+      ).toBe(false);
+    });
+  });
+
   it('shows decisions to authors and chairs; only chairs decide and manage reviews', () => {
     expect(rules.canViewDecisions(coAuthor())).toBe(true);
     expect(rules.canViewDecisions(reviewer())).toBe(false);

@@ -775,6 +775,7 @@ export class SubmissionResponse {
       editDetails: true,
       editAuthors: true,
       withdraw: true,
+      restore: false,
       decide: false,
     },
   })
@@ -782,6 +783,7 @@ export class SubmissionResponse {
     editDetails: boolean;
     editAuthors: boolean;
     withdraw: boolean;
+    restore: boolean;
     uploadFile: boolean;
     decide: boolean;
   };

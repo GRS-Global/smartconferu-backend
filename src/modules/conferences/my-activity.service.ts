@@ -130,6 +130,11 @@ const AUTHOR: Record<string, (d: Data, paper: string) => Shown> = {
     action: 'Changed',
     description: `${p} was withdrawn.`,
   }),
+  'submission.restored': (_d, p) => ({
+    module: 'Submissions',
+    action: 'Changed',
+    description: `${p} was brought back after it was withdrawn.`,
+  }),
   'submission.fix_requested': (d, p) => ({
     module: 'Submissions',
     action: 'Sent',

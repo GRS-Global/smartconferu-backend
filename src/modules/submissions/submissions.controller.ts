@@ -435,6 +435,21 @@ export class SubmissionsController {
     );
   }
 
+  @Post(':submissionId/restore')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Bring a withdrawn paper back (a chair only). It is submitted again; its review assignments were removed on withdrawal, so assign reviewers again',
+  })
+  @ApiOkResponse({ type: SubmissionResponse })
+  restore(
+    @CurrentUser() user: AuthUser,
+    @SubmissionId() submissionId: string,
+    @Client() client: ClientInfo,
+  ): Promise<SubmissionResponse> {
+    return this.submissions.restore(user, submissionId, client);
+  }
+
   @Post(':submissionId/withdraw')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({

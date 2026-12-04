@@ -372,6 +372,7 @@ export function toSubmission(
       editDetails: rules.canEditDetails(access),
       editAuthors: rules.canEditAuthors(access),
       withdraw: rules.canWithdraw(access),
+      restore: rules.canRestore(access),
       uploadFile: rules.canUploadFile(access),
       decide: rules.canDecide(access),
     },

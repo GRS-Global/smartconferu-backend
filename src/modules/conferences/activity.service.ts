@@ -163,6 +163,11 @@ const SHOWN: Record<
     action: 'Changed',
     description: `Withdrew ${f.paper(s)}.`,
   }),
+  'submission.restored': (_d, f, s) => ({
+    module: 'Submissions',
+    action: 'Changed',
+    description: `Brought back the withdrawn ${f.paper(s)}.`,
+  }),
   'submission.deleted': (d) => ({
     module: 'Submissions',
     action: 'Deleted',

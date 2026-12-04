@@ -1016,6 +1016,131 @@ describe('Submissions, screening and the email queue', () => {
         .expect(422);
       expect(again.body.message).toBe('This paper has already been withdrawn.');
     });
+
+    it("a chair brings an author's withdrawn paper back; nobody else can", async () => {
+      const { chair, author, coAuthor, submission } = await submitted();
+      const outsider = await person();
+      const id = submission.id as string;
+      // Not withdrawn yet: nothing to bring back.
+      const early = await as(chair.token)
+        .post(`/submissions/${id}/restore`)
+        .expect(422);
+      expect(early.body.message).toBe('This paper is not withdrawn.');
+
+      const reviewer = await person();
+      await t.db.query(
+        `insert into review_assignments (submission_id, reviewer_id, status) values ($1, $2, 'accepted')`,
+        [id, reviewer.id],
+      );
+      await as(coAuthor.token).post(`/submissions/${id}/withdraw`).expect(200);
+      const chairView = await as(chair.token)
+        .get(`/submissions/${id}`)
+        .expect(200);
+      expect(chairView.body).toMatchObject({
+        status: 'withdrawn',
+        withdrawnBy: 'author',
+        can: { restore: true, withdraw: false },
+      });
+
+      // The authors, an outsider and a reviewer cannot bring it back.
+      await as(author.token).post(`/submissions/${id}/restore`).expect(403);
+      await as(coAuthor.token).post(`/submissions/${id}/restore`).expect(403);
+      await as(outsider.token).post(`/submissions/${id}/restore`).expect(404);
+      const authorView = await as(author.token)
+        .get(`/submissions/${id}`)
+        .expect(200);
+      expect(authorView.body.can.restore).toBe(false);
+      expect(authorView.body.status).toBe('withdrawn');
+
+      // The chair brings it back.
+      const res = await as(chair.token)
+        .post(`/submissions/${id}/restore`)
+        .expect(200);
+      expect(res.body).toMatchObject({
+        status: 'submitted',
+        withdrawnAt: null,
+        withdrawnBy: null,
+        can: { restore: false, withdraw: true },
+      });
+      // The authors are told (not the chair who did it); the assignment taken away on withdrawal stays removed.
+      expect(await bell(author.id)).toContain('restored');
+      expect(await bell(coAuthor.id)).toContain('restored');
+      expect(await bell(chair.id)).not.toContain('restored');
+      const assignment = await t.db.query<{ status: string }>(
+        'select status from review_assignments where submission_id = $1',
+        [id],
+      );
+      expect(assignment.rows[0].status).toBe('removed');
+      // It is a normal paper again: the author sees it open and can change it.
+      const back = await as(author.token).get(`/submissions/${id}`).expect(200);
+      expect(back.body).toMatchObject({
+        status: 'submitted',
+        can: { editDetails: true, withdraw: true },
+      });
+      await as(author.token)
+        .patch(`/submissions/${id}`, {
+          title: 'A new title after coming back',
+          abstract: 'x',
+          keywords: ['test'],
+        })
+        .expect(200);
+      // It is on the record.
+      const audit = await t.db.query<{ data: { withdrawnBy: string } }>(
+        `select data from audit_log where action = 'submission.restored' and entity_id = $1`,
+        [id],
+      );
+      expect(audit.rows).toHaveLength(1);
+      expect(audit.rows[0].data.withdrawnBy).toBe('author');
+      // And can be withdrawn again, and brought back again.
+      await as(author.token).post(`/submissions/${id}/withdraw`).expect(200);
+      await as(chair.token).post(`/submissions/${id}/restore`).expect(200);
+    });
+
+    it('does not bring a paper back when another paper took its title meanwhile', async () => {
+      const { chair, author, conferenceId, submission } = await submitted();
+      const id = submission.id as string;
+      await as(author.token).post(`/submissions/${id}/withdraw`).expect(200);
+      // A withdrawn paper's title is free: the same title is submitted again.
+      const again = await as(author.token)
+        .post(
+          `/conferences/${conferenceId}/submissions`,
+          paper([
+            {
+              name: 'Ada Author',
+              email: author.email,
+              corresponding: true,
+              affiliation: 'IIT Bombay',
+              city: 'Mumbai',
+              country: 'India',
+            },
+          ]),
+        )
+        .expect(201);
+      expect(again.body.title).toBe(submission.title);
+      const refused = await as(chair.token)
+        .post(`/submissions/${id}/restore`)
+        .expect(409);
+      expect(refused.body.code).toBe('DUPLICATE_TITLE');
+      expect(refused.body.message).toMatch(
+        /same title was submitted while this one was withdrawn/,
+      );
+      const still = await as(chair.token).get(`/submissions/${id}`).expect(200);
+      expect(still.body.status).toBe('withdrawn');
+    });
+
+    it("a chair's own withdrawal can be brought back too", async () => {
+      const { chair, author, submission } = await submitted();
+      const id = submission.id as string;
+      await as(chair.token).post(`/submissions/${id}/withdraw`).expect(200);
+      const res = await as(chair.token)
+        .post(`/submissions/${id}/restore`)
+        .expect(200);
+      expect(res.body).toMatchObject({
+        status: 'submitted',
+        withdrawnBy: null,
+      });
+      expect(await bell(author.id)).toContain('restored');
+    });
   });
 
   describe('screening and stages', () => {

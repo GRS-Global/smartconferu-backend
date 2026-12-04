@@ -560,6 +560,14 @@ export function canWithdraw(s: SubmissionAccess): boolean {
   return s.notifiedOutcome !== 'reject';
 }
 
+/**
+ * Bring a withdrawn paper back: a chair only (an author's withdrawal is undone by the chair, not by the author).
+ * The paper returns as submitted; its open review assignments were removed when it was withdrawn, so the chair assigns again.
+ */
+export function canRestore(s: SubmissionAccess): boolean {
+  return isChair(s.conference) && s.status === 'withdrawn';
+}
+
 /** The decision history (decision_events: read). */
 export function canViewDecisions(s: SubmissionAccess): boolean {
   return isAuthorOf(s) || isChair(s.conference);

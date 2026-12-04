@@ -625,6 +625,77 @@ export class SubmissionsService {
     });
   }
 
+  /**
+   * A chair brings a withdrawn paper back (the authors asked, or it was withdrawn by mistake). The paper is
+   * submitted again; the review assignments removed on withdrawal are not brought back (the chair assigns
+   * again), sent reviews were kept. The authors and the other chairs are told by bell.
+   */
+  async restore(
+    user: AuthUser,
+    submissionId: string,
+    client: ClientInfo,
+  ): Promise<SubmissionResponse> {
+    return this.database.transaction(async (tx) => {
+      const { access, submission } = await this.lock(tx, user, submissionId);
+      if (!rules.isChair(access.conference)) {
+        throw AppException.forbidden(
+          'Only a chair of the conference can bring a withdrawn paper back.',
+        );
+      }
+      if (!rules.canRestore(access)) {
+        throw AppException.businessRule('This paper is not withdrawn.');
+      }
+      // A new paper may have taken the title meanwhile (withdrawn papers do not count for it).
+      const { found } = await this.submissions.duplicate(
+        tx,
+        submission.conferenceId,
+        submission.title,
+        user.id,
+        submissionId,
+      );
+      if (found) {
+        throw new AppException(
+          HttpStatus.CONFLICT,
+          ErrorCode.DUPLICATE_TITLE,
+          'Another paper with the same title was submitted while this one was withdrawn, so it cannot be brought back. Change the title of that paper or withdraw it first.',
+        );
+      }
+      const was = submission.withdrawnBy === 'chair' ? 'chair' : 'author';
+      await this.submissions.update(tx, submissionId, {
+        status: 'submitted',
+        withdrawnAt: null,
+        withdrawnBy: null,
+      });
+      const info = (await this.submissions.conferenceInfo(
+        tx,
+        submission.conferenceId,
+      ))!;
+      const pid = paperId(info.acronym, submission.paperNo);
+      const chairs = (await this.recipients.chairs(tx, info.id)).map(
+        (c) => c.userId!,
+      );
+      await this.notifications.notify(
+        tx,
+        [
+          ...(await this.submissions.linkedUserIds(tx, submissionId)),
+          ...chairs,
+        ].filter((id) => id !== user.id),
+        {
+          kind: 'restored',
+          title: `Paper brought back: ${pid}`,
+          body: `${submission.title} was withdrawn and has been brought back by the chair.`,
+          conferenceId: info.id,
+          submissionId,
+          link: `/submissions/${pid}`,
+        },
+      );
+      await this.record(tx, user, client, 'submission.restored', submissionId, {
+        withdrawnBy: was,
+      });
+      return this.view(tx, user, submissionId);
+    });
+  }
+
   // Chairs -----------------------------------------------------------------------------------
 
   /**
