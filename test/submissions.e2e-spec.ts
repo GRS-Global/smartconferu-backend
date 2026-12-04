@@ -208,7 +208,7 @@ describe('Submissions, screening and the email queue', () => {
           {
             to: author.email,
             subject:
-              'Submission received: Graph networks for protein folding (ICX-1)',
+              'Submission received: Graph networks for protein folding (1)',
           },
           expect.objectContaining({ to: chair.email }),
           expect.objectContaining({ to: coAuthor.email.toUpperCase() }),
@@ -225,7 +225,7 @@ describe('Submissions, screening and the email queue', () => {
       // The email is the conference's template in the platform frame.
       const receipt = t.outbox().find((m) => m.to === author.email)!;
       expect(receipt.html).toContain('ICX 2027');
-      expect(receipt.text).toContain('Submission ID: ICX-1');
+      expect(receipt.text).toContain('Submission ID: 1');
 
       expect(await bell(chair.id)).toContain('new_submission');
       expect(await bell(coAuthor.id)).toEqual(['coauthor_added']);

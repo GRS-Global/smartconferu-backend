@@ -132,7 +132,8 @@ export class SubmissionEmailsService {
   private common(ctx: PaperContext) {
     const details = ctx.submission.details as Record<string, unknown>;
     return {
-      submission_id: this.paperId(ctx),
+      // The paper's number only (no acronym) in every email.
+      submission_id: String(ctx.submission.paperNo),
       paper_number: String(ctx.submission.paperNo),
       paper_title: ctx.submission.title,
       track:
@@ -393,7 +394,8 @@ export class SubmissionEmailsService {
     ctx: PaperContext,
   ): Promise<OutgoingEmail[]> {
     const values = {
-      submission_id: this.paperId(ctx),
+      // The paper's number only (no acronym) in every email.
+      submission_id: String(ctx.submission.paperNo),
       paper_title: ctx.submission.title,
     };
     const { updates } = await this.authorRecipients(executor, ctx);
@@ -505,7 +507,7 @@ export class SubmissionEmailsService {
           ? `screeningRevision${suffix}`
           : 'deskRejection';
     const values = {
-      submission_id: pid,
+      submission_id: String(ctx.submission.paperNo),
       paper_title: ctx.submission.title,
       upload_link: this.link(appPaths.authorPaper(ctx.conference.slug, pid)),
       correction_reasons: reasons.html,
@@ -524,10 +526,8 @@ export class SubmissionEmailsService {
       ...(stage === 'correction' && notice.correction
         ? {
             ...correctionValues(notice.correction),
-            // What the chair typed (reasons and note) as its own paragraph, '' when nothing.
-            chair_note: screeningReasons(record, stage).lines.length
-              ? `<p>${reasons.html}</p>`
-              : '',
+            // Only what the chair typed as a note ('' when nothing); the failed checks are the version's own text.
+            chair_note: chairNoteOf(record),
           }
         : {}),
     };
@@ -588,7 +588,7 @@ export class SubmissionEmailsService {
           values: {
             first_name: firstName(a.name, a.email),
             paper_title: ctx.submission.title,
-            submission_id: pid,
+            submission_id: String(ctx.submission.paperNo),
             corresponding_name: corresponding,
             kind_note: {
               reminder: 'Reminder: ',
@@ -722,6 +722,36 @@ export function reportSharedWithAuthors(
 }
 
 /** The reasons and note of a screening decision, as an HTML list, and its deadline. */
+/** The chair's own note on an Initial Check correction, as a paragraph ('' when there is none). */
+function chairNoteOf(record: ScreeningRecord): string {
+  // The app also saves the failed checks' own sentences as reasons; the version already says those.
+  const own = (record.correction?.reasons ?? [])
+    .map((r) => String(r).trim())
+    .filter((r) => r && !isCheckSentence(r));
+  const note = String(
+    record.check?.comment ?? record.correction?.note ?? '',
+  ).trim();
+  const lines = [...own.map((r) => `• ${r}`), ...(note ? [note] : [])];
+  return lines.length
+    ? `<p>${lines.map((l) => escapeHtml(l).replace(/\n/g, '<br>')).join('<br>')}</p>`
+    : '';
+}
+
+/** A sentence the app writes for a failed Initial Check (evaluateCheck's `problem`), not the chair's own words. */
+function isCheckSentence(text: string): boolean {
+  return (
+    text ===
+      'The paper is not editable (scanned or image-only PDF). Please upload a text-based PDF or Word file.' ||
+    text === 'The paper must be written in English.' ||
+    /^Please use the (single|double) column conference template\.$/.test(
+      text,
+    ) ||
+    /^The paper is too (short|long) \(\d+ pages?\)\. In (single|double) column the (minimum|maximum) is \d+ pages\.$/.test(
+      text,
+    )
+  );
+}
+
 export function screeningReasons(
   record: ScreeningRecord,
   stage: 'correction' | 'revision' | 'reject',

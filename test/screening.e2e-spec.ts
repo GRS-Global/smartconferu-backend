@@ -832,7 +832,7 @@ describe('Paper files, screening settings and AI mode', () => {
     it('similarity over its limit: the similarity email alone', async () => {
       const { mail } = await revisionEmail({ similarity: 40, ai: 5 });
       expect(mail.subject).toBe(
-        'Similarity - ICX 2027 | Notification for Paper Id – ICX-1',
+        'Similarity - ICX 2027 | Notification for Paper Id – 1',
       );
       expect(mail.text).toContain('Dear Author,');
       expect(mail.text).toContain('Greetings from Team ICX 2027!');
@@ -861,7 +861,7 @@ describe('Paper files, screening settings and AI mode', () => {
     it('AI content over its limit: the AI email alone', async () => {
       const { mail } = await revisionEmail({ similarity: 10, ai: 69 });
       expect(mail.subject).toBe(
-        'AI - ICX 2027 | Notification for Paper Id – ICX-1',
+        'AI - ICX 2027 | Notification for Paper Id – 1',
       );
       expect(mail.text).toContain(
         'the AI-paraphrased content should not exceed 20%. The current report indicates 69% AI-paraphrased content',
@@ -876,7 +876,7 @@ describe('Paper files, screening settings and AI mode', () => {
     it('both over their limits: one email with both', async () => {
       const { mail } = await revisionEmail({ similarity: 30, ai: 69 });
       expect(mail.subject).toBe(
-        'Similarity & AI - ICX 2027 | Notification for Paper Id – ICX-1',
+        'Similarity & AI - ICX 2027 | Notification for Paper Id – 1',
       );
       expect(mail.text).toContain('approximately 30%');
       expect(mail.text).toContain('69% AI-paraphrased content');
@@ -897,7 +897,7 @@ describe('Paper files, screening settings and AI mode', () => {
         { limits: { similarityLimit: 50 } },
       );
       expect(mail.subject).toBe(
-        'Plagiarism - ICX 2027 | Notification for Paper Id – ICX-1',
+        'Plagiarism - ICX 2027 | Notification for Paper Id – 1',
       );
       expect(mail.text).not.toMatch(/approximately 40%/);
       expect(mail.text).toContain('higher than the conference accepts');
@@ -1023,7 +1023,7 @@ describe('Paper files, screening settings and AI mode', () => {
       const [mail] = await mailsTo(author.email);
       expect(mail.template_key).toBe('screeningRevisionReminder');
       expect(mail.subject).toBe(
-        'Reminder: Similarity - ICX 2027 | Notification for Paper Id – ICX-1',
+        'Reminder: Similarity - ICX 2027 | Notification for Paper Id – 1',
       );
       expect(plain(mail.body)).toContain('This is a gentle reminder');
     });
@@ -1042,7 +1042,7 @@ describe('Paper files, screening settings and AI mode', () => {
       // The standard wording while the template is untouched.
       const standard = await preview({ kind: 'reminder' }).expect(200);
       expect(standard.body.subject).toBe(
-        'Reminder: Similarity - ICX 2027 | Notification for Paper Id – ICX-1',
+        'Reminder: Similarity - ICX 2027 | Notification for Paper Id – 1',
       );
       expect(standard.body.text).toContain('This is a gentle reminder');
       expect(standard.body.off).toBe(false);
@@ -1064,7 +1064,7 @@ describe('Paper files, screening settings and AI mode', () => {
         )
         .expect(200);
       const edited = await preview({ kind: 'reminder' }).expect(200);
-      expect(edited.body.subject).toBe('My edited reminder for ICX-1');
+      expect(edited.body.subject).toBe('My edited reminder for 1');
       expect(edited.body.text).toContain('Edited text, due');
       expect(edited.body.text).not.toContain('gentle reminder');
       await http()
@@ -1113,7 +1113,7 @@ describe('Paper files, screening settings and AI mode', () => {
       const [mail] = await mailsTo(author.email);
       expect(mail.template_key).toBe('screeningRevisionReminder');
       expect(mail.subject).toBe(
-        'Reminder: Similarity - ICX 2027 | Notification for Paper Id – ICX-1',
+        'Reminder: Similarity - ICX 2027 | Notification for Paper Id – 1',
       );
       const text = plain(mail.body);
       expect(text).toContain('Dear Author,');
@@ -1138,7 +1138,7 @@ describe('Paper files, screening settings and AI mode', () => {
       const [mail] = await mailsTo(author.email);
       expect(mail.template_key).toBe('screeningRevisionLastChance');
       expect(mail.subject).toBe(
-        'Last Day: AI - ICX 2027 | Notification for Paper Id – ICX-1',
+        'Last Day: AI - ICX 2027 | Notification for Paper Id – 1',
       );
       const text = plain(mail.body);
       expect(text).toContain(
@@ -1171,7 +1171,7 @@ describe('Paper files, screening settings and AI mode', () => {
         const [mail] = await mailsTo(author.email);
         expect(mail.template_key).toBe('screeningRevisionFinal');
         expect(mail.subject).toBe(
-          'Last Chance: Similarity & AI - ICX 2027 | Notification for Paper Id – ICX-1',
+          'Last Chance: Similarity & AI - ICX 2027 | Notification for Paper Id – 1',
         );
         const text = plain(mail.body);
         expect(text).toContain(
@@ -1379,7 +1379,8 @@ describe('Paper files, screening settings and AI mode', () => {
           .put(`/submissions/${id}/screening/1`, { record })
           .expect(200);
       const full = {
-        // Too short (6 of 8–30 pages): the correction emails' checklist has a line.
+        // Too short (6 of 8–30 pages): the correction emails' checklist has a line; the chair's own
+        // reason is their note.
         check: { decision: 'passed', pages: '6' },
         correction: {
           reasons: ['The abstract is missing.'],
@@ -2091,8 +2092,12 @@ describe('Paper files, screening settings and AI mode', () => {
       ]);
       await t.sendQueuedEmails();
       const email = t.outbox().find((m) => m.to === author.email);
+      // The "Several problems" email lists both failed checks.
       expect(email?.text).toContain(
-        'Please use the single column conference template.',
+        'Paper layout: double column — the conference requires single column',
+      );
+      expect(email?.text).toContain(
+        'Page count: 3 pages — double column papers need 4–15 pages',
       );
       const bell = await t.db.query<{ kind: string }>(
         'select kind from notifications where user_id = $1',

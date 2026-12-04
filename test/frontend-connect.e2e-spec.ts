@@ -564,7 +564,8 @@ describe('Frontend connection helpers', () => {
         .outbox()
         .find((m) => m.to === author.email && /a question/.test(m.subject));
       expect(mail).toBeDefined();
-      expect(mail!.subject).toMatch(/^[A-Z0-9]+-\d+: a question$/);
+      // The paper's number only (no conference acronym) in emails.
+      expect(mail!.subject).toMatch(/^\d+: a question$/);
       expect(mail!.html).toMatch(/Hi Ada, about Graph networks/);
       // it is listed in Email Logs
       const log = await as(chair.token)

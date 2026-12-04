@@ -170,7 +170,8 @@ export class CommunicationsService {
         label: custom
           ? (dto.label ?? current?.label ?? 'Untitled Email') ||
             'Untitled Email'
-          : (current?.label ?? base?.label ?? null),
+          : // A platform email's label is the heading inside it: the chair can word it for this conference.
+            dto.label?.trim() || current?.label || base?.label || null,
         isCustom: custom,
         updatedBy: user.id,
       };
@@ -557,9 +558,7 @@ export class CommunicationsService {
             ...nameParts(to.name, to.email),
             deadline: emailDate(info.submissionDeadline),
             paper_title: papers.map((p) => p.title).join('; '),
-            submission_id: papers
-              .map((p) => paperId(info.acronym, p.paperNo))
-              .join(', '),
+            submission_id: papers.map((p) => String(p.paperNo)).join(', '),
             track: typeof details.track === 'string' ? details.track : '',
             presentation_type:
               typeof details.presentationType === 'string'

@@ -64,7 +64,8 @@ export class UpdateConferenceTemplateDto {
 
   @ApiPropertyOptional({
     maxLength: 200,
-    description: "A custom email's name (a platform email keeps its own).",
+    description:
+      "A custom email's name; for a platform email, the heading shown inside it (the conference's own wording; empty keeps the current one).",
   })
   @IsOptional()
   @Transform(trim)
