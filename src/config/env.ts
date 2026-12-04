@@ -135,6 +135,7 @@ const envSchema = z.object({
    * always go. Leave empty in production: then every email is sent.
    */
   EMAIL_ONLY_TO_ROLES: optionalText,
+  EMAIL_AUTHOR_ONLY_TEMPLATES: optionalText,
   /**
    * Testing: a new conference may have dates that are over (to try the app with a conference that
    * already took place). On by default for now (owner's decision, 2026-11-28); set

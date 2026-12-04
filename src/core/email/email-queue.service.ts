@@ -124,14 +124,37 @@ export class EmailQueueService {
       .map((r) => r.trim().toLowerCase())
       .filter(Boolean);
     this.onlyTo = only.length ? new Set(only) : null;
+    this.authorTemplates = (
+      config.get('EMAIL_AUTHOR_ONLY_TEMPLATES', { infer: true }) ?? ''
+    )
+      .split(',')
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
   }
 
-  /** Whether an email to this recipient type is sent (always, unless EMAIL_ONLY_TO_ROLES is set and leaves it out). */
-  private sendsTo(recipientType: string | null | undefined): boolean {
-    return (
-      !this.onlyTo ||
-      this.onlyTo.has((recipientType ?? '').trim().toLowerCase())
-    );
+  /**
+   * EMAIL_AUTHOR_ONLY_TEMPLATES (testing): template-key prefixes (lower case) an Author may be sent
+   * (e.g. "screening"); empty = no limit.
+   */
+  private readonly authorTemplates: string[];
+
+  /** Why an email is held back in test mode, or null when it is sent. */
+  private heldBack(
+    recipientType: string | null | undefined,
+    templateKey: string,
+  ): string | null {
+    const type = (recipientType ?? '').trim().toLowerCase();
+    if (this.onlyTo && !this.onlyTo.has(type)) {
+      return `Not sent: test mode (EMAIL_ONLY_TO_ROLES only sends to ${[...this.onlyTo].join(', ')})`;
+    }
+    if (
+      type === 'author' &&
+      this.authorTemplates.length > 0 &&
+      !this.authorTemplates.some((p) => templateKey.toLowerCase().startsWith(p))
+    ) {
+      return `Not sent: test mode (EMAIL_AUTHOR_ONLY_TEMPLATES only sends authors: ${this.authorTemplates.join(', ')})`;
+    }
+    return null;
   }
 
   async enqueue(
@@ -185,6 +208,7 @@ export class EmailQueueService {
         label = email.label;
       }
 
+      const heldBack = this.heldBack(email.recipientType, key);
       rows.push({
         conferenceId: email.conference?.id ?? null,
         submissionId: email.submissionId ?? null,
@@ -208,13 +232,9 @@ export class EmailQueueService {
             ? email.conference.contactEmail
             : null,
         // Test mode (EMAIL_ONLY_TO_ROLES): kept in Email Logs, never sent.
-        ...(this.sendsTo(email.recipientType)
+        ...(heldBack === null
           ? { status: 'queued' }
-          : {
-              status: 'failed',
-              error: `Not sent: test mode (EMAIL_ONLY_TO_ROLES only sends to ${[...(this.onlyTo ?? [])].join(', ')})`,
-              nextAttemptAt: null,
-            }),
+          : { status: 'failed', error: heldBack, nextAttemptAt: null }),
         sentBy: options.sentBy ?? null,
         attachments: email.attachments?.length ? email.attachments : null,
       });
