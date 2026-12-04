@@ -520,6 +520,11 @@ export class SubmissionEmailsService {
           ? String(record.report.similarity)
           : '—',
       reason: reasons.html,
+      // Where authors write back (Initial Check and Plagiarism Check emails): the conference's contact
+      // email, else the author's submission page.
+      contact_email:
+        ctx.conference.contactEmail?.trim() ||
+        `your submission page: ${this.link(appPaths.authorPaper(ctx.conference.slug, pid))}`,
       ...(notice.plagiarism
         ? this.plagiarismValues(ctx, record, notice.plagiarism, kind)
         : {}),

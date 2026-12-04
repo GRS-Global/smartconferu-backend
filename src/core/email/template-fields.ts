@@ -42,6 +42,7 @@ const CORRECTION = [
   'correction_deadline',
   'problem_list',
   'chair_note',
+  'contact_email',
   'page_count',
   'page_min',
   'page_max',

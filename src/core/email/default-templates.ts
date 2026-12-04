@@ -195,6 +195,7 @@ const CORRECTION_OPENING = p(
 );
 const CORRECTION_CLOSING = p(
   "You're very close. Once you upload the updated version by <b>{{correction_deadline}}</b> from your submission page, we'll take it from there: {{upload_link}}",
+  'If you have any questions, please write to us at {{contact_email}}.',
   'Best regards,<br>The {{conference_name}} Team',
 );
 const ONE_THING = 'To move it forward, one thing needs your attention: ';
@@ -253,6 +254,7 @@ const CORRECTION_TEMPLATES: Record<string, DefaultTemplate> = {
       '{{problem_list}}{{chair_note}}' +
       p(
         "We're keen to see your updated version. The due date is <b>{{correction_deadline}}</b>, and you can upload it here: {{upload_link}}",
+        'If you have any questions, please write to us at {{contact_email}}.',
         'Best regards,<br>The {{conference_name}} Team',
       ),
   },
@@ -267,6 +269,7 @@ const CORRECTION_TEMPLATES: Record<string, DefaultTemplate> = {
       '{{problem_list}}{{chair_note}}' +
       p(
         'If you can upload the updated version by <b>{{correction_deadline}}</b>, your paper can continue on its way: {{upload_link}}',
+        'If you have any questions, please write to us at {{contact_email}}.',
         'Best regards,<br>The {{conference_name}} Team',
       ),
   },
