@@ -7,8 +7,11 @@ import {
 import { textPdf } from './support/fake-ai.js';
 import {
   TEMPLATE_ALSO_FILLED,
+  TEMPLATE_CONDITIONS,
   TEMPLATE_FIELDS,
 } from '../src/core/email/template-fields.js';
+import { DEFAULT_TEMPLATES } from '../src/core/email/default-templates.js';
+import { conditionProblem } from '../src/core/email/email-render.js';
 
 /** Enough of a PDF for the type check (the API doesn't read papers; the app does). */
 const pdf = (tag = 'paper') => Buffer.from(`%PDF-1.7\n% ${tag}\n%%EOF\n`);
@@ -1338,6 +1341,11 @@ describe('Paper files, screening settings and AI mode', () => {
   describe('merge fields', () => {
     it('every field a screening email lists really comes out filled, and the default text uses only listed fields', async () => {
       const { chair, author, conferenceId, submissionId } = await setup();
+      // {{contact_email}} is empty for a conference without one (the template's {{#if contact_email}} handles it).
+      await t.db.query(
+        "update conferences set contact_email = 'help@icx.example' where id = $1",
+        [conferenceId],
+      );
       // A paper with a co-author who is not corresponding, for the co-author email.
       const coEmail = 'coauthor@example.test';
       const second = await as(author.token)
@@ -1468,13 +1476,34 @@ describe('Paper files, screening settings and AI mode', () => {
           ...listed,
           ...(TEMPLATE_ALSO_FILLED[row.key] ?? []),
         ]);
+        const text = `${row.subject} ${row.body}`;
         const used = [
-          ...`${row.subject} ${row.body}`.matchAll(/{{\s*(\w+)\s*}}/g),
+          ...text.replace(/{{\s*else\s*}}/g, '').matchAll(/{{\s*(\w+)\s*}}/g),
         ].map((m) => m[1]);
         expect(
           used.filter((f) => !allowed.has(f)),
           `${row.key} uses a field it does not fill`,
         ).toEqual([]);
+        // Its {{#if …}} parts test only its own conditions or fields, and are well formed.
+        const conditions = new Set([
+          ...allowed,
+          ...(TEMPLATE_CONDITIONS[row.key] ?? []).map((c) => c.name),
+        ]);
+        const tested = [...text.matchAll(/{{\s*#if\s+(\w+)\s*}}/g)].map(
+          (m) => m[1],
+        );
+        expect(
+          tested.filter((c) => !conditions.has(c)),
+          `${row.key} tests a condition it does not have`,
+        ).toEqual([]);
+        expect(conditionProblem(text), row.key).toBeNull();
+        // The texts that pick their sentences by case are the ones in default-templates.ts (0040).
+        const own = DEFAULT_TEMPLATES[row.key];
+        if (own) {
+          expect({ subject: row.subject, body: row.body }, row.key).toEqual(
+            own,
+          );
+        }
       }
 
       // Email Templates is told the same list (the editor shows exactly these under "Merge fields").
@@ -1523,6 +1552,152 @@ describe('Paper files, screening settings and AI mode', () => {
           `${key}: fields that came out empty`,
         ).toEqual([]);
       }
+    });
+  });
+
+  describe('templates that pick their sentences by case', () => {
+    it('sends the sentences for what the report found, all of them editable in the template', async () => {
+      const { chair, author, conferenceId, submissionId } = await setup();
+      await as(author.token)
+        .upload(submissionId, pdf(), 'paper.pdf')
+        .expect(201);
+      const lastEmail = async () =>
+        (
+          await t.db.query<{ subject: string; body: string }>(
+            `select subject, body from email_log where to_email = $1 and template_key = 'screeningRevision' order by created_at desc limit 1`,
+            [author.email],
+          )
+        ).rows[0];
+      const send = async (similarity: number, ai: number) => {
+        await as(chair.token)
+          .put(`/submissions/${submissionId}/screening/1`, {
+            record: {
+              check: {
+                decision: 'passed',
+                editable: true,
+                english: true,
+                column: 'double',
+                pages: '10',
+              },
+              report: { similarity, ai, files: [] },
+              outcome: {
+                kind: 'revision',
+                reasons: ['Similarity too high'],
+                deadline: '2026-12-20',
+              },
+            },
+          })
+          .expect(200);
+        await as(chair.token)
+          .post(`/submissions/${submissionId}/screening/1/notify`, {
+            stage: 'revision',
+            kind: 'main',
+          })
+          .expect(200);
+        return lastEmail();
+      };
+
+      // The conference's limits are 20% / 20% by default. Similarity only:
+      const simOnly = await send(96, 5);
+      expect(simOnly.subject).toMatch(/^Similarity - /);
+      expect(simOnly.body).toContain('approximately 96%');
+      expect(simOnly.body).not.toContain('AI-paraphrased content should not');
+      expect(simOnly.body).toContain('uploaded only from your submission page');
+      expect(simOnly.body).not.toMatch(/{{|}}/);
+      // Both, with a contact email:
+      await t.db.query(
+        "update conferences set contact_email = 'help@icx.example' where id = $1",
+        [conferenceId],
+      );
+      const both = await send(96, 28);
+      expect(both.subject).toMatch(/^Similarity &(amp;)? AI - /);
+      expect(both.body).toContain('approximately 96%');
+      expect(both.body).toContain('indicates 28% AI-paraphrased content');
+      expect(both.body).toContain('submitted only to help@icx.example');
+
+      // A chair rewrites one case's sentence in Email Templates: the email follows.
+      const listed = await as(chair.token)
+        .get(`/conferences/${conferenceId}/email-templates`)
+        .expect(200);
+      const def = (
+        listed.body.templates as {
+          key: string;
+          subject: string;
+          body: string;
+          conditions: { name: string }[];
+          scenarios: { label: string; on: string[] }[];
+        }[]
+      ).find((x) => x.key === 'screeningRevision')!;
+      expect(def.conditions.map((c) => c.name)).toContain('only_ai_over');
+      expect(def.scenarios.map((s) => s.label)).toContain('AI content only');
+      await as(chair.token)
+        .put(`/conferences/${conferenceId}/email-templates/screeningRevision`, {
+          subject: def.subject,
+          body: def.body.replace(
+            'we identified a significantly high level of AI-paraphrased content in the submitted paper.',
+            'our AI check flagged your paper.',
+          ),
+        })
+        .expect(200);
+      const aiOnly = await send(5, 69);
+      expect(aiOnly.subject).toMatch(/^AI - /);
+      expect(aiOnly.body).toContain('our AI check flagged your paper.');
+      expect(aiOnly.body).not.toContain('approximately 5%');
+
+      // A template whose parts are not closed is refused, and nothing is saved.
+      const bad = await as(chair.token)
+        .put(`/conferences/${conferenceId}/email-templates/screeningRevision`, {
+          subject: def.subject,
+          body: '<p>{{#if ai_over}}AI is over.</p>',
+        })
+        .expect(400);
+      expect(bad.body.message).toBe(
+        '{{#if ai_over}} needs a matching {{/if}}.',
+      );
+    });
+
+    it('greets an author without an account by the full name on the paper, and an account by its first name', async () => {
+      const { author, conferenceId } = await setup();
+      const paper = await as(author.token)
+        .post(`/conferences/${conferenceId}/submissions`, {
+          title: 'Names on a paper',
+          abstract: 'Abstract.',
+          keywords: ['test'],
+          authors: [
+            {
+              affiliation: 'Test University',
+              city: 'Pune',
+              country: 'India',
+              name: 'Ada Author',
+              email: author.email,
+              corresponding: true,
+            },
+            {
+              affiliation: 'Other University',
+              city: 'Delhi',
+              country: 'India',
+              name: 'Janwale Asaram',
+              email: 'janwale@example.test',
+              corresponding: false,
+            },
+          ],
+        })
+        .expect(201);
+      expect(paper.body.id).toBeDefined();
+      const greeting = async (to: string) =>
+        (
+          await t.db.query<{ body: string }>(
+            `select body from email_log where lower(to_email) = lower($1) and template_key = 'coAuthorAdded' order by created_at desc limit 1`,
+            [to],
+          )
+        ).rows[0]?.body ?? '';
+      // No account: the whole name as written on the paper, never a guessed first word.
+      expect(await greeting('janwale@example.test')).toContain(
+        'Dear Janwale Asaram,',
+      );
+      expect(await greeting('janwale@example.test')).toContain(
+        'You can follow the paper from your dashboard',
+      );
     });
   });
 

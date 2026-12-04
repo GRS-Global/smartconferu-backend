@@ -23,6 +23,7 @@ import { appPaths } from '../../core/http/app-paths.js';
 import { isOnBehalf } from '../../core/rbac/authorship.js';
 import {
   longDeadline,
+  plagiarismIssues,
   plagiarismWording,
 } from './screening/plagiarism-notice.js';
 import { deadlineDay } from './screening/screening-reminders.js';
@@ -162,6 +163,10 @@ export class SubmissionEmailsService {
         ...this.common(ctx),
         first_name: firstName(to.name, to.email),
         claim_link: this.link(to.hasAccount ? '/login' : '/register'),
+        // Condition for the template: this co-author gets the paper's email updates.
+        is_corresponding_author:
+          submitterIsAuthor && to.corresponding ? 'yes' : '',
+        // Only for older saved texts; the default template words this itself.
         updates_note:
           submitterIsAuthor && to.corresponding
             ? 'You are marked as a corresponding author, so you will receive every update about this paper by email.'
@@ -416,23 +421,43 @@ export class SubmissionEmailsService {
     p: PlagiarismContext,
     step: 'main' | 'reminder' | 'last' | 'final',
   ): Record<string, string> {
-    const num = (v: unknown) =>
-      typeof v === 'number' ? v : v == null || v === '' ? null : Number(v);
-    const wording = plagiarismWording(
-      {
-        similarity: num(record.report?.similarity),
-        ai: num(record.report?.ai),
-        similarityLimit: p.limits.similarityLimit,
-        aiLimit: p.limits.aiLimit,
-      },
-      step,
-    );
+    const num = (v: unknown) => {
+      const n =
+        typeof v === 'number' ? v : v == null || v === '' ? null : Number(v);
+      return n == null || Number.isNaN(n) ? null : n;
+    };
+    const figures = {
+      similarity: num(record.report?.similarity),
+      ai: num(record.report?.ai),
+      similarityLimit: p.limits.similarityLimit,
+      aiLimit: p.limits.aiLimit,
+    };
+    // Only the fields older saved texts still use; the default templates write these sentences themselves.
+    const wording = plagiarismWording(figures, step);
+    const issues = plagiarismIssues(figures);
+    const sim = issues.includes('similarity');
+    const ai = issues.includes('ai');
+    const on = (yes: boolean) => (yes ? 'yes' : '');
     const day = deadlineDay(record.outcome?.deadline);
     const link = this.link(
       appPaths.authorPaper(ctx.conference.slug, this.paperId(ctx)),
     );
-    const contact = ctx.conference.contactEmail?.trim();
+    const contact = ctx.conference.contactEmail?.trim() ?? '';
     return {
+      // Data: the report's figures and the conference's limits ("—" for a figure not read).
+      similarity_percent:
+        figures.similarity == null ? '—' : String(figures.similarity),
+      similarity_limit: String(figures.similarityLimit),
+      ai_percent: figures.ai == null ? '—' : String(figures.ai),
+      ai_limit: String(figures.aiLimit),
+      contact_email: contact,
+      // Conditions for the template's {{#if …}} parts: which figure is over its limit.
+      similarity_over: on(sim),
+      ai_over: on(ai),
+      both_over: on(sim && ai),
+      only_similarity_over: on(sim && !ai),
+      only_ai_over: on(ai && !sim),
+      none_over: on(!sim && !ai),
       plagiarism_kind: wording.kind,
       plagiarism_findings: wording.findingsHtml,
       closing_request: wording.closingRequest,
@@ -544,6 +569,11 @@ export class SubmissionEmailsService {
             paper_title: ctx.submission.title,
             submission_id: pid,
             corresponding_name: corresponding,
+            // Conditions for the template: which email of the request this is.
+            is_reminder: kind === 'reminder' ? 'yes' : '',
+            is_last_day: kind === 'last' ? 'yes' : '',
+            is_last_chance: kind === 'final' ? 'yes' : '',
+            // Only for older saved texts; the default template words this itself.
             kind_note: {
               reminder: 'Reminder: ',
               last: 'Final reminder: ',

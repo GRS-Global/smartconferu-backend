@@ -281,6 +281,13 @@
       "when": 1796289625508,
       "tag": "0039_plagiarism-email-copies",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796359114491,
+      "tag": "0040_editable-email-templates",
+      "breakpoints": true
     }
   ]
 }

@@ -165,6 +165,16 @@ export class AdminEmailLogQuery extends EmailLogQuery {
 
 // Responses ---------------------------------------------------------------------------------
 
+export class TemplateConditionResponse {
+  @ApiProperty({ example: 'similarity_over' }) name: string;
+  @ApiProperty({ example: 'Similarity is over the limit' }) label: string;
+}
+
+export class TemplateScenarioResponse {
+  @ApiProperty({ example: 'Similarity only' }) label: string;
+  @ApiProperty({ type: [String], example: ['similarity_over'] }) on: string[];
+}
+
 export class PlatformTemplateResponse {
   @ApiProperty() key: string;
   @ApiProperty({ nullable: true, type: String }) module: string | null;
@@ -188,6 +198,18 @@ export class PlatformTemplateResponse {
       'Fields this email still fills although the editor no longer offers them (older texts may use them).',
   })
   alsoFilled: string[];
+  @ApiProperty({
+    type: () => [TemplateConditionResponse],
+    description:
+      'Conditions the text can test with {{#if name}} … {{else}} … {{/if}}: a part sent only in some cases.',
+  })
+  conditions: TemplateConditionResponse[];
+  @ApiProperty({
+    type: () => [TemplateScenarioResponse],
+    description:
+      'The cases the editor can preview ("Preview as"): the conditions on in each; the others are off.',
+  })
+  scenarios: TemplateScenarioResponse[];
   @ApiProperty({ nullable: true, type: String, format: 'date-time' })
   updatedAt: string | null;
 }

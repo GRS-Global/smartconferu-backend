@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Env } from '../../config/env.js';
 import type { Executor } from '../database/database.types.js';
 import {
@@ -8,6 +8,8 @@ import {
   type EmailAttachment,
   emailLog,
   emailTemplates,
+  profiles,
+  users,
 } from '../database/schema/index.js';
 import {
   frameEmail,
@@ -51,6 +53,37 @@ export interface WrittenEmail extends EmailBase {
 }
 
 export type OutgoingEmail = TemplateEmail | WrittenEmail;
+
+interface AccountName {
+  firstName: string;
+  lastName: string;
+}
+
+/**
+ * `{{first_name}}` and `{{full_name}}` of the person an email goes to, the same way in every email:
+ * - with an account: the first name and full name from their profile;
+ * - without one (an author listed on a paper who hasn't registered): the full name as written on the
+ *   paper for both, since which word is the first name can't be told;
+ * - with neither: what the caller passed (e.g. the part of the address before the @).
+ */
+export function recipientNames(
+  email: TemplateEmail,
+  account: AccountName | undefined,
+): { first_name?: string; full_name?: string } {
+  const passed = email.values ?? {};
+  if (account?.firstName) {
+    return {
+      first_name: account.firstName,
+      full_name: `${account.firstName} ${account.lastName}`.trim(),
+    };
+  }
+  const name = (email.to.name ?? '').trim();
+  if (name) {
+    return { first_name: name, full_name: name };
+  }
+  const fallback = String(passed.first_name ?? '').trim();
+  return fallback ? { first_name: fallback, full_name: fallback } : {};
+}
 
 export interface QueueResult {
   queued: number;
@@ -103,6 +136,7 @@ export class EmailQueueService {
   ): Promise<QueueResult> {
     const list = Array.isArray(emails) ? emails : [emails as OutgoingEmail];
     const templates = await this.loadTemplates(executor, list);
+    const names = await this.accountNames(executor, list);
     const seen = new Set<string>();
     const rows: (typeof emailLog.$inferInsert)[] = [];
     let skipped = 0;
@@ -130,6 +164,7 @@ export class EmailQueueService {
           conference_name: email.conference?.title ?? '',
           conference_acronym: email.conference?.acronym ?? '',
           ...email.values,
+          ...recipientNames(email, names.get(address.toLowerCase())),
         };
         subject = renderTemplate(template.subject, values, { html: false });
         body = renderTemplate(template.body, values, { html: true });
@@ -213,6 +248,37 @@ export class EmailQueueService {
   }
 
   /** The templates these emails need, read once: platform defaults and the conferences' copies. */
+  /** The profile names of the accounts these template emails go to, by lower-case address. */
+  private async accountNames(
+    executor: Executor,
+    emails: readonly OutgoingEmail[],
+  ): Promise<Map<string, AccountName>> {
+    const addresses = [
+      ...new Set(
+        emails
+          .filter((e) => 'template' in e)
+          .map((e) => e.to.email.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    ];
+    if (addresses.length === 0) return new Map();
+    const rows = await executor
+      .select({
+        email: users.email,
+        firstName: profiles.firstName,
+        lastName: profiles.lastName,
+      })
+      .from(users)
+      .innerJoin(profiles, eq(profiles.id, users.id))
+      .where(inArray(sql`lower(${users.email})`, addresses));
+    return new Map(
+      rows.map((r) => [
+        (r.email ?? '').toLowerCase(),
+        { firstName: r.firstName.trim(), lastName: r.lastName.trim() },
+      ]),
+    );
+  }
+
   private async loadTemplates(
     executor: Executor,
     emails: readonly OutgoingEmail[],
