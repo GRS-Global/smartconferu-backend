@@ -8,6 +8,7 @@ import { DatabaseService } from '../../core/database/database.service.js';
 import type { Executor } from '../../core/database/database.types.js';
 import { EmailQueueService } from '../../core/email/email-queue.service.js';
 import { escapeHtml } from '../../core/email/email-render.js';
+import { paperIdFormatOf } from '../../core/policy/conference-policy.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import { SignedLinks } from '../../core/storage/signed-links.js';
@@ -40,19 +41,6 @@ const METHOD_LABELS: Record<NonNullable<ParticipantRow['method']>, string> = {
   cash: 'Cash',
   other: 'Other',
 };
-
-/**
- * How the conference writes its paper ids (Conference Settings › Submissions › Submission Identifier Format): "prefixed" (ICTIS-5) or
- * "numeric" (#5, the default).
- */
-export function paperIdFormatOf(settings: unknown): 'numeric' | 'prefixed' {
-  const policy =
-    settings && typeof settings === 'object'
-      ? (settings as { submissionPolicy?: { idFormat?: unknown } })
-          .submissionPolicy
-      : undefined;
-  return policy?.idFormat === 'prefixed' ? 'prefixed' : 'numeric';
-}
 
 /** The settings as the chair sees them (the defaults until the first save). */
 export function settingsOf(

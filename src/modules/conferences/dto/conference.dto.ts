@@ -479,6 +479,12 @@ export class ConferenceResponse extends PublicConferenceResponse {
   })
   settings: Record<string, unknown> | null;
   @ApiProperty({
+    enum: ['numeric', 'prefixed'],
+    description:
+      "How the chair wants paper ids written on screen: 'numeric' (#5, the default) or 'prefixed' (ICTIS-5). Only the label; ids and links stay ICTIS-5.",
+  })
+  paperIdFormat: 'numeric' | 'prefixed';
+  @ApiProperty({
     description:
       'The latest deletion request (pending or rejected) seen by chairs; null otherwise.',
     nullable: true,
