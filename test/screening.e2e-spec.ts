@@ -1379,7 +1379,8 @@ describe('Paper files, screening settings and AI mode', () => {
           .put(`/submissions/${id}/screening/1`, { record })
           .expect(200);
       const full = {
-        check: { decision: 'passed' },
+        // Too short (6 of 8–30 pages): the correction emails' checklist has a line.
+        check: { decision: 'passed', pages: '6' },
         correction: {
           reasons: ['The abstract is missing.'],
           deadline: 'Dec 20, 2026',
@@ -1722,6 +1723,145 @@ describe('Paper files, screening settings and AI mode', () => {
       await send(5, 69);
       const after = await t.db.query('select 1 from email_log');
       expect(after.rows.length).toBe(before.rows.length);
+    });
+
+    it('sends the Initial Check correction in the version for what failed, with the checklist in its reminders', async () => {
+      const { chair, author, submissionId } = await setup();
+      await as(author.token)
+        .upload(submissionId, pdf(), 'paper.pdf')
+        .expect(201);
+      const mail = async () =>
+        (
+          await t.db.query<{
+            subject: string;
+            body: string;
+            template_key: string;
+          }>(
+            'select subject, body, template_key from email_log where to_email = $1 order by created_at desc limit 1',
+            [author.email],
+          )
+        ).rows[0];
+      const save = (check: Record<string, unknown>, note?: string) =>
+        as(chair.token)
+          .put(`/submissions/${submissionId}/screening/1`, {
+            record: {
+              check: {
+                decision: 'revision',
+                editable: true,
+                english: true,
+                column: 'single',
+                ...check,
+              },
+              correction: {
+                reasons: [],
+                deadline: '2026-12-20',
+                ...(note ? { note } : {}),
+              },
+            },
+          })
+          .expect(200);
+      const preview = (version?: string) =>
+        as(chair.token)
+          .post(`/submissions/${submissionId}/screening/1/preview`, {
+            stage: 'correction',
+            kind: 'main',
+            ...(version ? { version } : {}),
+          })
+          .expect(200);
+      const send = (kind = 'main', version?: string) =>
+        as(chair.token)
+          .post(`/submissions/${submissionId}/screening/1/notify`, {
+            stage: 'correction',
+            kind,
+            ...(version ? { version } : {}),
+          })
+          .expect(200);
+
+      // Only the page count failed (6 of 8–30): the "Page count" version, with the figures.
+      await save({ pages: '6' });
+      const p1 = await preview();
+      expect(p1.body).toMatchObject({
+        version: 'pages',
+        suggestedVersion: 'pages',
+        suggestionNote: 'Failed: Page count: 6 pages.',
+        templateKey: 'screeningCorrection__pages',
+      });
+      expect(
+        (p1.body.versions as { label: string }[]).map((v) => v.label),
+      ).toEqual([
+        'Several problems',
+        'PDF not editable',
+        'Not in English',
+        'Out of scope',
+        'Wrong layout',
+        'Page count',
+        'Other reason',
+      ]);
+      await send();
+      const pages = await mail();
+      expect(pages.template_key).toBe('screeningCorrection');
+      expect(pages.body).toContain(
+        'your paper has 6 pages, and single column papers for International Conference X 2027 need between 8 and 30 pages.',
+      );
+      expect(pages.body).not.toContain('Please see your submission page');
+
+      // Out of scope and not editable: "Several problems", listing both.
+      await save(
+        { scope: false, editable: false },
+        'Please also add the keywords.',
+      );
+      const p2 = await preview();
+      expect(p2.body).toMatchObject({
+        version: 'several',
+        suggestedVersion: 'several',
+      });
+      await send();
+      const several = await mail();
+      expect(several.body).toContain(
+        '<li>PDF editable: No — the PDF is scanned or image-only</li>',
+      );
+      expect(several.body).toContain(
+        '<li>Scope: outside the conference’s topics</li>',
+      );
+      expect(several.body).toContain('Please also add the keywords.');
+
+      // The chair picks "Out of scope" instead; its reminder keeps the checklist of everything open.
+      await send('main', 'scope');
+      expect((await mail()).body).toContain(
+        'did not appear to match the topics of International Conference X 2027',
+      );
+      await send('reminder');
+      const reminder = await mail();
+      expect(reminder.template_key).toBe('screeningCorrectionReminder');
+      expect(reminder.body).toContain(
+        '<li>Scope: outside the conference’s topics</li>',
+      );
+      expect(reminder.body).toContain(
+        '<li>PDF editable: No — the PDF is scanned or image-only</li>',
+      );
+
+      // Nothing failed: "Other reason", with the chair's note.
+      await save({}, 'The figures are unreadable.');
+      expect((await preview()).body).toMatchObject({
+        version: 'other',
+        suggestedVersion: 'other',
+      });
+
+      // A version belongs to its email only.
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/preview`, {
+          stage: 'correction',
+          kind: 'main',
+          version: 'ai',
+        })
+        .expect(400);
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/preview`, {
+          stage: 'correction',
+          kind: 'reminder',
+          version: 'pages',
+        })
+        .expect(400);
     });
 
     it('greets an author without an account by the full name on the paper, and an account by its first name', async () => {

@@ -22,10 +22,7 @@ import {
 } from 'class-validator';
 import { IsJsonObjectOfSize } from '../../../core/validation/validators.js';
 import { PAYMENT_METHODS, type PaymentMethod } from '../payment.js';
-import {
-  PLAGIARISM_VERSION_CHOICES,
-  type PlagiarismVersionChoice,
-} from '../../../core/email/template-fields.js';
+import { VERSION_CHOICES } from '../../../core/email/template-fields.js';
 
 export { PAYMENT_METHODS, type PaymentMethod };
 
@@ -335,13 +332,13 @@ export class ScreeningNoticeDto {
   skipFiles?: string[];
 
   @ApiPropertyOptional({
-    enum: PLAGIARISM_VERSION_CHOICES,
+    enum: VERSION_CHOICES,
     description:
-      'Plagiarism Check revision emails: the version to send (similarity / ai / both / other too high). Without it, the version the paper was last sent, else the one that fits the report.',
+      'An email with versions (Plagiarism Check revision: similarity / ai / both / other; Initial Check correction: several / editable / english / scope / layout / pages / other): the version to send. Without it, the version the paper was last sent, else the one that fits. A version the email does not have answers 400.',
   })
   @IsOptional()
-  @IsIn(PLAGIARISM_VERSION_CHOICES)
-  version?: PlagiarismVersionChoice;
+  @IsIn(VERSION_CHOICES)
+  version?: string;
 }
 
 export class ScreeningPreviewDto {
@@ -363,18 +360,18 @@ export class ScreeningPreviewDto {
   deadline?: string;
 
   @ApiPropertyOptional({
-    enum: PLAGIARISM_VERSION_CHOICES,
+    enum: VERSION_CHOICES,
     description:
-      'Plagiarism Check revision emails: the version to send (similarity / ai / both / other too high). Without it, the version the paper was last sent, else the one that fits the report.',
+      'An email with versions (Plagiarism Check revision: similarity / ai / both / other; Initial Check correction: several / editable / english / scope / layout / pages / other): the version to send. Without it, the version the paper was last sent, else the one that fits. A version the email does not have answers 400.',
   })
   @IsOptional()
-  @IsIn(PLAGIARISM_VERSION_CHOICES)
-  version?: PlagiarismVersionChoice;
+  @IsIn(VERSION_CHOICES)
+  version?: string;
 }
 
 export class ScreeningVersionChoice {
-  @ApiProperty({ enum: PLAGIARISM_VERSION_CHOICES })
-  id: PlagiarismVersionChoice;
+  @ApiProperty({ enum: VERSION_CHOICES })
+  id: string;
   @ApiProperty({ example: 'AI content too high' }) label: string;
   @ApiProperty() hint: string;
 }
@@ -421,10 +418,15 @@ export class ScreeningPreviewResponse {
       'Plagiarism Check revision emails: the versions the chair can pick, which one is shown, which one the report suggests, and the report figures behind the suggestion.',
   })
   versions?: ScreeningVersionChoice[];
-  @ApiPropertyOptional({ enum: PLAGIARISM_VERSION_CHOICES })
-  version?: PlagiarismVersionChoice;
-  @ApiPropertyOptional({ enum: PLAGIARISM_VERSION_CHOICES })
-  suggestedVersion?: PlagiarismVersionChoice;
+  @ApiPropertyOptional({ enum: VERSION_CHOICES })
+  version?: string;
+  @ApiPropertyOptional({ enum: VERSION_CHOICES })
+  suggestedVersion?: string;
+  @ApiPropertyOptional({
+    description:
+      'Why that version is suggested, in a line (Initial Check: which checks failed).',
+  })
+  suggestionNote?: string;
   @ApiPropertyOptional({ type: () => ScreeningReportFigures })
   figures?: ScreeningReportFigures;
 

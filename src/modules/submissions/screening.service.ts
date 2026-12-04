@@ -4,6 +4,7 @@ import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
 import type { Executor, Tx } from '../../core/database/database.types.js';
 import { AppException } from '../../core/errors/app.exception.js';
+import { versionIdOf } from '../../core/email/template-fields.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import { PlanService } from '../../core/plan/plan.service.js';
 import * as rules from '../../core/rbac/access-rules.js';
@@ -38,6 +39,29 @@ import { storagePaths } from '../../core/storage/storage-paths.js';
  * Plagiarism Check), emailing the authors a screening decision, and recording a decision or a
  * stage (e.g. "Plagiarism clear", after which reviewers can be assigned).
  */
+/**
+ * A version is only for the email that has it: a Plagiarism Check revision (similarity / ai / both / other)
+ * or the first Initial Check correction email (several / editable / english / scope / layout / pages / other).
+ */
+function checkEmailVersion(dto: {
+  stage: string;
+  kind?: string;
+  version?: string;
+}): void {
+  if (!dto.version) return;
+  const email =
+    dto.stage === 'revision'
+      ? 'screeningRevision'
+      : dto.stage === 'correction' && (dto.kind ?? 'main') === 'main'
+        ? 'screeningCorrection'
+        : null;
+  if (!email || versionIdOf(email, dto.version) === undefined) {
+    throw AppException.validation(
+      `This email has no version "${dto.version}".`,
+    );
+  }
+}
+
 @Injectable()
 export class ScreeningService {
   constructor(
@@ -238,6 +262,7 @@ export class ScreeningService {
     version: number,
     dto: ScreeningPreviewDto,
   ): Promise<ScreeningPreviewResponse> {
+    checkEmailVersion(dto);
     return this.database.transaction(async (tx) => {
       const { submission } = await this.requireChair(tx, user, submissionId);
       return this.notices.preview(
@@ -265,6 +290,7 @@ export class ScreeningService {
     dto: ScreeningNoticeDto,
     client: ClientInfo,
   ): Promise<EmailsQueuedResponse> {
+    checkEmailVersion(dto);
     return this.database.transaction(async (tx) => {
       const { submission } = await this.requireChair(tx, user, submissionId);
       const result = await this.notices.send(
@@ -281,12 +307,13 @@ export class ScreeningService {
         user,
       );
       // The version the chair picked: its reminders and last chance follow it.
-      if (dto.stage === 'revision' && dto.version) {
+      if (dto.version) {
         await this.submissions.setScreeningEmailVersion(
           tx,
           submissionId,
           version,
           dto.version,
+          dto.stage === 'revision' ? 'outcome' : 'correction',
         );
       }
       await this.audit.record(

@@ -32,12 +32,21 @@ const SCREENING_PAPER = [
   'upload_link',
 ] as const;
 
+/**
+ * The Initial Check correction emails: the deadline, the checklist of what failed, the chair's own note,
+ * and the figures behind the page-count and layout checks.
+ */
 const CORRECTION = [
   ...SCREENING_PAPER,
   ...CONFERENCE,
-  'correction_reasons',
   'correction_deadline',
-  'reason',
+  'problem_list',
+  'chair_note',
+  'page_count',
+  'page_min',
+  'page_max',
+  'paper_layout',
+  'required_layout',
 ] as const;
 
 const REVISION = [
@@ -256,6 +265,8 @@ const LISTED: Readonly<Record<string, readonly string[]>> = {
 export interface TemplateVersion {
   /** '' for the email's own row, else the suffix of `<email>__<id>`. */
   id: string;
+  /** Its name in the API (what a chair picks), e.g. "similarity" for the plagiarism email's own text. */
+  choice: string;
   /** The tab's name. */
   label: string;
   /** When it is sent. */
@@ -266,23 +277,73 @@ export interface TemplateVersion {
 const PLAGIARISM_VERSIONS: readonly TemplateVersion[] = [
   {
     id: '',
+    choice: 'similarity',
     label: 'Similarity too high',
     hint: 'Sent when only the similarity is over the conference’s limit.',
   },
   {
     id: 'ai',
+    choice: 'ai',
     label: 'AI content too high',
     hint: 'Sent when only the AI-paraphrased content is over the conference’s limit.',
   },
   {
     id: 'both',
+    choice: 'both',
     label: 'Both too high',
     hint: 'Sent when the similarity and the AI-paraphrased content are both over their limits.',
   },
   {
     id: 'other',
+    choice: 'other',
     label: 'Other reason',
     hint: 'Sent when the chair asks for a revision but neither figure is over its limit (or the report’s figures could not be read).',
+  },
+];
+
+/** The Initial Check's first correction email: one version per check that failed, one for several (see correctionVersion). */
+const CORRECTION_VERSIONS: readonly TemplateVersion[] = [
+  {
+    id: '',
+    choice: 'several',
+    label: 'Several problems',
+    hint: 'Sent when more than one check failed: it lists everything to fix.',
+  },
+  {
+    id: 'editable',
+    choice: 'editable',
+    label: 'PDF not editable',
+    hint: 'Sent when only the PDF is not editable (scanned or image-only).',
+  },
+  {
+    id: 'english',
+    choice: 'english',
+    label: 'Not in English',
+    hint: 'Sent when only the language is not English.',
+  },
+  {
+    id: 'scope',
+    choice: 'scope',
+    label: 'Out of scope',
+    hint: 'Sent when only the scope failed: the paper does not fit the conference’s topics yet.',
+  },
+  {
+    id: 'layout',
+    choice: 'layout',
+    label: 'Wrong layout',
+    hint: 'Sent when only the paper layout (single / double column) is not the conference’s.',
+  },
+  {
+    id: 'pages',
+    choice: 'pages',
+    label: 'Page count',
+    hint: 'Sent when only the page count is outside the conference’s range (too short or too long).',
+  },
+  {
+    id: 'other',
+    choice: 'other',
+    label: 'Other reason',
+    hint: 'Sent when the chair asks for a correction but none of the checks failed.',
   },
 ];
 
@@ -293,23 +354,26 @@ export const TEMPLATE_VERSIONS: Readonly<
   screeningRevisionReminder: PLAGIARISM_VERSIONS,
   screeningRevisionLastChance: PLAGIARISM_VERSIONS,
   screeningRevisionFinal: PLAGIARISM_VERSIONS,
+  screeningCorrection: CORRECTION_VERSIONS,
 };
 
-/** The version a chair can pick for a Plagiarism Check revision email (the API's names; 'similarity' is the email's own text). */
-export const PLAGIARISM_VERSION_CHOICES = [
-  'similarity',
-  'ai',
-  'both',
-  'other',
-] as const;
-export type PlagiarismVersionChoice =
-  (typeof PLAGIARISM_VERSION_CHOICES)[number];
-/** A choice's version id in TEMPLATE_VERSIONS ('' for the email's own text). */
-export const versionIdOf = (choice: PlagiarismVersionChoice) =>
-  choice === 'similarity' ? '' : choice;
-/** A version id's public name. */
-export const choiceOf = (id: string): PlagiarismVersionChoice =>
-  id === '' ? 'similarity' : (id as PlagiarismVersionChoice);
+/** Every version name the API accepts (each email accepts only its own: versionIdOf). */
+export const VERSION_CHOICES: readonly string[] = [
+  ...new Set(
+    Object.values(TEMPLATE_VERSIONS).flatMap((list) =>
+      list.map((v) => v.choice),
+    ),
+  ),
+];
+/** A version name's id for this email ('' = its own text); undefined when the email has no such version. */
+export const versionIdOf = (
+  email: string,
+  choice: string,
+): string | undefined =>
+  TEMPLATE_VERSIONS[email]?.find((v) => v.choice === choice)?.id;
+/** A version id's name for this email. */
+export const choiceOf = (email: string, id: string): string =>
+  TEMPLATE_VERSIONS[email]?.find((v) => v.id === id)?.choice ?? id;
 
 /** The template key of one version of an email ('' = the email's own key). */
 export const versionKey = (email: string, id: string | null | undefined) =>
@@ -361,9 +425,23 @@ const withVersions = (key: string, list: readonly string[]) =>
 
 export const TEMPLATE_ALSO_FILLED: Readonly<Record<string, readonly string[]>> =
   {
-    screeningCorrection: FROM_REVISION,
-    screeningCorrectionReminder: FROM_REVISION,
-    screeningCorrectionLastChance: FROM_REVISION,
+    ...Object.fromEntries(
+      withVersions('screeningCorrection', [
+        ...FROM_REVISION,
+        'correction_reasons',
+        'reason',
+      ]),
+    ),
+    screeningCorrectionReminder: [
+      ...FROM_REVISION,
+      'correction_reasons',
+      'reason',
+    ],
+    screeningCorrectionLastChance: [
+      ...FROM_REVISION,
+      'correction_reasons',
+      'reason',
+    ],
     ...Object.fromEntries([
       ...withVersions('screeningRevision', REVISION_ALSO),
       ...withVersions('screeningRevisionReminder', REVISION_ALSO),

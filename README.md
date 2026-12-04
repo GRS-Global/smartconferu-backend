@@ -606,6 +606,17 @@ Every `/admin/…` route needs a super admin in a two-step-verified session (`@S
   `ai_percent`, `ai_limit`, `contact_email` (the conference's, else "your submission page:
   <link>"). Default texts: `core/email/default-templates.ts` (migration 0040; the spec checks they
   send the same emails as the sentences the code used to write, still filled for edited copies).
+- **Initial Check correction emails** (`screening/correction-notice.ts`): the checks are those of the
+  Initial Check table (PDF editable, English, Scope when the conference checks it, Paper layout, Page
+  count), on the table's values (the chair's, else the version file's automatic check, else the
+  defaults). The first email has versions "Several problems" (own key, `{{problem_list}}`), "PDF not
+  editable" (`__editable`), "Not in English" (`__english`), "Out of scope" (`__scope`), "Wrong layout"
+  (`__layout`), "Page count" (`__pages`) and "Other reason" (`__other`): one failed check → its version,
+  more → "Several problems", none → "Other reason"; the chair can pick another and the pick is saved
+  (`correction.emailVersion`). The reminder and last chance are one email each with the checklist.
+  Data fields: `problem_list` (HTML list of what failed), `chair_note` (the chair's reasons and note
+  as a paragraph, empty when none), `page_count`, `page_min`, `page_max`, `paper_layout`,
+  `required_layout`. Migration 0041. A version name another email doesn't have answers 400.
 - **Names:** every email's `{{first_name}}` / `{{full_name}}` are set when it is queued: for an
   account, its profile's first and full name; for someone without one (a co-author who hasn't
   registered), the full name as written on the paper for both — no guessed first word.

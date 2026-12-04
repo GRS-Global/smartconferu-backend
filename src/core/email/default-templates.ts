@@ -1,5 +1,6 @@
 /**
- * The platform's default text of the Plagiarism Check revision emails. Their wording depends on what the
+ * The platform's default text of the Plagiarism Check revision emails (and, below, of the Initial Check
+ * correction emails). Their wording depends on what the
  * report found, so each email has four versions (TEMPLATE_VERSIONS): similarity too high (the email's own
  * key), AI content too high (`__ai`), both (`__both`) and other reason (`__other`). Every version is an
  * ordinary email — all its sentences in the text, merge fields only for data — so a chair can change any
@@ -171,7 +172,7 @@ const VERSIONS: [Case, string][] = [
 ];
 
 /** Every version of every Plagiarism Check revision email, by template key. */
-export const DEFAULT_TEMPLATES: Readonly<Record<string, DefaultTemplate>> =
+const PLAGIARISM_TEMPLATES: Record<string, DefaultTemplate> =
   Object.fromEntries(
     EMAILS.flatMap(([email, step]) =>
       VERSIONS.map(([c, id]) => [
@@ -183,3 +184,96 @@ export const DEFAULT_TEMPLATES: Readonly<Record<string, DefaultTemplate>> =
       ]),
     ),
   );
+
+// ---- Initial Check: the correction emails ----------------------------------------------------------------
+
+const CORRECTION_SUBJECT = 'Next step for your paper – {{submission_id}}';
+const CORRECTION_OPENING = p(
+  'Dear {{first_name}},',
+  "Thank you for submitting your paper to {{conference_name}}. We appreciate the effort behind it, and we'd love to see it in the programme.",
+  'Paper ID: {{submission_id}}<br>Title: {{paper_title}}',
+);
+const CORRECTION_CLOSING = p(
+  "You're very close. Once you upload the updated version by <b>{{correction_deadline}}</b> from your submission page, we'll take it from there: {{upload_link}}",
+  'Best regards,<br>The {{conference_name}} Team',
+);
+const ONE_THING = 'To move it forward, one thing needs your attention: ';
+/** `{{chair_note}}` is the chair's own words as a paragraph (nothing when they wrote none). */
+const correction = (middle: string): DefaultTemplate => ({
+  subject: CORRECTION_SUBJECT,
+  body: CORRECTION_OPENING + middle + '{{chair_note}}' + CORRECTION_CLOSING,
+});
+
+/**
+ * The first correction email, one version per check (TEMPLATE_VERSIONS.screeningCorrection). "Several
+ * problems" (the email's own key) lists everything that failed with `{{problem_list}}`.
+ */
+const CORRECTION_TEMPLATES: Record<string, DefaultTemplate> = {
+  screeningCorrection: correction(
+    p('To move it forward, please take care of the following:') +
+      '{{problem_list}}',
+  ),
+  screeningCorrection__editable: correction(
+    p(
+      `${ONE_THING}the PDF you uploaded is not editable — it looks like a scanned or image-only file. Please upload a text-based PDF, exported directly from Word or LaTeX.`,
+    ),
+  ),
+  screeningCorrection__english: correction(
+    p(
+      `${ONE_THING}papers for {{conference_name}} must be written in English. Please upload the English version of your paper.`,
+    ),
+  ),
+  screeningCorrection__scope: correction(
+    p(
+      `${ONE_THING}in the initial check, your paper did not appear to match the topics of {{conference_name}}. Please revise it so that its contribution clearly fits one of the conference’s tracks, and upload the updated version.`,
+    ),
+  ),
+  screeningCorrection__layout: correction(
+    p(
+      `${ONE_THING}your paper uses the {{paper_layout}} layout, but {{conference_name}} requires the {{required_layout}} conference template. Please reformat your paper using that template.`,
+    ),
+  ),
+  screeningCorrection__pages: correction(
+    p(
+      `${ONE_THING}your paper has {{page_count}} pages, and {{paper_layout}} papers for {{conference_name}} need between {{page_min}} and {{page_max}} pages. Please adjust the length of your paper.`,
+    ),
+  ),
+  screeningCorrection__other: correction(
+    p('To move it forward, there are a few things to take care of:'),
+  ),
+  // The reminders: one plain email each, with the checklist of what is still open.
+  screeningCorrectionReminder: {
+    subject: 'Reminder: Next step for your paper – {{submission_id}}',
+    body:
+      p(
+        'Dear {{first_name}},',
+        'Paper ID: {{submission_id}}<br>Title: {{paper_title}}',
+        'Just a friendly nudge: your paper is nearly ready to move forward, and a few small things are left:',
+      ) +
+      '{{problem_list}}{{chair_note}}' +
+      p(
+        "We're keen to see your updated version. The due date is <b>{{correction_deadline}}</b>, and you can upload it here: {{upload_link}}",
+        'Best regards,<br>The {{conference_name}} Team',
+      ),
+  },
+  screeningCorrectionLastChance: {
+    subject: 'Final reminder: Next step for your paper – {{submission_id}}',
+    body:
+      p(
+        'Dear {{first_name}},',
+        'Paper ID: {{submission_id}}<br>Title: {{paper_title}}',
+        'This is a final reminder, and we really hope to keep your paper with us. These points are still open:',
+      ) +
+      '{{problem_list}}{{chair_note}}' +
+      p(
+        'If you can upload the updated version by <b>{{correction_deadline}}</b>, your paper can continue on its way: {{upload_link}}',
+        'Best regards,<br>The {{conference_name}} Team',
+      ),
+  },
+};
+
+/** The default text of every email that has versions or a checklist, by template key (migration 0040 writes them). */
+export const DEFAULT_TEMPLATES: Readonly<Record<string, DefaultTemplate>> = {
+  ...PLAGIARISM_TEMPLATES,
+  ...CORRECTION_TEMPLATES,
+};

@@ -654,6 +654,26 @@ export class SubmissionsRepository {
       );
   }
 
+  /** The automatic check result on the paper file of version `version` (null: none). */
+  async versionAutoCheck(
+    executor: Executor,
+    submissionId: string,
+    version: number,
+  ): Promise<unknown> {
+    const [row] = await executor
+      .select({ autoCheck: submissionFiles.autoCheck })
+      .from(submissionFiles)
+      .where(
+        and(
+          eq(submissionFiles.submissionId, submissionId),
+          eq(submissionFiles.version, version),
+          inArray(submissionFiles.kind, ['paper', 'revision']),
+        ),
+      )
+      .limit(1);
+    return row?.autoCheck ?? null;
+  }
+
   /**
    * Remembers which version of the Plagiarism Check revision email a version of the paper was sent in
    * (screening.<n>.outcome.emailVersion), so its reminders and last chance use the same one.
@@ -663,16 +683,17 @@ export class SubmissionsRepository {
     submissionId: string,
     version: number,
     choice: string,
+    part: 'outcome' | 'correction' = 'outcome',
   ): Promise<void> {
     await tx
       .update(submissions)
       .set({
-        screening: sql`jsonb_set(${submissions.screening}, ${`{${version},outcome,emailVersion}`}::text[], to_jsonb(${choice}::text), true)`,
+        screening: sql`jsonb_set(${submissions.screening}, ${`{${version},${part},emailVersion}`}::text[], to_jsonb(${choice}::text), true)`,
       })
       .where(
         and(
           eq(submissions.id, submissionId),
-          sql`${submissions.screening} -> ${String(version)} -> 'outcome' is not null`,
+          sql`${submissions.screening} -> ${String(version)} -> ${part} is not null`,
         ),
       );
   }
