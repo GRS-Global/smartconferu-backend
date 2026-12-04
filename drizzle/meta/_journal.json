@@ -281,6 +281,20 @@
       "when": 1796289625508,
       "tag": "0039_plagiarism-email-copies",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796362648948,
+      "tag": "0040_plagiarism-email-versions",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796367409686,
+      "tag": "0041_correction-email-versions",
+      "breakpoints": true
     }
   ]
 }

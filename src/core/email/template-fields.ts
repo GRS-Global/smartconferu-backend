@@ -32,12 +32,21 @@ const SCREENING_PAPER = [
   'upload_link',
 ] as const;
 
+/**
+ * The Initial Check correction emails: the deadline, the checklist of what failed, the chair's own note,
+ * and the figures behind the page-count and layout checks.
+ */
 const CORRECTION = [
   ...SCREENING_PAPER,
   ...CONFERENCE,
-  'correction_reasons',
   'correction_deadline',
-  'reason',
+  'problem_list',
+  'chair_note',
+  'page_count',
+  'page_min',
+  'page_max',
+  'paper_layout',
+  'required_layout',
 ] as const;
 
 const REVISION = [
@@ -45,13 +54,20 @@ const REVISION = [
   ...CONFERENCE,
   'revision_deadline',
   'similarity_percent',
+  'similarity_limit',
+  'ai_percent',
+  'ai_limit',
+  'contact_email',
+  'conference_location',
+] as const;
+/** Sentences the code used to write into these emails; still filled so a conference's edited older text keeps working. */
+const REVISION_SENTENCES = [
   'plagiarism_kind',
   'plagiarism_findings',
   'closing_request',
   'report_note',
   'thanks_line',
   'submit_line',
-  'conference_location',
 ] as const;
 
 const REJECTION = [...SCREENING_PAPER, ...CONFERENCE, 'reason'] as const;
@@ -106,7 +122,7 @@ const REVIEW_REMINDER = fields(
   'review_link',
 );
 
-export const TEMPLATE_FIELDS: Readonly<Record<string, readonly string[]>> = {
+const LISTED: Readonly<Record<string, readonly string[]>> = {
   // Screening
   screeningCorrection: CORRECTION,
   screeningCorrectionReminder: CORRECTION,
@@ -238,6 +254,153 @@ export const TEMPLATE_FIELDS: Readonly<Record<string, readonly string[]>> = {
   teamRoleChanged: [],
 };
 
+// ---- Versions -------------------------------------------------------------------------------------------------
+
+/**
+ * One version of an email whose wording depends on the case. Each version is a complete, ordinary email
+ * (its own row in email_templates, key `<email>__<id>`); the system sends the one that fits, and Email
+ * Templates shows them as tabs of the one email. The email's own key holds the first version. Its On/Off
+ * switch is the email's (EmailQueueService reads it from the email's key).
+ */
+export interface TemplateVersion {
+  /** '' for the email's own row, else the suffix of `<email>__<id>`. */
+  id: string;
+  /** Its name in the API (what a chair picks), e.g. "similarity" for the plagiarism email's own text. */
+  choice: string;
+  /** The tab's name. */
+  label: string;
+  /** When it is sent. */
+  hint: string;
+}
+
+/** The Plagiarism Check revision emails: one version per what the report found (see plagiarismVersion). */
+const PLAGIARISM_VERSIONS: readonly TemplateVersion[] = [
+  {
+    id: '',
+    choice: 'similarity',
+    label: 'Similarity too high',
+    hint: 'Sent when only the similarity is over the conference’s limit.',
+  },
+  {
+    id: 'ai',
+    choice: 'ai',
+    label: 'AI content too high',
+    hint: 'Sent when only the AI-paraphrased content is over the conference’s limit.',
+  },
+  {
+    id: 'both',
+    choice: 'both',
+    label: 'Both too high',
+    hint: 'Sent when the similarity and the AI-paraphrased content are both over their limits.',
+  },
+  {
+    id: 'other',
+    choice: 'other',
+    label: 'Other reason',
+    hint: 'Sent when the chair asks for a revision but neither figure is over its limit (or the report’s figures could not be read).',
+  },
+];
+
+/** The Initial Check's first correction email: one version per check that failed, one for several (see correctionVersion). */
+const CORRECTION_VERSIONS: readonly TemplateVersion[] = [
+  {
+    id: '',
+    choice: 'several',
+    label: 'Several problems',
+    hint: 'Sent when more than one check failed: it lists everything to fix.',
+  },
+  {
+    id: 'editable',
+    choice: 'editable',
+    label: 'PDF not editable',
+    hint: 'Sent when only the PDF is not editable (scanned or image-only).',
+  },
+  {
+    id: 'english',
+    choice: 'english',
+    label: 'Not in English',
+    hint: 'Sent when only the language is not English.',
+  },
+  {
+    id: 'scope',
+    choice: 'scope',
+    label: 'Out of scope',
+    hint: 'Sent when only the scope failed: the paper does not fit the conference’s topics yet.',
+  },
+  {
+    id: 'layout',
+    choice: 'layout',
+    label: 'Wrong layout',
+    hint: 'Sent when only the paper layout (single / double column) is not the conference’s.',
+  },
+  {
+    id: 'pages',
+    choice: 'pages',
+    label: 'Page count',
+    hint: 'Sent when only the page count is outside the conference’s range (too short or too long).',
+  },
+  {
+    id: 'other',
+    choice: 'other',
+    label: 'Other reason',
+    hint: 'Sent when the chair asks for a correction but none of the checks failed.',
+  },
+];
+
+export const TEMPLATE_VERSIONS: Readonly<
+  Record<string, readonly TemplateVersion[]>
+> = {
+  screeningRevision: PLAGIARISM_VERSIONS,
+  screeningRevisionReminder: PLAGIARISM_VERSIONS,
+  screeningRevisionLastChance: PLAGIARISM_VERSIONS,
+  screeningRevisionFinal: PLAGIARISM_VERSIONS,
+  screeningCorrection: CORRECTION_VERSIONS,
+};
+
+/** Every version name the API accepts (each email accepts only its own: versionIdOf). */
+export const VERSION_CHOICES: readonly string[] = [
+  ...new Set(
+    Object.values(TEMPLATE_VERSIONS).flatMap((list) =>
+      list.map((v) => v.choice),
+    ),
+  ),
+];
+/** A version name's id for this email ('' = its own text); undefined when the email has no such version. */
+export const versionIdOf = (
+  email: string,
+  choice: string,
+): string | undefined =>
+  TEMPLATE_VERSIONS[email]?.find((v) => v.choice === choice)?.id;
+/** A version id's name for this email. */
+export const choiceOf = (email: string, id: string): string =>
+  TEMPLATE_VERSIONS[email]?.find((v) => v.id === id)?.choice ?? id;
+
+/** The template key of one version of an email ('' = the email's own key). */
+export const versionKey = (email: string, id: string | null | undefined) =>
+  id ? `${email}__${id}` : email;
+
+/** The email a template key belongs to: "screeningRevision__ai" → "screeningRevision". */
+export const emailOfKey = (key: string) => key.split('__')[0];
+
+/**
+ * What each email (and each of its versions) offers in the editor. Every email that greets its recipient
+ * by `{{first_name}}` also has `{{full_name}}`; both are set when the email is queued (recipientNames).
+ */
+export const TEMPLATE_FIELDS: Readonly<Record<string, readonly string[]>> =
+  Object.fromEntries(
+    Object.entries(LISTED).flatMap(([key, list]) => {
+      const i = list.indexOf('first_name');
+      const fields =
+        i >= 0 && !list.includes('full_name')
+          ? [...list.slice(0, i + 1), 'full_name', ...list.slice(i + 1)]
+          : list;
+      return (TEMPLATE_VERSIONS[key] ?? [{ id: '' }]).map((v) => [
+        versionKey(key, v.id),
+        fields,
+      ]);
+    }),
+  );
+
 const REVISION_ONLY = ['revision_reasons'] as const;
 const FROM_CORRECTION = ['correction_reasons', 'correction_deadline'] as const;
 const FROM_REVISION = [
@@ -248,19 +411,43 @@ const FROM_REVISION = [
 /** A fixed sentence ("the date shown on your submission page"), not a date from the data. */
 const FIXED_DEADLINE = ['revision_deadline'] as const;
 
+const REVISION_ALSO = [
+  ...REVISION_ONLY,
+  ...FROM_CORRECTION,
+  'reason',
+  ...REVISION_SENTENCES,
+];
+/** The same list for an email and each of its versions. */
+const withVersions = (key: string, list: readonly string[]) =>
+  (TEMPLATE_VERSIONS[key] ?? [{ id: '' }]).map(
+    (v) => [versionKey(key, v.id), list] as const,
+  );
+
 export const TEMPLATE_ALSO_FILLED: Readonly<Record<string, readonly string[]>> =
   {
-    screeningCorrection: FROM_REVISION,
-    screeningCorrectionReminder: FROM_REVISION,
-    screeningCorrectionLastChance: FROM_REVISION,
-    screeningRevision: [...REVISION_ONLY, ...FROM_CORRECTION, 'reason'],
-    screeningRevisionReminder: [...REVISION_ONLY, ...FROM_CORRECTION, 'reason'],
-    screeningRevisionLastChance: [
-      ...REVISION_ONLY,
-      ...FROM_CORRECTION,
+    ...Object.fromEntries(
+      withVersions('screeningCorrection', [
+        ...FROM_REVISION,
+        'correction_reasons',
+        'reason',
+      ]),
+    ),
+    screeningCorrectionReminder: [
+      ...FROM_REVISION,
+      'correction_reasons',
       'reason',
     ],
-    screeningRevisionFinal: [...REVISION_ONLY, ...FROM_CORRECTION, 'reason'],
+    screeningCorrectionLastChance: [
+      ...FROM_REVISION,
+      'correction_reasons',
+      'reason',
+    ],
+    ...Object.fromEntries([
+      ...withVersions('screeningRevision', REVISION_ALSO),
+      ...withVersions('screeningRevisionReminder', REVISION_ALSO),
+      ...withVersions('screeningRevisionLastChance', REVISION_ALSO),
+      ...withVersions('screeningRevisionFinal', REVISION_ALSO),
+    ]),
     deskRejection: [...FROM_CORRECTION, ...FROM_REVISION],
     acceptance: FIXED_DEADLINE,
     rejection: FIXED_DEADLINE,

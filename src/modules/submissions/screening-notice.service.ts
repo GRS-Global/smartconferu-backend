@@ -5,6 +5,7 @@ import { EmailQueueService } from '../../core/email/email-queue.service.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import { NotificationsService } from '../../core/notifications/notifications.service.js';
 import {
+  type PlagiarismContext,
   type ScreeningRecord,
   screeningReasons,
   SubmissionEmailsService,
@@ -17,6 +18,21 @@ import {
 import { SubmissionsService } from './submissions.service.js';
 import { appPaths } from '../../core/http/app-paths.js';
 import { screeningConfigOf } from './screening/screening-rules.js';
+import {
+  plagiarismFigures,
+  plagiarismVersion,
+} from './screening/plagiarism-notice.js';
+import {
+  choiceOf,
+  TEMPLATE_VERSIONS,
+} from '../../core/email/template-fields.js';
+import {
+  type CorrectionFacts,
+  correctionFacts,
+  correctionNote,
+  correctionVersion,
+} from './screening/correction-notice.js';
+import type { AutoCheck } from './screening/auto-check.js';
 import {
   countryCode,
   isTimeZone,
@@ -34,6 +50,8 @@ export interface ScreeningNotice {
   bell?: boolean;
   /** Report files (names) the chair took off this email; they stay on the version. */
   skipFiles?: readonly string[];
+  /** Plagiarism Check revision emails: the version the chair picked (else the saved one, else the report's). */
+  version?: string;
 }
 
 /**
@@ -100,7 +118,7 @@ export class ScreeningNoticeService {
     tx: Tx,
     submission: SubmissionRow,
     version: number,
-    notice: Pick<ScreeningNotice, 'stage' | 'kind'>,
+    notice: Pick<ScreeningNotice, 'stage' | 'kind' | 'version'>,
     by: AuthUser,
     deadline?: string,
   ) {
@@ -120,21 +138,21 @@ export class ScreeningNoticeService {
       submission.conferenceId,
     ))!;
     const ctx = await this.papers.context(tx, by, info, submission.id);
-    const plagiarism =
-      notice.stage === 'revision'
-        ? {
-            limits: screeningConfigOf(
-              await this.submissions.conferenceSettings(tx, info.id),
-            ).criteria,
-            place: await this.submissions.conferencePlace(tx, info.id),
-          }
-        : undefined;
+    const { plagiarism, correction } = await this.contextsFor(
+      tx,
+      submission,
+      version,
+      record,
+      notice.stage,
+    );
     const emails = await this.paperEmails.screening(tx, ctx, {
       record,
       stage: notice.stage,
       kind: notice.kind,
       coAuthors: false,
       ...(plagiarism ? { plagiarism } : {}),
+      ...(correction ? { correction } : {}),
+      ...(notice.version ? { version: notice.version } : {}),
     });
     const first = emails.find(
       (e): e is Extract<typeof e, { template: string }> => 'template' in e,
@@ -144,7 +162,74 @@ export class ScreeningNoticeService {
         'No author of this paper has an email address on file.',
       );
     }
-    return this.emails.preview(tx, first);
+    const email = await this.emails.preview(tx, first);
+    const versions =
+      first.version !== undefined
+        ? TEMPLATE_VERSIONS[first.template]
+        : undefined;
+    if (!versions) {
+      return email;
+    }
+    // The versions the chair can pick, the one shown, and the one that fits (and why).
+    const shownId = email.templateKey.includes('__')
+      ? email.templateKey.split('__')[1]
+      : '';
+    const fits = plagiarism
+      ? plagiarismVersion(plagiarismFigures(record, plagiarism))
+      : correctionVersion(correction!);
+    return {
+      ...email,
+      versions: versions.map((v) => ({
+        id: v.choice,
+        label: v.label,
+        hint: v.hint,
+      })),
+      version: choiceOf(first.template, shownId),
+      suggestedVersion: choiceOf(first.template, fits),
+      ...(plagiarism
+        ? { figures: plagiarismFigures(record, plagiarism) }
+        : { suggestionNote: correctionNote(correction!) }),
+    };
+  }
+
+  /**
+   * What the email needs about the paper's check: for a Plagiarism Check revision the conference's limits
+   * and place, for an Initial Check correction the check's values (saved, else found in the PDF) and what failed.
+   */
+  private async contextsFor(
+    tx: Tx,
+    submission: SubmissionRow,
+    version: number,
+    record: ScreeningRecord,
+    stage: ScreeningNotice['stage'],
+  ): Promise<{ plagiarism?: PlagiarismContext; correction?: CorrectionFacts }> {
+    if (stage === 'reject') return {};
+    const config = screeningConfigOf(
+      await this.submissions.conferenceSettings(tx, submission.conferenceId),
+    );
+    if (stage === 'revision') {
+      return {
+        plagiarism: {
+          limits: config.criteria,
+          place: await this.submissions.conferencePlace(
+            tx,
+            submission.conferenceId,
+          ),
+        },
+      };
+    }
+    const auto = await this.submissions.versionAutoCheck(
+      tx,
+      submission.id,
+      version,
+    );
+    return {
+      correction: correctionFacts(
+        record.check as Record<string, unknown> | undefined,
+        auto && typeof auto === 'object' ? (auto as AutoCheck) : null,
+        config,
+      ),
+    };
   }
 
   /** `by` is the chair, or null when AI mode sends it. */
@@ -193,15 +278,13 @@ export class ScreeningNoticeService {
           link: appPaths.authorPaper(info.slug, pid),
         },
       );
-    const plagiarism =
-      notice.stage === 'revision'
-        ? {
-            limits: screeningConfigOf(
-              await this.submissions.conferenceSettings(tx, info.id),
-            ).criteria,
-            place: await this.submissions.conferencePlace(tx, info.id),
-          }
-        : undefined;
+    const { plagiarism, correction } = await this.contextsFor(
+      tx,
+      submission,
+      version,
+      record,
+      notice.stage,
+    );
     return this.emails.enqueue(
       tx,
       'screening_notified',
@@ -209,6 +292,7 @@ export class ScreeningNoticeService {
         record,
         ...notice,
         ...(plagiarism ? { plagiarism } : {}),
+        ...(correction ? { correction } : {}),
       }),
       { sentBy: by?.id ?? null },
     );

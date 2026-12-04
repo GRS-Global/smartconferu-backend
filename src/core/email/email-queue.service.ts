@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Env } from '../../config/env.js';
 import type { Executor } from '../database/database.types.js';
 import {
@@ -8,6 +8,8 @@ import {
   type EmailAttachment,
   emailLog,
   emailTemplates,
+  profiles,
+  users,
 } from '../database/schema/index.js';
 import {
   frameEmail,
@@ -16,6 +18,7 @@ import {
   type TemplateValues,
   VALID_EMAIL,
 } from './email-render.js';
+import { versionKey } from './template-fields.js';
 
 /** The conference an email is about: its templates are used, its name fills the frame. */
 export interface EmailConference {
@@ -38,6 +41,11 @@ interface EmailBase {
 /** An email from a template (the conference's copy, else the platform default). */
 export interface TemplateEmail extends EmailBase {
   template: string;
+  /**
+   * The version of the email to send when its wording depends on the case (TEMPLATE_VERSIONS, e.g. "ai"); its
+   * text comes from `<template>__<version>`. On/Off, label and Email Logs stay the email's own.
+   */
+  version?: string;
   values?: TemplateValues;
 }
 
@@ -51,6 +59,37 @@ export interface WrittenEmail extends EmailBase {
 }
 
 export type OutgoingEmail = TemplateEmail | WrittenEmail;
+
+interface AccountName {
+  firstName: string;
+  lastName: string;
+}
+
+/**
+ * `{{first_name}}` and `{{full_name}}` of the person an email goes to, the same way in every email:
+ * - with an account: the first name and full name from their profile;
+ * - without one (an author listed on a paper who hasn't registered): the full name as written on the
+ *   paper for both, since which word is the first name can't be told;
+ * - with neither: what the caller passed (e.g. the part of the address before the @).
+ */
+export function recipientNames(
+  email: TemplateEmail,
+  account: AccountName | undefined,
+): { first_name?: string; full_name?: string } {
+  const passed = email.values ?? {};
+  if (account?.firstName) {
+    return {
+      first_name: account.firstName,
+      full_name: `${account.firstName} ${account.lastName}`.trim(),
+    };
+  }
+  const name = (email.to.name ?? '').trim();
+  if (name) {
+    return { first_name: name, full_name: name };
+  }
+  const fallback = String(passed.first_name ?? '').trim();
+  return fallback ? { first_name: fallback, full_name: fallback } : {};
+}
 
 export interface QueueResult {
   queued: number;
@@ -103,6 +142,7 @@ export class EmailQueueService {
   ): Promise<QueueResult> {
     const list = Array.isArray(emails) ? emails : [emails as OutgoingEmail];
     const templates = await this.loadTemplates(executor, list);
+    const names = await this.accountNames(executor, list);
     const seen = new Set<string>();
     const rows: (typeof emailLog.$inferInsert)[] = [];
     let skipped = 0;
@@ -121,7 +161,11 @@ export class EmailQueueService {
       let body: string;
       let label: string;
       if ('template' in email) {
-        const template = templates.resolve(email.template, email.conference);
+        const template = templates.resolve(
+          email.template,
+          email.conference,
+          email.version,
+        );
         if (!template) {
           skipped += 1; // turned off by the conference
           continue;
@@ -130,6 +174,7 @@ export class EmailQueueService {
           conference_name: email.conference?.title ?? '',
           conference_acronym: email.conference?.acronym ?? '',
           ...email.values,
+          ...recipientNames(email, names.get(address.toLowerCase())),
         };
         subject = renderTemplate(template.subject, values, { html: false });
         body = renderTemplate(template.body, values, { html: true });
@@ -188,16 +233,30 @@ export class EmailQueueService {
   async preview(
     executor: Executor,
     email: TemplateEmail,
-  ): Promise<{ subject: string; html: string; text: string; off: boolean }> {
+  ): Promise<{
+    subject: string;
+    html: string;
+    text: string;
+    off: boolean;
+    /** The template (or version) whose words these are: what "Change the wording" opens. */
+    templateKey: string;
+  }> {
     const templates = await this.loadTemplates(executor, [email]);
-    const template = templates.resolve(email.template, email.conference);
+    const names = await this.accountNames(executor, [email]);
+    const templateKey = versionKey(email.template, email.version);
+    const template = templates.resolve(
+      email.template,
+      email.conference,
+      email.version,
+    );
     if (!template) {
-      return { subject: '', html: '', text: '', off: true };
+      return { subject: '', html: '', text: '', off: true, templateKey };
     }
     const values = {
       conference_name: email.conference?.title ?? '',
       conference_acronym: email.conference?.acronym ?? '',
       ...email.values,
+      ...recipientNames(email, names.get(email.to.email.trim().toLowerCase())),
     };
     const body = renderTemplate(template.body, values, { html: true });
     return {
@@ -209,16 +268,56 @@ export class EmailQueueService {
       }),
       text: htmlToText(body),
       off: false,
+      templateKey,
     };
   }
 
   /** The templates these emails need, read once: platform defaults and the conferences' copies. */
+  /** The profile names of the accounts these template emails go to, by lower-case address. */
+  private async accountNames(
+    executor: Executor,
+    emails: readonly OutgoingEmail[],
+  ): Promise<Map<string, AccountName>> {
+    const addresses = [
+      ...new Set(
+        emails
+          .filter((e) => 'template' in e)
+          .map((e) => e.to.email.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    ];
+    if (addresses.length === 0) return new Map();
+    const rows = await executor
+      .select({
+        email: users.email,
+        firstName: profiles.firstName,
+        lastName: profiles.lastName,
+      })
+      .from(users)
+      .innerJoin(profiles, eq(profiles.id, users.id))
+      .where(inArray(sql`lower(${users.email})`, addresses));
+    return new Map(
+      rows.map((r) => [
+        (r.email ?? '').toLowerCase(),
+        { firstName: r.firstName.trim(), lastName: r.lastName.trim() },
+      ]),
+    );
+  }
+
   private async loadTemplates(
     executor: Executor,
     emails: readonly OutgoingEmail[],
   ) {
     const templated = emails.filter((e): e is TemplateEmail => 'template' in e);
-    const keys = [...new Set(templated.map((e) => e.template))];
+    const keys = [
+      ...new Set(
+        templated.flatMap((e) =>
+          e.version
+            ? [e.template, versionKey(e.template, e.version)]
+            : [e.template],
+        ),
+      ),
+    ];
     const platform = new Map<string, typeof emailTemplates.$inferSelect>();
     const own = new Map<string, typeof conferenceEmailTemplates.$inferSelect>();
     if (keys.length > 0) {
@@ -249,26 +348,36 @@ export class EmailQueueService {
     }
 
     return {
-      /** The template to send, or null when the conference turned it off. */
+      /**
+       * The template to send, or null when the conference turned the email off. With a version, its words
+       * come from that version (the conference's copy, else the default; the email's own if it has none).
+       */
       resolve(
         key: string,
         conference: EmailConference | null | undefined,
+        version?: string,
       ): Template | null {
         const base = platform.get(key);
         if (!base) {
           throw new Error(`Unknown email template "${key}"`);
         }
-        const copy =
+        const copyOf = (k: string) =>
           base.module === 'account' || !conference
             ? undefined
-            : own.get(`${conference.id}:${key}`);
+            : own.get(`${conference.id}:${k}`);
+        const copy = copyOf(key);
         if (copy && !copy.enabled) {
           return null;
         }
+        const vKey = versionKey(key, version);
+        const words = platform.get(vKey) ?? base;
+        const wordsCopy = platform.has(vKey) ? copyOf(vKey) : copy;
         return {
           label: copy?.label?.trim() || base.label,
-          subject: copy?.subject.trim() ? copy.subject : base.subject,
-          body: copy?.body.trim() ? copy.body : base.body,
+          subject: wordsCopy?.subject.trim()
+            ? wordsCopy.subject
+            : words.subject,
+          body: wordsCopy?.body.trim() ? wordsCopy.body : words.body,
         };
       },
     };

@@ -165,6 +165,16 @@ export class AdminEmailLogQuery extends EmailLogQuery {
 
 // Responses ---------------------------------------------------------------------------------
 
+export class TemplateVersionResponse {
+  @ApiProperty({ example: 'screeningRevision__ai' }) key: string;
+  @ApiProperty({ example: 'AI content too high' }) label: string;
+  @ApiProperty({
+    example:
+      'Sent when only the AI-paraphrased content is over the conference’s limit.',
+  })
+  hint: string;
+}
+
 export class PlatformTemplateResponse {
   @ApiProperty() key: string;
   @ApiProperty({ nullable: true, type: String }) module: string | null;
@@ -188,6 +198,12 @@ export class PlatformTemplateResponse {
       'Fields this email still fills although the editor no longer offers them (older texts may use them).',
   })
   alsoFilled: string[];
+  @ApiProperty({
+    type: () => [TemplateVersionResponse],
+    description:
+      'When the wording depends on the case: the versions of this email, each its own template (key "<email>__<id>"; the first is this one). The system sends the one that fits; the editor shows them as tabs. Empty for most emails.',
+  })
+  versions: TemplateVersionResponse[];
   @ApiProperty({ nullable: true, type: String, format: 'date-time' })
   updatedAt: string | null;
 }

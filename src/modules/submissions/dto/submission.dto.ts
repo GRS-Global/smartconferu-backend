@@ -22,6 +22,7 @@ import {
 } from 'class-validator';
 import { IsJsonObjectOfSize } from '../../../core/validation/validators.js';
 import { PAYMENT_METHODS, type PaymentMethod } from '../payment.js';
+import { VERSION_CHOICES } from '../../../core/email/template-fields.js';
 
 export { PAYMENT_METHODS, type PaymentMethod };
 
@@ -329,6 +330,15 @@ export class ScreeningNoticeDto {
   @IsString({ each: true })
   @MaxLength(300, { each: true })
   skipFiles?: string[];
+
+  @ApiPropertyOptional({
+    enum: VERSION_CHOICES,
+    description:
+      'An email with versions (Plagiarism Check revision: similarity / ai / both / other; Initial Check correction: several / editable / english / scope / layout / pages / other): the version to send. Without it, the version the paper was last sent, else the one that fits. A version the email does not have answers 400.',
+  })
+  @IsOptional()
+  @IsIn(VERSION_CHOICES)
+  version?: string;
 }
 
 export class ScreeningPreviewDto {
@@ -348,6 +358,39 @@ export class ScreeningPreviewDto {
   @IsOptional()
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   deadline?: string;
+
+  @ApiPropertyOptional({
+    enum: VERSION_CHOICES,
+    description:
+      'An email with versions (Plagiarism Check revision: similarity / ai / both / other; Initial Check correction: several / editable / english / scope / layout / pages / other): the version to send. Without it, the version the paper was last sent, else the one that fits. A version the email does not have answers 400.',
+  })
+  @IsOptional()
+  @IsIn(VERSION_CHOICES)
+  version?: string;
+}
+
+export class ScreeningVersionChoice {
+  @ApiProperty({ enum: VERSION_CHOICES })
+  id: string;
+  @ApiProperty({ example: 'AI content too high' }) label: string;
+  @ApiProperty() hint: string;
+}
+
+export class ScreeningReportFigures {
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description: 'Similarity % read from the report; null when not read.',
+  })
+  similarity: number | null;
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description: 'AI-paraphrased % read from the report; null when not read.',
+  })
+  ai: number | null;
+  @ApiProperty() similarityLimit: number;
+  @ApiProperty() aiLimit: number;
 }
 
 export class ScreeningPreviewResponse {
@@ -361,6 +404,31 @@ export class ScreeningPreviewResponse {
 
   @ApiProperty({ description: 'The message as plain text.' })
   text: string;
+
+  @ApiProperty({
+    example: 'screeningRevision__ai',
+    description:
+      'The template whose words these are: the email, or the version of it that fits this paper (e.g. "screeningRevision__ai"). What "Change the wording" opens.',
+  })
+  templateKey: string;
+
+  @ApiPropertyOptional({
+    type: () => [ScreeningVersionChoice],
+    description:
+      'Plagiarism Check revision emails: the versions the chair can pick, which one is shown, which one the report suggests, and the report figures behind the suggestion.',
+  })
+  versions?: ScreeningVersionChoice[];
+  @ApiPropertyOptional({ enum: VERSION_CHOICES })
+  version?: string;
+  @ApiPropertyOptional({ enum: VERSION_CHOICES })
+  suggestedVersion?: string;
+  @ApiPropertyOptional({
+    description:
+      'Why that version is suggested, in a line (Initial Check: which checks failed).',
+  })
+  suggestionNote?: string;
+  @ApiPropertyOptional({ type: () => ScreeningReportFigures })
+  figures?: ScreeningReportFigures;
 
   @ApiProperty({
     description:

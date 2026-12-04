@@ -594,6 +594,32 @@ Every `/admin/…` route needs a super admin in a two-step-verified session (`@S
   person once, with their name and paper filled in (at most 2000 people).
 - Super admins: `/admin/email-templates` (change a default: copies nobody changed follow it;
   `…/test` sends one with example values) and `/admin/email-log`.
+- **Versions:** an email whose wording depends on the case has versions (`TEMPLATE_VERSIONS` in
+  `core/email/template-fields.ts`), each an ordinary template of its own (key `<email>__<id>`; the
+  email's own key is the first). The sender passes `version` and EmailQueueService takes the words
+  from that version (the conference's copy, else the default) while the On/Off switch, label and
+  Email Logs key stay the email's. Templates list them as `versions` on the email; the editor shows
+  tabs. The four Plagiarism Check revision emails (first, reminder, last day, last chance) have
+  "Similarity too high" (own key), "AI content too high" (`__ai`), "Both too high" (`__both`) and
+  "Other reason" (`__other`), picked by `plagiarismVersion` from the report against the
+  conference's limits. Their merge fields are data: `similarity_percent`, `similarity_limit`,
+  `ai_percent`, `ai_limit`, `contact_email` (the conference's, else "your submission page:
+  <link>"). Default texts: `core/email/default-templates.ts` (migration 0040; the spec checks they
+  send the same emails as the sentences the code used to write, still filled for edited copies).
+- **Initial Check correction emails** (`screening/correction-notice.ts`): the checks are those of the
+  Initial Check table (PDF editable, English, Scope when the conference checks it, Paper layout, Page
+  count), on the table's values (the chair's, else the version file's automatic check, else the
+  defaults). The first email has versions "Several problems" (own key, `{{problem_list}}`), "PDF not
+  editable" (`__editable`), "Not in English" (`__english`), "Out of scope" (`__scope`), "Wrong layout"
+  (`__layout`), "Page count" (`__pages`) and "Other reason" (`__other`): one failed check → its version,
+  more → "Several problems", none → "Other reason"; the chair can pick another and the pick is saved
+  (`correction.emailVersion`). The reminder and last chance are one email each with the checklist.
+  Data fields: `problem_list` (HTML list of what failed), `chair_note` (the chair's reasons and note
+  as a paragraph, empty when none), `page_count`, `page_min`, `page_max`, `paper_layout`,
+  `required_layout`. Migration 0041. A version name another email doesn't have answers 400.
+- **Names:** every email's `{{first_name}}` / `{{full_name}}` are set when it is queued: for an
+  account, its profile's first and full name; for someone without one (a co-author who hasn't
+  registered), the full name as written on the paper for both — no guessed first word.
 
 ## AI (modules/ai)
 

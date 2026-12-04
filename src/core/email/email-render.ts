@@ -34,6 +34,8 @@ export const HTML_VALUES = new Set([
   'revision_reasons',
   'reason',
   'plagiarism_findings',
+  'problem_list',
+  'chair_note',
   'overdue_list',
   'inactive_list',
   'issue_text',

@@ -26,6 +26,8 @@ import { EMAIL_SAMPLE_VALUES } from '../../core/email/email-samples.js';
 import {
   TEMPLATE_ALSO_FILLED,
   TEMPLATE_FIELDS,
+  TEMPLATE_VERSIONS,
+  versionKey,
 } from '../../core/email/template-fields.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
@@ -68,6 +70,11 @@ const toPlatform = (t: PlatformRow): PlatformTemplateResponse => ({
   body: t.body,
   fields: TEMPLATE_FIELDS[t.key] ? [...TEMPLATE_FIELDS[t.key]] : null,
   alsoFilled: [...(TEMPLATE_ALSO_FILLED[t.key] ?? [])],
+  versions: (TEMPLATE_VERSIONS[t.key] ?? []).map((v) => ({
+    key: versionKey(t.key, v.id),
+    label: v.label,
+    hint: v.hint,
+  })),
   updatedAt: t.updatedAt.toISOString(),
 });
 
