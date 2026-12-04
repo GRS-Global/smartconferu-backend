@@ -48,6 +48,17 @@ export function submissionPolicyOf(settings: unknown): SubmissionPolicy {
   };
 }
 
+/**
+ * How the conference writes its paper ids on screen (Conference Settings > Submissions > Submission Identifier Format):
+ * "prefixed" (ICTIS-5) or "numeric" (#5, the default). Only the label changes; the id itself and the links stay ICTIS-5.
+ */
+export type PaperIdFormat = 'numeric' | 'prefixed';
+export function paperIdFormatOf(settings: unknown): PaperIdFormat {
+  return obj(obj(settings).submissionPolicy).idFormat === 'prefixed'
+    ? 'prefixed'
+    : 'numeric';
+}
+
 export interface ReviewPolicy {
   /** Authors may register a paper with its title and abstract first and upload the full paper later. */
   abstractFirst: boolean;

@@ -344,6 +344,33 @@ describe('Conferences, CFP and team', () => {
     });
   });
 
+  describe('paper id format', () => {
+    it('tells every role how the chair writes paper ids (numeric by default)', async () => {
+      const chair = await person();
+      const id = await liveConference(chair);
+      const reviewer = await person();
+      await t.db.query(
+        `insert into conference_members (conference_id, user_id, role, status) values ($1, $2, 'reviewer', 'active')`,
+        [id, reviewer.id],
+      );
+      const before = await as(reviewer.token)
+        .get(`/conferences/${id}`)
+        .expect(200);
+      expect(before.body.paperIdFormat).toBe('numeric');
+      expect(before.body.settings).toBeNull();
+      await as(chair.token)
+        .patch(`/conferences/${id}/settings`, {
+          settings: { submissionPolicy: { idFormat: 'prefixed' } },
+        })
+        .expect(200);
+      const after = await as(reviewer.token)
+        .get(`/conferences/${id}`)
+        .expect(200);
+      expect(after.body.paperIdFormat).toBe('prefixed');
+      expect(after.body.settings).toBeNull();
+    });
+  });
+
   describe('archiving and deletion', () => {
     it('runs archive → deletion request → super admin approval → undelete', async () => {
       const chair = await person();
