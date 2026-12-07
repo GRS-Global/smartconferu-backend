@@ -21,7 +21,12 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { IsJsonObjectOfSize } from '../../../core/validation/validators.js';
-import { PAYMENT_METHODS, type PaymentMethod } from '../payment.js';
+import {
+  MAX_TAXES,
+  MAX_TAX_NAME,
+  PAYMENT_METHODS,
+  type PaymentMethod,
+} from '../payment.js';
 import { VERSION_CHOICES } from '../../../core/email/template-fields.js';
 
 export { PAYMENT_METHODS, type PaymentMethod };
@@ -470,6 +475,37 @@ export type AttendanceMode = (typeof ATTENDANCE_MODES)[number];
  * A registration fee as the chair records it. The details are filled in only when the fee is
  * paid (the amount then is required); send null otherwise.
  */
+/** A tax on a payment: any name and its rate in percent. */
+export class TaxDto {
+  @ApiProperty({ example: 'GST', maxLength: MAX_TAX_NAME })
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty({ message: 'Give each tax a name, e.g. GST or VAT.' })
+  @MaxLength(MAX_TAX_NAME)
+  name: string;
+
+  @ApiProperty({
+    example: 18,
+    description: 'Percent, above 0 and up to 100 (3 decimals at most).',
+  })
+  @IsNumber(
+    { allowNaN: false, allowInfinity: false, maxDecimalPlaces: 3 },
+    { message: 'A tax rate is a number with at most 3 decimals.' },
+  )
+  rate: number;
+}
+
+/** A tax as shown back: its amount worked out on the fee. */
+export class TaxLineResponse {
+  @ApiProperty({ example: 'GST' }) name: string;
+  @ApiProperty({ example: 18 }) rate: number;
+  @ApiProperty({
+    example: 36,
+    description: 'The tax on the fee, rounded to the cent.',
+  })
+  amount: number;
+}
+
 export class PaymentFieldsDto {
   @ApiProperty({ enum: PAYMENT_STATUSES })
   @IsIn(PAYMENT_STATUSES)
@@ -495,7 +531,7 @@ export class PaymentFieldsDto {
     nullable: true,
     type: Number,
     example: 250,
-    description: 'Amount paid, in the currency (2 decimals at most).',
+    description: 'The fee before tax, in the currency (2 decimals at most).',
   })
   @IsOptional()
   @IsNumber(
@@ -503,6 +539,17 @@ export class PaymentFieldsDto {
     { message: 'amount must be a number with at most 2 decimals' },
   )
   amount: number | null;
+
+  @ApiPropertyOptional({
+    type: [TaxDto],
+    description: `Taxes added on top of the amount (Paid only; at most ${MAX_TAXES}). Left out: none.`,
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_TAXES, { message: `Add at most ${MAX_TAXES} taxes.` })
+  @ValidateNested({ each: true })
+  @Type(() => TaxDto)
+  taxes?: TaxDto[];
 
   @ApiProperty({ enum: PAYMENT_METHODS, nullable: true, type: String })
   @IsOptional()
@@ -588,8 +635,32 @@ export class PaymentResponse {
     description: 'Registered for the conference, as the chair records it.',
   })
   registered: boolean;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    example: '2026-12-02',
+    description: 'The day they registered (null while not registered).',
+  })
+  registeredOn: string | null;
   @ApiProperty({ enum: PAYMENT_STATUSES }) payment: PaymentStatus;
-  @ApiProperty({ nullable: true, type: Number }) amount: number | null;
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description: 'The fee before tax.',
+  })
+  amount: number | null;
+  @ApiProperty({
+    type: [TaxLineResponse],
+    description: 'Taxes on the fee (empty: no tax).',
+  })
+  taxes: TaxLineResponse[];
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description:
+      'What was received: the fee plus its taxes (null without an amount).',
+  })
+  total: number | null;
   @ApiProperty({
     nullable: true,
     type: String,
