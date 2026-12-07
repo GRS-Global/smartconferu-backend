@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -6,6 +6,7 @@ import {
   IsBoolean,
   IsEmail,
   IsIn,
+  IsISO8601,
   IsObject,
   IsOptional,
   IsString,
@@ -61,6 +62,19 @@ export class SaveParticipantDto extends PaymentFieldsDto {
   })
   @IsBoolean()
   registered: boolean;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    type: String,
+    example: '2026-12-02',
+    description:
+      'The day they registered (only when registered). Left out or null: kept as recorded, or today when Registered is first turned on.',
+  })
+  @IsOptional()
+  @Transform(trimToNull)
+  @IsISO8601({ strict: true }, { message: 'registeredOn must be a date' })
+  @MaxLength(10)
+  registeredOn?: string | null;
 
   @ApiProperty({
     nullable: true,
@@ -137,7 +151,7 @@ export class RegistrationImportDto {
   kind: ImportKind;
 
   @ApiProperty({
-    description: `The sheet's rows (at most ${MAX_IMPORT_ROWS}), as cell text keyed by column: paperId, payment, amount, method, paidOn, transactionRef, payerName, note; participants also category, name, email, affiliation, country, attendance. "row" is the row number shown back in the preview.`,
+    description: `The sheet's rows (at most ${MAX_IMPORT_ROWS}), as cell text keyed by column: paperId, registered, registeredOn, payment, amount, currency, taxes ("GST 18%; VAT 5%"), method, paidOn, transactionRef, payerName, note; participants also category, name, email, affiliation, country, attendance. A sheet without a taxes column keeps the taxes recorded. "row" is the row number shown back in the preview.`,
     type: 'array',
     items: { type: 'object', additionalProperties: true },
   })

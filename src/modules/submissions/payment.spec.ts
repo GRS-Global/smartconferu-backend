@@ -8,7 +8,13 @@ import {
   parsePaperNo,
   parsePayment,
   parseYesNo,
+  parseTaxes,
   paymentProblems,
+  receiptNumber,
+  registeredOnProblems,
+  taxLines,
+  taxesText,
+  totalOf,
   receiptType,
   type PaymentValues,
 } from './payment.js';
@@ -191,5 +197,90 @@ describe('amountInWords', () => {
     expect(amountInWords(12_345_678.25, 'INR')).toBe(
       'One Crore Twenty Three Lakh Forty Five Thousand Six Hundred And Seventy Eight And Twenty Five Paise',
     );
+  });
+});
+
+describe('taxes', () => {
+  it('works out each tax on the fee and the total, to the cent', () => {
+    const taxes = [
+      { name: 'CGST', rate: 9 },
+      { name: 'SGST', rate: 9 },
+    ];
+    expect(taxLines(260, taxes)).toEqual([
+      { name: 'CGST', rate: 9, amount: 23.4 },
+      { name: 'SGST', rate: 9, amount: 23.4 },
+    ]);
+    expect(totalOf(260, taxes)).toBe(306.8);
+    expect(totalOf(99.99, [{ name: 'VAT', rate: 20 }])).toBe(119.99);
+    expect(totalOf(250, [])).toBe(250);
+  });
+
+  it('takes taxes on a paid fee only, each named once with a rate above 0 and up to 100', () => {
+    expect(fields(paid({ taxes: [{ name: 'GST', rate: 18 }] }))).toEqual({});
+    expect(fields({ ...none, taxes: [{ name: 'GST', rate: 18 }] })).toEqual({
+      taxes: ['Taxes can be added only when the fee is Paid.'],
+    });
+    expect(
+      fields(
+        paid({
+          taxes: [
+            { name: ' ', rate: 5 },
+            { name: 'VAT', rate: 0 },
+            { name: 'vat', rate: 120 },
+            { name: 'Levy', rate: 1.2345 },
+          ],
+        }),
+      ).taxes,
+    ).toEqual([
+      'Give each tax a name, e.g. GST or VAT.',
+      'The rate of VAT must be more than 0%.',
+      'vat is listed twice.',
+      "The rate of vat can't be more than 100%.",
+      'Use at most 3 decimals in the rate of Levy.',
+    ]);
+  });
+
+  it('reads taxes as typed in a sheet', () => {
+    expect(parseTaxes('GST 18%; VAT 5%')).toEqual([
+      { name: 'GST', rate: 18 },
+      { name: 'VAT', rate: 5 },
+    ]);
+    expect(parseTaxes('Service tax - 12.5%, GST: 18')).toEqual([
+      { name: 'Service tax', rate: 12.5 },
+      { name: 'GST', rate: 18 },
+    ]);
+    expect(parseTaxes('')).toEqual([]);
+    expect(parseTaxes('No tax')).toEqual([]);
+    expect(parseTaxes('GST')).toBeNull();
+    expect(
+      taxesText([
+        { name: 'GST', rate: 18 },
+        { name: 'VAT', rate: 5 },
+      ]),
+    ).toBe('GST 18%; VAT 5%');
+  });
+});
+
+describe('registeredOnProblems', () => {
+  it('takes a real, past date for someone registered', () => {
+    expect(registeredOnProblems(true, '2026-11-20', today)).toEqual([]);
+    expect(registeredOnProblems(false, null, today)).toEqual([]);
+    expect(registeredOnProblems(false, '2026-11-20', today)).toEqual([
+      'The registration date is only for someone registered.',
+    ]);
+    expect(registeredOnProblems(true, '2026-12-30', today)).toEqual([
+      'The registration date can’t be in the future.',
+    ]);
+    expect(registeredOnProblems(true, '2026-02-31', today)).toEqual([
+      'Use a real date (YYYY-MM-DD).',
+    ]);
+  });
+});
+
+describe('receiptNumber', () => {
+  it('prints at least 4 digits', () => {
+    expect(receiptNumber(1)).toBe('0001');
+    expect(receiptNumber(1597)).toBe('1597');
+    expect(receiptNumber(12345)).toBe('12345');
   });
 });

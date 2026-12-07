@@ -15,7 +15,11 @@ import {
   type ReceiptUpload,
   type StoredReceipt,
 } from '../submissions/payment-receipts.service.js';
-import { paymentProblems, todayUtc } from '../submissions/payment.js';
+import {
+  paymentProblems,
+  registeredOnProblems,
+  todayUtc,
+} from '../submissions/payment.js';
 import {
   assertPayment,
   paymentAudit,
@@ -40,6 +44,18 @@ import {
   type PaperRef,
 } from './participants.repository.js';
 
+/**
+ * The registration date to keep: none while not registered; else the one sent, else the one
+ * recorded, else today (Registered turned on now).
+ */
+export function registeredOnOf(
+  dto: Pick<SaveParticipantDto, 'registered' | 'registeredOn'>,
+  before: Pick<ParticipantRow, 'registeredOn'> | null,
+): string | null {
+  if (!dto.registered) return null;
+  return dto.registeredOn ?? before?.registeredOn ?? todayUtc();
+}
+
 export const CATEGORY_LABELS: Record<ParticipantRow['category'], string> = {
   author: 'Author',
   standard: 'Standard',
@@ -55,8 +71,10 @@ export function participantAudit(
     | 'category'
     | 'attendance'
     | 'registered'
+    | 'registeredOn'
     | 'payment'
     | 'amount'
+    | 'taxes'
     | 'currency'
     | 'receiptNo'
     | 'method'
@@ -170,7 +188,7 @@ export class ParticipantsService {
       const paper = await this.check(tx, conference, dto, null);
       const row = await this.participants.insert(tx, {
         conferenceId,
-        ...this.values(dto, paper),
+        ...this.values(dto, paper, null),
         receiptNo:
           dto.payment === 'paid'
             ? await this.participants.nextReceiptNo(tx, conferenceId)
@@ -224,7 +242,7 @@ export class ParticipantsService {
           ? await this.participants.nextReceiptNo(tx, conferenceId)
           : before.receiptNo;
       const row = await this.participants.update(tx, participantId, {
-        ...this.values(dto, paper),
+        ...this.values(dto, paper, before),
         receiptNo,
         ...(receiptRemoved ? NO_RECEIPT : {}),
         updatedBy: user.id,
@@ -427,7 +445,11 @@ export class ParticipantsService {
       : undefined;
   }
 
-  private values(dto: SaveParticipantDto, paper: PaperRef | undefined) {
+  private values(
+    dto: SaveParticipantDto,
+    paper: PaperRef | undefined,
+    before: ParticipantRow | null,
+  ) {
     const author = paper?.authors.find(
       (a) => a.email === dto.email.toLowerCase(),
     );
@@ -436,6 +458,7 @@ export class ParticipantsService {
       submissionId: dto.category === 'author' ? dto.submissionId : null,
       authorId: author?.id ?? null,
       registered: dto.registered,
+      registeredOn: registeredOnOf(dto, before),
       name: dto.name,
       email: dto.email,
       affiliation: dto.affiliation ?? null,
@@ -443,6 +466,10 @@ export class ParticipantsService {
       attendance: dto.attendance ?? null,
       payment: dto.payment,
       amount: dto.amount ?? null,
+      taxes:
+        dto.payment === 'paid'
+          ? (dto.taxes ?? []).map((t) => ({ name: t.name, rate: t.rate }))
+          : [],
       currency: dto.currency ?? null,
       method: dto.method ?? null,
       paidOn: dto.paidOn ?? null,
@@ -506,11 +533,24 @@ export class ParticipantsService {
           paidOn: dto.paidOn ?? null,
           transactionRef: dto.transactionRef ?? null,
           payerName: dto.payerName ?? null,
+          taxes: dto.taxes ?? [],
         },
         conference.currency,
         todayUtc(),
       ),
     );
+    const dateProblems = registeredOnProblems(
+      dto.registered,
+      dto.registered
+        ? registeredOnOf(dto, current)
+        : (dto.registeredOn ?? null),
+      todayUtc(),
+    );
+    if (dateProblems.length > 0) {
+      throw AppException.validation(dateProblems[0], [
+        { field: 'registeredOn', errors: dateProblems },
+      ]);
+    }
     // A fee is recorded only for someone registered.
     if (dto.payment !== 'not_paid' && !dto.registered) {
       throw AppException.validation(

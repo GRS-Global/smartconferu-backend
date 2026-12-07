@@ -37,8 +37,10 @@ export function paymentAudit(
     Pick<
       ParticipantRow,
       | 'registered'
+      | 'registeredOn'
       | 'payment'
       | 'amount'
+      | 'taxes'
       | 'currency'
       | 'method'
       | 'paidOn'
@@ -49,8 +51,10 @@ export function paymentAudit(
 ) {
   return {
     registered: row?.registered ?? false,
+    registeredOn: row?.registeredOn ?? null,
     payment: row?.payment ?? 'not_paid',
     amount: row?.amount ?? null,
+    taxes: row?.taxes ?? [],
     method: row?.method ?? null,
     paidOn: row?.paidOn ?? null,
     transactionRef: row?.transactionRef ?? null,

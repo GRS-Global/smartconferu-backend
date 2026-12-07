@@ -436,6 +436,63 @@ describe('Registration links, receipts, participants and import', () => {
       });
     });
 
+    it('keeps the day each one registered: today when first registered, changed by the chair, gone when not registered', async () => {
+      const s = await setup();
+      const base = `/conferences/${s.conferenceId}/participants`;
+      const today = new Date().toISOString().slice(0, 10);
+
+      const added = await as(s.chair.token)
+        .post(base, participant())
+        .expect(201);
+      expect(added.body.registeredOn).toBe(today);
+      const id = added.body.id as string;
+
+      const changed = await as(s.chair.token)
+        .put(`${base}/${id}`, participant({ registeredOn: '2026-11-02' }))
+        .expect(200);
+      expect(changed.body.registeredOn).toBe('2026-11-02');
+      // Left out on a later save: kept.
+      const kept = await as(s.chair.token)
+        .put(`${base}/${id}`, participant())
+        .expect(200);
+      expect(kept.body.registeredOn).toBe('2026-11-02');
+
+      const future = await as(s.chair.token)
+        .put(`${base}/${id}`, participant({ registeredOn: '2999-01-01' }))
+        .expect(400);
+      expect(future.body.message).toMatch(/can’t be in the future/);
+
+      const off = await as(s.chair.token)
+        .put(
+          `${base}/${id}`,
+          participant({
+            registered: false,
+            payment: 'not_paid',
+            amount: null,
+            method: null,
+            paidOn: null,
+            transactionRef: null,
+          }),
+        )
+        .expect(200);
+      expect(off.body.registeredOn).toBeNull();
+      const dated = await as(s.chair.token)
+        .put(
+          `${base}/${id}`,
+          participant({
+            registered: false,
+            registeredOn: '2026-11-02',
+            payment: 'not_paid',
+            amount: null,
+            method: null,
+            paidOn: null,
+            transactionRef: null,
+          }),
+        )
+        .expect(400);
+      expect(dated.body.message).toMatch(/only for someone registered/);
+    });
+
     it('links an author to an accepted paper, shown on that paper', async () => {
       const s = await setup();
       const base = `/conferences/${s.conferenceId}/participants`;
@@ -672,6 +729,98 @@ describe('Registration links, receipts, participants and import', () => {
           /^Added participant .* \(import\)\.$/.test(e.description),
         ),
       ).toHaveLength(2);
+    });
+
+    it('reads the registration date and the taxes, and keeps the taxes when the sheet has no Taxes column', async () => {
+      const s = await setup();
+      const row = (over: object = {}) => ({
+        row: 2,
+        category: 'Standard',
+        name: 'Dana Delegate',
+        email: 'dana@delegates.example',
+        registeredOn: '02/11/2026',
+        payment: 'Paid',
+        amount: '200',
+        currency: 'USD',
+        taxes: 'GST 18%; Levy 1.5%',
+        method: 'Online',
+        paidOn: '2026-11-20',
+        ...over,
+      });
+      const preview = await importAs(
+        s.chair.token,
+        s.conferenceId,
+        'participants',
+        [row()],
+        false,
+      ).expect(200);
+      expect(preview.body.rows[0]).toMatchObject({ status: 'new', errors: [] });
+      expect(preview.body.rows[0].changes).toEqual(
+        expect.arrayContaining([
+          { field: 'registeredOn', from: null, to: '2026-11-02' },
+          { field: 'taxes', from: null, to: 'GST 18%; Levy 1.5%' },
+        ]),
+      );
+      await importAs(
+        s.chair.token,
+        s.conferenceId,
+        'participants',
+        [row()],
+        true,
+      ).expect(200);
+      const list = async () =>
+        (
+          await as(s.chair.token)
+            .get(`/conferences/${s.conferenceId}/participants`)
+            .expect(200)
+        ).body as Record<string, unknown>[];
+      expect((await list())[0]).toMatchObject({
+        registeredOn: '2026-11-02',
+        amount: 200,
+        taxes: [
+          { name: 'GST', rate: 18, amount: 36 },
+          { name: 'Levy', rate: 1.5, amount: 3 },
+        ],
+        total: 239,
+      });
+
+      // A sheet without the Taxes column (an older one) keeps them.
+      const { taxes: _dropped, ...older } = row({ transactionRef: 'NEW-1' });
+      const kept = await importAs(
+        s.chair.token,
+        s.conferenceId,
+        'participants',
+        [older],
+        true,
+      ).expect(200);
+      expect(kept.body.counts).toMatchObject({ update: 1 });
+      expect((await list())[0]).toMatchObject({ total: 239 });
+
+      // Taxes that can't be read, and a date with Registered No, are errors.
+      const bad = await importAs(
+        s.chair.token,
+        s.conferenceId,
+        'participants',
+        [
+          row({ taxes: 'GST' }),
+          row({
+            row: 3,
+            email: 'eve@x.example',
+            registered: 'No',
+            payment: 'Not paid',
+            amount: '',
+            currency: '',
+            taxes: '',
+            method: '',
+            paidOn: '',
+          }),
+        ],
+        false,
+      ).expect(200);
+      expect(bad.body.rows[0].errors[0]).toMatch(/Taxes "GST" can't be read/);
+      expect(bad.body.rows[1].errors).toEqual([
+        'Registered on: The registration date is only for someone registered.',
+      ]);
     });
 
     it('adds and updates participants matched by email, and warns about an author not on the paper', async () => {
