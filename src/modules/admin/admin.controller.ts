@@ -29,9 +29,12 @@ import {
   YearQuery,
   AdminPaperResponse,
   AdminStatsResponse,
+  AdminDashboardResponse,
+  DashboardQuery,
   AdminUserDetailResponse,
   AdminUserPage,
   AdminUserResponse,
+  AdminUsersSummary,
   SetUserStatusDto,
   UsersQuery,
 } from './dto/admin.dto.js';
@@ -66,6 +69,16 @@ export class AdminController {
     return this.admin.stats();
   }
 
+  @Get('dashboard')
+  @ApiOperation({
+    summary:
+      'The dashboard figures for the last N days (default 30), with the period before for trends',
+  })
+  @ApiOkResponse({ type: AdminDashboardResponse })
+  dashboard(@Query() query: DashboardQuery): Promise<AdminDashboardResponse> {
+    return this.admin.dashboard(query.days ?? 30);
+  }
+
   @Get('stats/activity')
   @ApiOperation({
     summary:
@@ -79,10 +92,20 @@ export class AdminController {
   }
 
   @Get('users')
-  @ApiOperation({ summary: 'Everyone with an account, newest first' })
+  @ApiOperation({
+    summary:
+      'Everyone with an account, newest first; filter by role, account state and when they joined',
+  })
   @ApiOkResponse({ type: AdminUserPage })
   users(@Query() query: UsersQuery): Promise<AdminUserPage> {
     return this.admin.users(query);
+  }
+
+  @Get('users/summary')
+  @ApiOperation({ summary: 'The counts above the users list' })
+  @ApiOkResponse({ type: AdminUsersSummary })
+  usersSummary(): Promise<AdminUsersSummary> {
+    return this.admin.usersSummary();
   }
 
   @Get('users/:userId')

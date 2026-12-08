@@ -20,8 +20,10 @@ import {
 } from 'drizzle-orm';
 import { DatabaseService } from '../../core/database/database.service.js';
 import {
+  aiUsage,
   auditLog,
   conferenceDeletionRequests,
+  conferenceParticipants,
   conferenceMembers,
   conferences,
   decisionTypes,
@@ -38,20 +40,32 @@ import {
 import { AppException, ErrorCode } from '../../core/errors/app.exception.js';
 import { decodeCursor, keyset, page } from '../../core/http/pagination.js';
 import { paperId, STAGE_OUTCOMES } from '../submissions/submission.mapper.js';
+import { totalOf, type TaxValue } from '../submissions/payment.js';
 import type {
   ActivityPage,
   MonthlyActivityResponse,
   AdminPaperResponse,
   AdminStatsResponse,
+  AdminDashboardResponse,
   AdminUserDetailResponse,
   AdminUserPage,
   AdminUserResponse,
+  AdminUsersSummary,
+  AdminUserWork,
   ActivityQuery,
   UsersQuery,
 } from './dto/admin.dto.js';
 
 /** Papers a conference wants reviewed by this many reviewers unless its settings say otherwise. */
 const DEFAULT_REVIEWERS_PER_PAPER = 2;
+
+const noWork = (): AdminUserWork => ({
+  chairs: 0,
+  papers: 0,
+  accepted: 0,
+  reviews: 0,
+  overdue: 0,
+});
 
 const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 const name = (
@@ -182,6 +196,162 @@ export class AdminService {
     };
   }
 
+  /**
+   * The dashboard's figures for the last `days` days, each with the period of the same length before it where a trend
+   * makes sense: people, papers, reviews, emails, fees recorded (taxes included, by currency) and AI use.
+   */
+  async dashboard(days: number): Promise<AdminDashboardResponse> {
+    const db = this.database.db;
+    const now = Date.now();
+    const from = new Date(now - days * 86_400_000);
+    // Bound as text: a Date inside a raw sql`` fragment is not mapped to a timestamp by the driver.
+    const fromAt = sql`${from.toISOString()}::timestamptz`;
+    const beforeAt = sql`${new Date(now - 2 * days * 86_400_000).toISOString()}::timestamptz`;
+    const n = sql<number>`count(*)::int`;
+    const inPeriod = (col: AnyColumn) =>
+      sql<number>`count(*) filter (where ${col} >= ${fromAt})::int`;
+    const inBefore = (col: AnyColumn) =>
+      sql<number>`count(*) filter (where ${col} >= ${beforeAt} and ${col} < ${fromAt})::int`;
+
+    const [people] = await db
+      .select({
+        total: n,
+        verified: sql<number>`count(*) filter (where ${users.emailVerifiedAt} is not null)::int`,
+        suspended: sql<number>`count(*) filter (where ${users.status} = 'disabled')::int`,
+        joined: inPeriod(users.createdAt),
+        joinedBefore: inBefore(users.createdAt),
+        signedIn: inPeriod(users.lastSignInAt),
+      })
+      .from(users);
+    const [twoStep] = await db
+      .select({ n })
+      .from(userMfa)
+      .where(sql`${userMfa.enabledAt} is not null`);
+    const [papers] = await db
+      .select({
+        total: sql<number>`count(*) filter (where ${submissions.status} not in ('draft', 'withdrawn'))::int`,
+        withdrawn: sql<number>`count(*) filter (where ${submissions.status} = 'withdrawn')::int`,
+        drafts: sql<number>`count(*) filter (where ${submissions.status} = 'draft')::int`,
+        now: inPeriod(submissions.submittedAt),
+        before: inBefore(submissions.submittedAt),
+      })
+      .from(submissions)
+      .innerJoin(conferences, eq(conferences.id, submissions.conferenceId))
+      .where(sql`${conferences.status} <> 'deleted'`);
+    const [sent] = await db
+      .select({
+        total: n,
+        now: inPeriod(reviews.submittedAt),
+        before: inBefore(reviews.submittedAt),
+        due: sql<number>`count(*) filter (where ${reviews.submittedAt} >= ${fromAt} and ${reviewAssignments.dueAt} is not null)::int`,
+        onTime: sql<number>`count(*) filter (where ${reviews.submittedAt} >= ${fromAt} and ${reviews.submittedAt} <= ${reviewAssignments.dueAt})::int`,
+      })
+      .from(reviews)
+      .innerJoin(
+        reviewAssignments,
+        eq(reviewAssignments.id, reviews.assignmentId),
+      )
+      .where(eq(reviews.status, 'submitted'));
+    const emails = await db
+      .select({ status: emailLog.status, n })
+      .from(emailLog)
+      .where(gte(emailLog.createdAt, from))
+      .groupBy(emailLog.status);
+    const of = (rows: { status: string; n: number }[], status: string) =>
+      rows.find((r) => r.status === status)?.n ?? 0;
+
+    // Fees: each payment's total (fee + its taxes), in its own currency (else the conference's).
+    const fromDay = from.toISOString().slice(0, 10);
+    const today = new Date(now).toISOString().slice(0, 10);
+    const paid = await db
+      .select({
+        conferenceId: conferenceParticipants.conferenceId,
+        amount: conferenceParticipants.amount,
+        currency: sql<string>`coalesce(${conferenceParticipants.currency}, ${conferences.currency}, 'USD')`,
+        taxes: conferenceParticipants.taxes,
+        paidOn: conferenceParticipants.paidOn,
+      })
+      .from(conferenceParticipants)
+      .innerJoin(
+        conferences,
+        eq(conferences.id, conferenceParticipants.conferenceId),
+      )
+      .where(
+        and(
+          eq(conferenceParticipants.payment, 'paid'),
+          gte(conferenceParticipants.paidOn, fromDay),
+          sql`${conferences.status} <> 'deleted'`,
+        ),
+      );
+    const byCurrency = new Map<string, { total: number; payments: number }>();
+    for (const p of paid) {
+      const c = p.currency.toUpperCase();
+      const sum = byCurrency.get(c) ?? { total: 0, payments: 0 };
+      sum.total += totalOf(p.amount ?? 0, (p.taxes ?? []) as TaxValue[]);
+      sum.payments += 1;
+      byCurrency.set(c, sum);
+    }
+
+    const [ai] = await db
+      .select({
+        cost: sql<string>`coalesce(sum(${aiUsage.costUsd}), 0)::text`,
+        requests: n,
+        failed: sql<number>`count(*) filter (where ${aiUsage.status} <> 'ok')::int`,
+      })
+      .from(aiUsage)
+      .where(gte(aiUsage.createdAt, from));
+
+    const totalPapers = papers?.total ?? 0;
+    return {
+      days,
+      users: {
+        total: people?.total ?? 0,
+        verified: people?.verified ?? 0,
+        suspended: people?.suspended ?? 0,
+        joined: { now: people?.joined ?? 0, before: people?.joinedBefore ?? 0 },
+        signedIn: people?.signedIn ?? 0,
+        twoStepOn: twoStep?.n ?? 0,
+      },
+      papers: {
+        total: totalPapers,
+        withdrawn: papers?.withdrawn ?? 0,
+        drafts: papers?.drafts ?? 0,
+        submitted: { now: papers?.now ?? 0, before: papers?.before ?? 0 },
+      },
+      reviews: {
+        total: sent?.total ?? 0,
+        submitted: { now: sent?.now ?? 0, before: sent?.before ?? 0 },
+        onTimePercent: sent?.due
+          ? Math.round(((sent.onTime ?? 0) / sent.due) * 100)
+          : null,
+        perPaper: totalPapers
+          ? Math.round(((sent?.total ?? 0) / totalPapers) * 10) / 10
+          : 0,
+      },
+      emails: {
+        sent: of(emails, 'sent'),
+        failed: of(emails, 'failed'),
+        waiting: of(emails, 'queued') + of(emails, 'sending'),
+      },
+      fees: {
+        byCurrency: [...byCurrency]
+          .map(([currency, v]) => ({
+            currency,
+            total: Math.round(v.total * 100) / 100,
+            payments: v.payments,
+          }))
+          .sort((a, b) => b.payments - a.payments),
+        conferences: new Set(paid.map((p) => p.conferenceId)).size,
+        today: paid.filter((p) => p.paidOn === today).length,
+      },
+      ai: {
+        costUsd: Math.round(Number(ai?.cost ?? 0) * 100) / 100,
+        requests: ai?.requests ?? 0,
+        failed: ai?.failed ?? 0,
+      },
+    };
+  }
+
   async stats(): Promise<AdminStatsResponse> {
     const db = this.database.db;
     const count = sql<number>`count(*)::int`;
@@ -272,6 +442,7 @@ export class AdminService {
         lastName: profiles.lastName,
         affiliation: profiles.affiliation,
         country: profiles.country,
+        photoPath: profiles.photoPath,
         mfa: sql<boolean>`${userMfa.enabledAt} is not null`,
       })
       .from(users)
@@ -279,6 +450,7 @@ export class AdminService {
       .leftJoin(userMfa, eq(userMfa.userId, users.id))
       .where(
         and(
+          ...this.userFilters(query),
           like
             ? or(
                 ilike(users.email, like),
@@ -296,8 +468,10 @@ export class AdminService {
       .limit(limit + 1);
     const result = page(rows, limit, (u) => ({ at: u.createdAt, id: u.id }));
     const ids = result.data.map((u) => u.id);
-    const roles =
-      ids.length > 0 ? await this.rolesOf(ids) : new Map<string, string[]>();
+    const [roles, work] =
+      ids.length > 0
+        ? await Promise.all([this.rolesOf(ids), this.workOf(ids)])
+        : [new Map<string, string[]>(), new Map<string, AdminUserWork>()];
     return {
       data: result.data.map((u) => ({
         id: u.id,
@@ -314,6 +488,8 @@ export class AdminService {
         twoStepOn: u.mfa,
         createdAt: u.createdAt.toISOString(),
         lastSignInAt: u.lastSignInAt?.toISOString() ?? null,
+        photoPath: u.photoPath,
+        work: work.get(u.id) ?? noWork(),
       })),
       nextCursor: result.nextCursor,
     };
@@ -485,6 +661,7 @@ export class AdminService {
         lastName: profiles.lastName,
         affiliation: profiles.affiliation,
         country: profiles.country,
+        photoPath: profiles.photoPath,
         mfa: sql<boolean>`${userMfa.enabledAt} is not null`,
       })
       .from(users)
@@ -494,7 +671,11 @@ export class AdminService {
     if (!u) {
       throw AppException.notFound('User');
     }
-    const roles = (await this.rolesOf([id])).get(id) ?? [];
+    const [roleMap, work] = await Promise.all([
+      this.rolesOf([id]),
+      this.workOf([id]),
+    ]);
+    const roles = roleMap.get(id) ?? [];
     return {
       id: u.id,
       name: name(u.firstName, u.lastName, u.email),
@@ -507,7 +688,170 @@ export class AdminService {
       twoStepOn: u.mfa,
       createdAt: u.createdAt.toISOString(),
       lastSignInAt: u.lastSignInAt?.toISOString() ?? null,
+      photoPath: u.photoPath,
+      work: work.get(id) ?? noWork(),
     };
+  }
+
+  /** The users list's filters, as SQL conditions on `users`. */
+  private userFilters(query: UsersQuery) {
+    const isChair = sql`exists (select 1 from ${conferenceMembers} m where m.user_id = ${users.id} and m.status = 'active' and m.role in ('chair', 'track_chair'))`;
+    const isReviewer = sql`exists (select 1 from ${conferenceMembers} m where m.user_id = ${users.id} and m.status = 'active' and m.role = 'reviewer')`;
+    const isAuthor = sql`(exists (select 1 from ${submissions} s where s.submitter_id = ${users.id}) or exists (select 1 from ${submissionAuthors} a where a.user_id = ${users.id}))`;
+    const role = {
+      chair: isChair,
+      reviewer: isReviewer,
+      author: isAuthor,
+    } as const;
+    const state = {
+      active: and(
+        eq(users.status, 'active'),
+        sql`${users.emailVerifiedAt} is not null`,
+      ),
+      unverified: and(
+        eq(users.status, 'active'),
+        isNull(users.emailVerifiedAt),
+      ),
+      suspended: eq(users.status, 'disabled'),
+    } as const;
+    return [
+      // Admins are listed on the Admins page, not here.
+      eq(users.isSuperAdmin, false),
+      query.role ? role[query.role] : undefined,
+      query.state ? state[query.state] : undefined,
+      query.joinedDays
+        ? gte(
+            users.createdAt,
+            new Date(Date.now() - query.joinedDays * 86_400_000),
+          )
+        : undefined,
+    ];
+  }
+
+  /** The counts above the users list: everyone, new this week, each role, and the account states. */
+  async usersSummary(): Promise<AdminUsersSummary> {
+    const db = this.database.db;
+    const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString();
+    const yearAgo = new Date(Date.now() - 365 * 86_400_000).toISOString();
+    const [u] = await db
+      .select({
+        total: sql<number>`count(*)::int`,
+        joinedWeek: sql<number>`count(*) filter (where ${users.createdAt} >= ${weekAgo}::timestamptz)::int`,
+        unverified: sql<number>`count(*) filter (where ${users.status} = 'active' and ${users.emailVerifiedAt} is null)::int`,
+        suspended: sql<number>`count(*) filter (where ${users.status} = 'disabled')::int`,
+      })
+      .from(users)
+      .where(eq(users.isSuperAdmin, false));
+    const [m] = await db
+      .select({
+        chairs: sql<number>`count(distinct ${conferenceMembers.userId}) filter (where ${conferenceMembers.role} in ('chair', 'track_chair'))::int`,
+        reviewers: sql<number>`count(distinct ${conferenceMembers.userId}) filter (where ${conferenceMembers.role} = 'reviewer')::int`,
+      })
+      .from(conferenceMembers)
+      .innerJoin(users, eq(users.id, conferenceMembers.userId))
+      .where(
+        and(
+          eq(conferenceMembers.status, 'active'),
+          eq(users.isSuperAdmin, false),
+        ),
+      );
+    const [r] = await db
+      .select({
+        n: sql<number>`count(distinct ${reviewAssignments.reviewerId})::int`,
+      })
+      .from(reviewAssignments)
+      .innerJoin(reviews, eq(reviews.assignmentId, reviewAssignments.id))
+      .innerJoin(users, eq(users.id, reviewAssignments.reviewerId))
+      .where(
+        and(
+          eq(users.isSuperAdmin, false),
+          eq(reviews.status, 'submitted'),
+          gte(reviews.submittedAt, sql`${yearAgo}::timestamptz`),
+        ),
+      );
+    const [a] = await db.execute<{ n: number }>(
+      sql`select count(*)::int as n from (select submitter_id as id from ${submissions} union select user_id from ${submissionAuthors} where user_id is not null) x join ${users} u on u.id = x.id and not u.is_super_admin`,
+    );
+    return {
+      total: u?.total ?? 0,
+      joinedWeek: u?.joinedWeek ?? 0,
+      chairs: m?.chairs ?? 0,
+      reviewers: m?.reviewers ?? 0,
+      activeReviewers: r?.n ?? 0,
+      authors: Number(a?.n ?? 0),
+      unverified: u?.unverified ?? 0,
+      suspended: u?.suspended ?? 0,
+    };
+  }
+
+  /** What each person does: conferences chaired, papers (and accepted), reviews handed in and overdue. */
+  private async workOf(userIds: string[]): Promise<Map<string, AdminUserWork>> {
+    const db = this.database.db;
+    const out = new Map<string, AdminUserWork>();
+    const of = (id: string) => {
+      let w = out.get(id);
+      if (!w) {
+        w = noWork();
+        out.set(id, w);
+      }
+      return w;
+    };
+    const chairs = await db
+      .select({
+        id: conferenceMembers.userId,
+        n: sql<number>`count(distinct ${conferenceMembers.conferenceId})::int`,
+      })
+      .from(conferenceMembers)
+      .innerJoin(
+        conferences,
+        eq(conferences.id, conferenceMembers.conferenceId),
+      )
+      .where(
+        and(
+          inArray(conferenceMembers.userId, userIds),
+          eq(conferenceMembers.status, 'active'),
+          inArray(conferenceMembers.role, ['chair', 'track_chair']),
+          ne(conferences.status, 'deleted'),
+        ),
+      )
+      .groupBy(conferenceMembers.userId);
+    for (const c of chairs) {
+      if (c.id) {
+        of(c.id).chairs = c.n;
+      }
+    }
+    const papers = await db.execute<{
+      id: string;
+      papers: number;
+      accepted: number;
+    }>(sql`
+      select x.uid as id, count(distinct s.id)::int as papers,
+        count(distinct s.id) filter (where s.status = 'submitted' and s.outcome in ('accept', 'registered'))::int as accepted
+      from (
+        select id as sid, submitter_id as uid from ${submissions} where submitter_id in ${userIds}
+        union select submission_id, user_id from ${submissionAuthors} where user_id in ${userIds}
+      ) x join ${submissions} s on s.id = x.sid
+      where s.status <> 'draft'
+      group by x.uid`);
+    for (const p of papers) {
+      Object.assign(of(p.id), {
+        papers: Number(p.papers),
+        accepted: Number(p.accepted),
+      });
+    }
+    const assigned = await db
+      .select({
+        id: reviewAssignments.reviewerId,
+        done: sql<number>`count(*) filter (where ${reviewAssignments.status} = 'submitted')::int`,
+        overdue: sql<number>`count(*) filter (where ${reviewAssignments.status} in ('assigned', 'accepted') and ${reviewAssignments.dueAt} < now())::int`,
+      })
+      .from(reviewAssignments)
+      .where(inArray(reviewAssignments.reviewerId, userIds))
+      .groupBy(reviewAssignments.reviewerId);
+    for (const r of assigned) {
+      Object.assign(of(r.id), { reviews: r.done, overdue: r.overdue });
+    }
+    return out;
   }
 
   /** Chair / reviewer / cfp manager from active memberships, author from papers. */

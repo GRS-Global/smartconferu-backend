@@ -564,6 +564,49 @@ export class AdminConferenceResponse extends ConferenceResponse {
   suspended: boolean;
 }
 
+class ConferenceReviewCount {
+  @ApiProperty({ description: 'Reviews handed in.' }) done: number;
+  @ApiProperty({
+    description: 'Reviews asked for (declined and removed ones left out).',
+  })
+  total: number;
+  @ApiProperty({ description: 'Not handed in, and past their due date.' })
+  overdue: number;
+}
+
+class ConferenceRegistrationCount {
+  @ApiProperty({ description: 'People marked Registered.' }) total: number;
+  @ApiProperty({ description: 'Fees recorded as Paid.' }) paid: number;
+}
+
+class ConferenceFee {
+  @ApiProperty({ example: 'USD' }) currency: string;
+  @ApiProperty({ description: 'Taxes included.' }) total: number;
+  @ApiProperty() payments: number;
+}
+
+/** What a conference is doing: its papers, reviews, registrations and fees. */
+export class ConferenceFigures {
+  @ApiProperty({ description: 'Accepted papers (not withdrawn).' })
+  accepted: number;
+  @ApiProperty() withdrawn: number;
+  @ApiProperty({ type: ConferenceReviewCount }) reviews: ConferenceReviewCount;
+  @ApiProperty({ type: ConferenceRegistrationCount })
+  registrations: ConferenceRegistrationCount;
+  @ApiProperty({
+    type: [ConferenceFee],
+    description: 'Fees recorded as Paid, by currency, largest first.',
+  })
+  fees: ConferenceFee[];
+  @ApiProperty({ description: 'People who chair it (track chairs included).' })
+  chairs: number;
+}
+
+/** A row of the console's conference list. */
+export class AdminConferenceRow extends AdminConferenceResponse {
+  @ApiProperty({ type: ConferenceFigures }) figures: ConferenceFigures;
+}
+
 /** A conference in CFP Page Review: also the CFP's own page address and when it was sent for approval. */
 export class AdminCfpResponse extends AdminConferenceResponse {
   @ApiProperty({

@@ -26,6 +26,7 @@ export type ProfileRow = typeof profiles.$inferSelect & {
   email: string | null;
   emailVerifiedAt: Date | null;
   isSuperAdmin: boolean;
+  adminOnly: boolean;
   termsAcceptedAt: Date | null;
   termsVersion: string | null;
   /** False for accounts created through Google, Microsoft or ORCID that never set a password. */
@@ -57,6 +58,7 @@ export class UsersRepository {
         email: users.email,
         emailVerifiedAt: users.emailVerifiedAt,
         isSuperAdmin: users.isSuperAdmin,
+        adminOnly: users.adminOnly,
         termsAcceptedAt: users.termsAcceptedAt,
         termsVersion: users.termsVersion,
         hasPassword: sql<boolean>`${users.passwordHash} is not null`,

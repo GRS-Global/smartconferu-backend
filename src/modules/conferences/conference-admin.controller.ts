@@ -28,7 +28,7 @@ import { ConferenceAdminService } from './conference-admin.service.js';
 import { LicenseService } from './license.service.js';
 import {
   AdminCfpResponse,
-  AdminConferenceResponse,
+  AdminConferenceRow,
   ConferenceStatusQuery,
   AskInfoDto,
   DecisionDto,
@@ -91,10 +91,8 @@ export class ConferenceAdminController {
 
   @Get('conferences')
   @ApiOperation({ summary: 'Every conference, with who asked for it' })
-  @ApiOkResponse({ type: [AdminConferenceResponse] })
-  list(
-    @Query() query: ConferenceStatusQuery,
-  ): Promise<AdminConferenceResponse[]> {
+  @ApiOkResponse({ type: [AdminConferenceRow] })
+  list(@Query() query: ConferenceStatusQuery): Promise<AdminConferenceRow[]> {
     return this.admin.list(query.status);
   }
 
