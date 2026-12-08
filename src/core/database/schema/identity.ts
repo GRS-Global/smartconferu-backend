@@ -28,6 +28,13 @@ export const users = pgTable(
     passwordHash: text('password_hash'),
     status: userStatus().notNull().default('active'),
     isSuperAdmin: boolean('is_super_admin').notNull().default(false),
+    /** A main admin may add admins and take admin access away; admins added from the console are not main admins. */
+    isMainAdmin: boolean('is_main_admin').notNull().default(false),
+    /**
+     * An account that exists only for the admin console (added as a new admin): the user app sends it to the console.
+     * An existing user made admin keeps using the user app as before.
+     */
+    adminOnly: boolean('admin_only').notNull().default(false),
     failedSignInCount: integer('failed_sign_in_count').notNull().default(0),
     lockedUntil: timestamptz('locked_until'),
     lastSignInAt: timestamptz('last_sign_in_at'),

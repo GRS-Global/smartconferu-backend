@@ -41,6 +41,12 @@ export class MeResponse {
   isSuperAdmin: boolean;
 
   @ApiProperty({
+    description:
+      'An admin account that exists only for the admin console (the user app sends it there). False for a user made admin, who keeps using the user app.',
+  })
+  adminOnly: boolean;
+
+  @ApiProperty({
     description: 'When the user accepted the Terms of Service.',
     format: 'date-time',
     nullable: true,

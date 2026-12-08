@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -22,6 +23,36 @@ export class UsersQuery extends PageQuery {
   @IsString()
   @MaxLength(200)
   search?: string;
+
+  @ApiPropertyOptional({
+    enum: ['chair', 'reviewer', 'author'],
+    description:
+      'Only people with this role: chair (track chairs too) or reviewer on any conference, or author of any paper.',
+  })
+  @IsOptional()
+  @IsIn(['chair', 'reviewer', 'author'])
+  role?: 'chair' | 'reviewer' | 'author';
+
+  @ApiPropertyOptional({
+    enum: ['active', 'unverified', 'suspended'],
+    description:
+      'active: can sign in and the email is confirmed; unverified: the email is not confirmed yet; suspended.',
+  })
+  @IsOptional()
+  @IsIn(['active', 'unverified', 'suspended'])
+  state?: 'active' | 'unverified' | 'suspended';
+
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: 366,
+    description: 'Only people who joined in the last this many days.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(366)
+  joinedDays?: number;
 }
 
 export class ActivityQuery {
@@ -128,6 +159,22 @@ export class AdminStatsResponse {
   emailsLastWeek: EmailCounts;
 }
 
+/** What someone does on the platform. */
+export class AdminUserWork {
+  @ApiProperty({ description: 'Conferences they chair (track chair too).' })
+  chairs: number;
+  @ApiProperty({
+    description: 'Papers they submitted or are an author of (drafts left out).',
+  })
+  papers: number;
+  @ApiProperty({ description: 'Of those, accepted.' }) accepted: number;
+  @ApiProperty({ description: 'Reviews they handed in.' }) reviews: number;
+  @ApiProperty({
+    description: 'Reviews asked of them, not handed in and past due.',
+  })
+  overdue: number;
+}
+
 export class AdminUserResponse {
   @ApiProperty({ format: 'uuid' }) id: string;
   @ApiProperty() name: string;
@@ -146,6 +193,29 @@ export class AdminUserResponse {
   @ApiProperty({ format: 'date-time' }) createdAt: string;
   @ApiProperty({ nullable: true, type: String, format: 'date-time' })
   lastSignInAt: string | null;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    description: 'Their profile picture (GET /files/public?path=…).',
+  })
+  photoPath: string | null;
+  @ApiProperty({ type: AdminUserWork }) work: AdminUserWork;
+}
+
+/** The counts above the users list. */
+export class AdminUsersSummary {
+  @ApiProperty() total: number;
+  @ApiProperty({ description: 'Joined in the last 7 days.' })
+  joinedWeek: number;
+  @ApiProperty() chairs: number;
+  @ApiProperty() reviewers: number;
+  @ApiProperty({
+    description: 'Reviewers who handed in a review in the last 365 days.',
+  })
+  activeReviewers: number;
+  @ApiProperty() authors: number;
+  @ApiProperty({ description: 'Email not confirmed yet.' }) unverified: number;
+  @ApiProperty() suspended: number;
 }
 
 class AdminUserConference {
@@ -344,4 +414,95 @@ export class MonthlyActivityResponse {
   })
   years: number[];
   @ApiProperty({ type: [MonthActivity] }) months: MonthActivity[];
+}
+
+export class DashboardQuery {
+  @ApiPropertyOptional({
+    example: 30,
+    minimum: 1,
+    maximum: 366,
+    description:
+      'The period the figures cover, in days back from now. Default: 30.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(366)
+  days?: number;
+}
+
+/** A figure for the period, with the one before it (same length) to show the trend. */
+class PeriodCount {
+  @ApiProperty({ description: 'In the period.' }) now: number;
+  @ApiProperty({ description: 'In the period of the same length before it.' })
+  before: number;
+}
+class DashboardUsers {
+  @ApiProperty() total: number;
+  @ApiProperty({ description: 'Accounts with a verified email address.' })
+  verified: number;
+  @ApiProperty() suspended: number;
+  @ApiProperty({ type: PeriodCount, description: 'New accounts.' })
+  joined: PeriodCount;
+  @ApiProperty({
+    description: 'Different people who signed in during the period.',
+  })
+  signedIn: number;
+  @ApiProperty({ description: 'Accounts with two-step verification on.' })
+  twoStepOn: number;
+}
+class DashboardPapers {
+  @ApiProperty({ description: 'Every paper submitted and not withdrawn.' })
+  total: number;
+  @ApiProperty() withdrawn: number;
+  @ApiProperty() drafts: number;
+  @ApiProperty({ type: PeriodCount }) submitted: PeriodCount;
+}
+class DashboardReviews {
+  @ApiProperty() total: number;
+  @ApiProperty({ type: PeriodCount }) submitted: PeriodCount;
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description:
+      'Of the reviews sent in the period with a due date, the share sent by it (0–100).',
+  })
+  onTimePercent: number | null;
+  @ApiProperty({ description: 'Reviews sent per paper submitted (all time).' })
+  perPaper: number;
+}
+class DashboardEmails {
+  @ApiProperty() sent: number;
+  @ApiProperty() failed: number;
+  @ApiProperty({ description: 'Queued or being sent now.' }) waiting: number;
+}
+class FeeTotal {
+  @ApiProperty({ example: 'USD' }) currency: string;
+  @ApiProperty({ description: 'Fees received, taxes included.' })
+  total: number;
+  @ApiProperty() payments: number;
+}
+class DashboardFees {
+  @ApiProperty({ type: [FeeTotal], description: 'Largest first.' })
+  byCurrency: FeeTotal[];
+  @ApiProperty({ description: 'Conferences with a payment in the period.' })
+  conferences: number;
+  @ApiProperty({ description: 'Payments recorded today (UTC).' })
+  today: number;
+}
+class DashboardAi {
+  @ApiProperty() costUsd: number;
+  @ApiProperty() requests: number;
+  @ApiProperty() failed: number;
+}
+
+export class AdminDashboardResponse {
+  @ApiProperty() days: number;
+  @ApiProperty({ type: DashboardUsers }) users: DashboardUsers;
+  @ApiProperty({ type: DashboardPapers }) papers: DashboardPapers;
+  @ApiProperty({ type: DashboardReviews }) reviews: DashboardReviews;
+  @ApiProperty({ type: DashboardEmails }) emails: DashboardEmails;
+  @ApiProperty({ type: DashboardFees }) fees: DashboardFees;
+  @ApiProperty({ type: DashboardAi }) ai: DashboardAi;
 }

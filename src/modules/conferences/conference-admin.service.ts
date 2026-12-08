@@ -1,14 +1,18 @@
 import { Injectable } from '@nestjs/common';
-import { and, count, eq, inArray, ne } from 'drizzle-orm';
+import { and, count, eq, inArray, ne, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
 import {
   adminNotes,
   cfps,
+  conferenceMembers,
+  conferenceParticipants,
   conferences,
+  reviewAssignments,
   submissions,
 } from '../../core/database/schema/index.js';
+import { totalOf, type TaxValue } from '../submissions/payment.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import { NotificationsService } from '../../core/notifications/notifications.service.js';
@@ -20,7 +24,8 @@ import { ConferenceEmailsService } from './conference-emails.service.js';
 import type { CfpStatus } from './dto/cfp.dto.js';
 import type {
   AdminCfpResponse,
-  AdminConferenceResponse,
+  AdminConferenceRow,
+  ConferenceFigures,
   ConferenceStatus,
   DeletionRequestResponse,
 } from './dto/conference.dto.js';
@@ -85,12 +90,141 @@ export class ConferenceAdminService {
     return new Map(rows.map((r) => [r.conferenceId, Number(r.n)]));
   }
 
-  async list(status?: ConferenceStatus): Promise<AdminConferenceResponse[]> {
+  /**
+   * What each conference is doing, for the console's list and detail page: its papers, reviews,
+   * registrations and the fees recorded (taxes included, by currency). Six grouped queries for the
+   * whole list, never one per conference.
+   */
+  private async figures(
+    ids: string[],
+  ): Promise<Map<string, ConferenceFigures>> {
+    const out = new Map<string, ConferenceFigures>();
+    if (ids.length === 0) {
+      return out;
+    }
+    const db = this.database.db;
+    const of = (id: string) => {
+      let f = out.get(id);
+      if (!f) {
+        f = {
+          accepted: 0,
+          withdrawn: 0,
+          reviews: { done: 0, total: 0, overdue: 0 },
+          registrations: { total: 0, paid: 0 },
+          fees: [],
+          chairs: 0,
+        };
+        out.set(id, f);
+      }
+      return f;
+    };
+    const papers = await db
+      .select({
+        id: submissions.conferenceId,
+        accepted: sql<number>`count(*) filter (where ${submissions.status} = 'submitted' and ${submissions.outcome} in ('accept', 'registered'))::int`,
+        withdrawn: sql<number>`count(*) filter (where ${submissions.status} = 'withdrawn')::int`,
+      })
+      .from(submissions)
+      .where(inArray(submissions.conferenceId, ids))
+      .groupBy(submissions.conferenceId);
+    for (const p of papers) {
+      Object.assign(of(p.id), { accepted: p.accepted, withdrawn: p.withdrawn });
+    }
+    const reviews = await db
+      .select({
+        id: submissions.conferenceId,
+        total: sql<number>`count(*)::int`,
+        done: sql<number>`count(*) filter (where ${reviewAssignments.status} = 'submitted')::int`,
+        overdue: sql<number>`count(*) filter (where ${reviewAssignments.status} in ('assigned', 'accepted') and ${reviewAssignments.dueAt} < now())::int`,
+      })
+      .from(reviewAssignments)
+      .innerJoin(
+        submissions,
+        eq(submissions.id, reviewAssignments.submissionId),
+      )
+      .where(
+        and(
+          inArray(submissions.conferenceId, ids),
+          ne(submissions.status, 'withdrawn'),
+          sql`${reviewAssignments.status} not in ('declined', 'removed')`,
+        ),
+      )
+      .groupBy(submissions.conferenceId);
+    for (const r of reviews) {
+      of(r.id).reviews = { done: r.done, total: r.total, overdue: r.overdue };
+    }
+    const people = await db
+      .select({
+        id: conferenceParticipants.conferenceId,
+        registered: conferenceParticipants.registered,
+        payment: conferenceParticipants.payment,
+        amount: conferenceParticipants.amount,
+        taxes: conferenceParticipants.taxes,
+        currency: sql<string>`coalesce(${conferenceParticipants.currency}, ${conferences.currency}, 'USD')`,
+      })
+      .from(conferenceParticipants)
+      .innerJoin(
+        conferences,
+        eq(conferences.id, conferenceParticipants.conferenceId),
+      )
+      .where(inArray(conferenceParticipants.conferenceId, ids));
+    for (const p of people) {
+      const f = of(p.id);
+      if (p.registered) {
+        f.registrations.total += 1;
+      }
+      if (p.payment === 'paid') {
+        f.registrations.paid += 1;
+        const currency = p.currency.toUpperCase();
+        let fee = f.fees.find((x) => x.currency === currency);
+        if (!fee) {
+          fee = { currency, total: 0, payments: 0 };
+          f.fees.push(fee);
+        }
+        fee.total += totalOf(p.amount ?? 0, (p.taxes ?? []) as TaxValue[]);
+        fee.payments += 1;
+      }
+    }
+    for (const f of out.values()) {
+      for (const fee of f.fees) {
+        fee.total = Math.round(fee.total * 100) / 100;
+      }
+      f.fees.sort((a, b) => b.total - a.total);
+    }
+    const chairs = await db
+      .select({
+        id: conferenceMembers.conferenceId,
+        n: sql<number>`count(distinct ${conferenceMembers.userId})::int`,
+      })
+      .from(conferenceMembers)
+      .where(
+        and(
+          inArray(conferenceMembers.conferenceId, ids),
+          eq(conferenceMembers.status, 'active'),
+          inArray(conferenceMembers.role, ['chair', 'track_chair']),
+        ),
+      )
+      .groupBy(conferenceMembers.conferenceId);
+    for (const c of chairs) {
+      of(c.id).chairs = c.n;
+    }
+    for (const id of ids) {
+      of(id);
+    }
+    return out;
+  }
+
+  async list(status?: ConferenceStatus): Promise<AdminConferenceRow[]> {
     const rows = await this.conferences.listAll(this.database.db, status);
-    const papers = await this.paperCounts(rows.map((r) => r.id));
+    const ids = rows.map((r) => r.id);
+    const [papers, figures] = await Promise.all([
+      this.paperCounts(ids),
+      this.figures(ids),
+    ]);
     return rows.map((row) => ({
       ...toConference(row, { myRoles: [], isChair: true }),
       papers: papers.get(row.id) ?? 0,
+      figures: figures.get(row.id)!,
       ...licenseOf(row),
       requester: {
         id: row.createdBy,

@@ -29,8 +29,8 @@ const { rows } = await db.query('select 1 from users where id = $1', [DEMO.id]);
 if (rows.length === 0) {
   await db.transaction(async (tx) => {
     await tx.query(
-      `insert into users (id, email, password_hash, email_verified_at, is_super_admin)
-       values ($1, $2, $3, now(), true)`,
+      `insert into users (id, email, password_hash, email_verified_at, is_super_admin, is_main_admin, admin_only)
+       values ($1, $2, $3, now(), true, true, true)`,
       [DEMO.id, DEMO.email, await hash(DEMO.password)],
     );
     await tx.query(
