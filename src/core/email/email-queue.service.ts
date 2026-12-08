@@ -5,6 +5,7 @@ import type { Env } from '../../config/env.js';
 import type { Executor } from '../database/database.types.js';
 import {
   conferenceEmailTemplates,
+  conferences,
   type EmailAttachment,
   emailLog,
   emailTemplates,
@@ -66,20 +67,21 @@ interface AccountName {
 }
 
 /**
- * `{{first_name}}` and `{{full_name}}` of the person an email goes to, the same way in every email:
+ * `{{first_name}}`, `{{last_name}}` and `{{full_name}}` of the person an email goes to, the same way in every email:
  * - with an account: the first name and full name from their profile;
  * - without one (an author listed on a paper who hasn't registered): the full name as written on the
- *   paper for both, since which word is the first name can't be told;
+ *   paper for first and full name (the last name stays empty), since which word is the first name can't be told;
  * - with neither: what the caller passed (e.g. the part of the address before the @).
  */
 export function recipientNames(
   email: TemplateEmail,
   account: AccountName | undefined,
-): { first_name?: string; full_name?: string } {
+): { first_name?: string; last_name?: string; full_name?: string } {
   const passed = email.values ?? {};
   if (account?.firstName) {
     return {
       first_name: account.firstName,
+      last_name: account.lastName,
       full_name: `${account.firstName} ${account.lastName}`.trim(),
     };
   }
@@ -166,6 +168,7 @@ export class EmailQueueService {
     const list = Array.isArray(emails) ? emails : [emails as OutgoingEmail];
     const templates = await this.loadTemplates(executor, list);
     const names = await this.accountNames(executor, list);
+    const contacts = await this.contactEmails(executor, list);
     const seen = new Set<string>();
     const rows: (typeof emailLog.$inferInsert)[] = [];
     let skipped = 0;
@@ -196,6 +199,7 @@ export class EmailQueueService {
         const values = {
           conference_name: email.conference?.title ?? '',
           conference_acronym: email.conference?.acronym ?? '',
+          contact_email: contacts.get(email.conference?.id ?? '') ?? '',
           ...email.values,
           ...recipientNames(email, names.get(address.toLowerCase())),
         };
@@ -263,6 +267,7 @@ export class EmailQueueService {
   }> {
     const templates = await this.loadTemplates(executor, [email]);
     const names = await this.accountNames(executor, [email]);
+    const contacts = await this.contactEmails(executor, [email]);
     const templateKey = versionKey(email.template, email.version);
     const template = templates.resolve(
       email.template,
@@ -275,6 +280,7 @@ export class EmailQueueService {
     const values = {
       conference_name: email.conference?.title ?? '',
       conference_acronym: email.conference?.acronym ?? '',
+      contact_email: contacts.get(email.conference?.id ?? '') ?? '',
       ...email.values,
       ...recipientNames(email, names.get(email.to.email.trim().toLowerCase())),
     };
@@ -292,7 +298,36 @@ export class EmailQueueService {
     };
   }
 
-  /** The templates these emails need, read once: platform defaults and the conferences' copies. */
+  /**
+   * `{{contact_email}}` of every conference email: the conference's contact email, else the email of the account
+   * that created it, so "write to us at …" is never empty. By conference id.
+   */
+  private async contactEmails(
+    executor: Executor,
+    emails: readonly OutgoingEmail[],
+  ): Promise<Map<string, string>> {
+    const ids = [
+      ...new Set(
+        emails.flatMap((e) =>
+          'template' in e && e.conference ? [e.conference.id] : [],
+        ),
+      ),
+    ];
+    if (ids.length === 0) return new Map();
+    const rows = await executor
+      .select({
+        id: conferences.id,
+        contact: conferences.contactEmail,
+        creator: users.email,
+      })
+      .from(conferences)
+      .leftJoin(users, eq(users.id, conferences.createdBy))
+      .where(inArray(conferences.id, ids));
+    return new Map(
+      rows.map((r) => [r.id, r.contact?.trim() || r.creator?.trim() || '']),
+    );
+  }
+
   /** The profile names of the accounts these template emails go to, by lower-case address. */
   private async accountNames(
     executor: Executor,

@@ -318,6 +318,24 @@ describe('License requests and Activity Logs', () => {
       expect(entries.every((e) => !/sign.?in/i.test(e.description))).toBe(true);
       expect(entries[0].description).toMatch(/Reminded a reviewer/);
 
+      // Review rounds, conference files and a Super Admin undelete show up too.
+      await t.db.query(
+        `insert into audit_log (actor_id, action, entity_type, entity_id, data) values
+          ($1, 'review.round_started', 'submission', $2, '{"round":2,"manual":true}'),
+          ($1, 'file.uploaded', 'conference', $3, '{"purpose":"conference_logo"}'),
+          ($1, 'file.deleted', 'conference', $3, '{"purpose":"conference_logo"}'),
+          ($1, 'conference.undeleted', 'conference', $3, '{}')`,
+        [s.chair.id, paper.body.id, s.id],
+      );
+      const more = (
+        await as(s.chair.token).get(`/conferences/${s.id}/activity`).expect(200)
+      ).body as Array<{ description: string }>;
+      const said = more.map((e) => e.description);
+      expect(said).toContain('Started review round 2 of ICX-1.');
+      expect(said).toContain('Uploaded the conference logo.');
+      expect(said).toContain('Removed the conference logo.');
+      expect(said).toContain('A Super Admin brought the conference back.');
+
       // Only chairs read it.
       await as(s.author.token).get(`/conferences/${s.id}/activity`).expect(403);
       await as(s.reviewer.token)

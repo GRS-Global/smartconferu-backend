@@ -338,6 +338,7 @@ export class ReviewEmailsService {
     sent: {
       outcome: DecisionOutcome;
       label: string;
+      authorLabel: string;
       note: string | null;
       changed: boolean;
       shared: readonly ReviewRow[];
@@ -365,8 +366,8 @@ export class ReviewEmailsService {
     const comments = sent.shared.filter((r) => r.commentsToAuthor);
     const values = {
       paper_title: ctx.submission.title,
-      decision: sent.label,
-      new_decision: sent.label,
+      decision: sent.authorLabel,
+      new_decision: sent.authorLabel,
       reason: note ? multiline(note) : '—',
       // "accepted … as a {{presentation_type}} presentation": "Poster", not "Poster Presentation".
       presentation_type:

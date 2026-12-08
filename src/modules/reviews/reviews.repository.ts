@@ -772,18 +772,21 @@ export class ReviewsRepository {
       .orderBy(asc(decisionTypes.position), asc(decisionTypes.label));
   }
 
-  async decisionTypeLabel(
+  async decisionTypeLabels(
     executor: Executor,
     decisionTypeId: string | null,
-  ): Promise<string | null> {
+  ): Promise<{ label: string; authorLabel: string | null } | null> {
     if (!decisionTypeId) {
       return null;
     }
     const [row] = await executor
-      .select({ label: decisionTypes.label })
+      .select({
+        label: decisionTypes.label,
+        authorLabel: decisionTypes.authorLabel,
+      })
       .from(decisionTypes)
       .where(eq(decisionTypes.id, decisionTypeId));
-    return row?.label ?? null;
+    return row ?? null;
   }
 
   /** How many papers use each of these types (as recorded, or as told to the authors). */

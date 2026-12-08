@@ -293,6 +293,27 @@ describe('Notifications, email templates, Email Logs and custom emails', () => {
         .expect(404);
     });
 
+    it('refuses a merge field the email does not fill', async () => {
+      const { chair, conferenceId } = await conference();
+      const put = (body: object) =>
+        as(chair.token).put(
+          `/conferences/${conferenceId}/email-templates/acceptance`,
+          body,
+        );
+      const refused = await put({ subject: 'Hello {{bogus_field}}' }).expect(
+        400,
+      );
+      expect(refused.body.message).toMatch(/does not fill {{bogus_field}}/);
+      await put({
+        body: '<p>{{first_name}} {{nope}} {{paper_title}}</p>',
+      }).expect(400);
+      // Real fields (spaces inside the braces are fine) save.
+      await put({
+        subject: 'Great news about {{ paper_title }}',
+        body: '<p>Dear {{first_name}}, {{contact_email}}</p>',
+      }).expect(200);
+    });
+
     it('creates and deletes custom emails', async () => {
       const { chair, conferenceId } = await conference();
       const created = await as(chair.token)

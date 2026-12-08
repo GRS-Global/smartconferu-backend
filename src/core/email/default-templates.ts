@@ -8,6 +8,8 @@
  * the same emails as the sentences the code used to write.
  */
 
+import { CONFERENCE_TEMPLATES } from './conference-email-templates.js';
+
 export interface DefaultTemplate {
   subject: string;
   body: string;
@@ -185,6 +187,35 @@ const PLAGIARISM_TEMPLATES: Record<string, DefaultTemplate> =
     ),
   );
 
+/**
+ * The reminder for "Similarity too high" has its own wording (the owner's text): the figures stay out of it
+ * (the first email gave them), and the report is the one sent with the first email. It says "the deadline
+ * is …" rather than "tomorrow", because this reminder goes out a few days before the deadline.
+ */
+const SIMILARITY_REMINDER: DefaultTemplate = {
+  subject: PLAGIARISM_TEMPLATES.screeningRevisionReminder.subject,
+  body:
+    p(
+      'Dear {{first_name}} {{last_name}},',
+      'Greetings from Team {{conference_acronym}}!',
+      'This is a gentle reminder regarding the revision required for your manuscript due to the higher-than-acceptable similarity level identified during the final review.',
+      'Paper ID: {{submission_id}}<br>Paper Title: {{paper_title}}',
+      'Please note that the deadline for submitting the revised manuscript is <b>{{revision_deadline}}</b>.',
+      'We kindly request you to ensure that the manuscript is carefully revised to meet the required similarity criteria before submission. We strongly recommend checking the revised manuscript using iThenticate or Turnitin before submitting the final version.',
+      'Please follow the submission requirements:',
+    ) +
+    '<ul><li>Revised Paper Deadline: <b>{{revision_deadline}}</b></li>' +
+    '<li>File Name: Please include your Paper ID {{submission_id}} in the revised manuscript file name.</li>' +
+    '<li>Submission Email: The revised manuscript must be submitted only to {{contact_email}}.</li></ul>' +
+    p(
+      'Please ensure that your revised manuscript is submitted within the specified deadline to avoid any delay in further processing.',
+      'The iThenticate Similarity/Plagiarism Report was provided with the previous communication for your reference. Kindly review it carefully while making the necessary revisions.',
+      'Thank you for your prompt attention and cooperation. We look forward to receiving your revised manuscript.',
+      'Best Regards,<br>Team {{conference_acronym}}<br>{{conference_location}}',
+    ),
+};
+PLAGIARISM_TEMPLATES.screeningRevisionReminder = SIMILARITY_REMINDER;
+
 // ---- Initial Check: the correction emails ----------------------------------------------------------------
 
 const CORRECTION_SUBJECT = 'Next step for your paper – {{submission_id}}';
@@ -279,4 +310,5 @@ const CORRECTION_TEMPLATES: Record<string, DefaultTemplate> = {
 export const DEFAULT_TEMPLATES: Readonly<Record<string, DefaultTemplate>> = {
   ...PLAGIARISM_TEMPLATES,
   ...CORRECTION_TEMPLATES,
+  ...CONFERENCE_TEMPLATES,
 };

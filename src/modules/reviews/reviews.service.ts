@@ -186,11 +186,14 @@ export class ReviewsService {
         view: 'author',
         assignments: [],
         pending: [],
-        authorReviews: (await this.sharesResults(executor, access))
-          ? toAuthorReviews(
-              await this.reviews.submittedReviews(executor, submissionId),
-            )
-          : [],
+        // Only once the decision was sent to the authors: a shared review must not tell them the outcome before that.
+        authorReviews:
+          access.notifiedOutcome !== null &&
+          (await this.sharesResults(executor, access))
+            ? toAuthorReviews(
+                await this.reviews.submittedReviews(executor, submissionId),
+              )
+            : [],
         summary: null,
       };
     }

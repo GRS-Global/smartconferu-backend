@@ -96,15 +96,12 @@ export interface PaperPolicy {
   allowUpdates: boolean;
   /** Authors of an accepted paper may still update it (camera-ready, metadata). */
   editAfterAccept: boolean;
-  /** Reviewers may open submissions that are not assigned to them. */
-  unassignedAccess: boolean;
   /** The submission deadline is over: "Allow submission updates" only holds until then. */
   deadlinePassed?: boolean;
 }
 export const DEFAULT_PAPER_POLICY: PaperPolicy = {
   allowUpdates: true,
   editAfterAccept: false,
-  unassignedAccess: false,
 };
 
 /** Everything needed to decide what a user may do with one paper. */
@@ -417,21 +414,7 @@ export function isAssignedReviewer(s: SubmissionAccess): boolean {
  * Replaces: submissions: read.
  */
 export function canViewSubmission(s: SubmissionAccess): boolean {
-  return (
-    isAuthorOf(s) ||
-    isChair(s.conference) ||
-    isAssignedReviewer(s) ||
-    canBrowseUnassigned(s)
-  );
-}
-
-/** The conference lets its reviewers open submissions that were not given to them ("Reviewer access to unassigned submissions"). */
-export function canBrowseUnassigned(s: SubmissionAccess): boolean {
-  return (
-    (s.policy ?? DEFAULT_PAPER_POLICY).unassignedAccess &&
-    s.status === 'submitted' &&
-    s.conference.activeRoles.includes('reviewer')
-  );
+  return isAuthorOf(s) || isChair(s.conference) || isAssignedReviewer(s);
 }
 
 /**

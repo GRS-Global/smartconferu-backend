@@ -82,6 +82,12 @@ describe('the Plagiarism Check revision emails', () => {
     for (const [email, step, prefix] of EMAILS) {
       for (const [label, similarity, ai] of CASES) {
         const f = { similarity, ai, similarityLimit: 20, aiLimit: 20 };
+        // The similarity reminder has its own wording (SIMILARITY_REMINDER).
+        if (
+          email === 'screeningRevisionReminder' &&
+          plagiarismVersion(f) === ''
+        )
+          continue;
         const t = DEFAULT_TEMPLATES[versionKey(email, plagiarismVersion(f))];
         const where = `${email} / ${label}`;
         const v = values(similarity, ai, step, 'help@icx.example');

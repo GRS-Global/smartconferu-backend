@@ -5,6 +5,7 @@ import {
   conferences,
   emailTemplates,
   submissions,
+  tracks,
 } from '../../core/database/schema/index.js';
 import {
   emailDate,
@@ -433,6 +434,14 @@ export class ConferenceEmailsService {
       email: account?.email ?? invited.email,
       name: account?.name ?? invited.name ?? '',
     };
+    // A reviewer is not tied to one track: the committee reads papers of every track of the conference.
+    const trackNames = (
+      await executor
+        .select({ name: tracks.name })
+        .from(tracks)
+        .where(eq(tracks.conferenceId, conference.id))
+        .orderBy(asc(tracks.position), asc(tracks.name))
+    ).map((t) => t.name);
     const emails: OutgoingEmail[] = [
       ...(account ? [] : await this.recipients.welcomeEmails(executor, [to])),
       {
@@ -442,7 +451,7 @@ export class ConferenceEmailsService {
         to,
         values: {
           first_name: firstName(to.name, to.email),
-          tracks: 'All tracks',
+          tracks: trackNames.join(', ') || 'All tracks',
           review_period: conference.reviewDeadline
             ? `until ${emailDate(conference.reviewDeadline)}`
             : 'dates to be announced by the chair',

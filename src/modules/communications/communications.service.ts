@@ -163,6 +163,16 @@ export class CommunicationsService {
             eq(conferenceEmailTemplates.key, key),
           ),
         );
+      if (!custom) {
+        this.refuseUnknownFields(
+          key,
+          { subject: dto.subject, body: dto.body },
+          {
+            subject: current?.subject ?? base?.subject ?? '',
+            body: current?.body ?? base?.body ?? '',
+          },
+        );
+      }
       const values = {
         enabled: dto.enabled ?? current?.enabled ?? true,
         subject: dto.subject ?? current?.subject ?? base?.subject ?? '',
@@ -198,6 +208,37 @@ export class CommunicationsService {
       );
       return this.readConferenceTemplates(tx, conferenceId);
     });
+  }
+
+  /**
+   * A merge field the email does not fill would go out empty, so a chair cannot save one. A field that is
+   * already in the saved text is left alone (an older copy still saves); emails without a list are not checked.
+   */
+  private refuseUnknownFields(
+    key: string,
+    edited: { subject?: string; body?: string },
+    saved: { subject: string; body: string },
+  ): void {
+    const known = TEMPLATE_FIELDS[key];
+    if (!known) return;
+    const allowed = new Set([...known, ...(TEMPLATE_ALSO_FILLED[key] ?? [])]);
+    const used = (text: string) =>
+      [...text.matchAll(/{{\s*(\w+)\s*}}/g)].map((m) => m[1]);
+    const already = new Set([...used(saved.subject), ...used(saved.body)]);
+    const unknown = [
+      ...new Set(
+        [...used(edited.subject ?? ''), ...used(edited.body ?? '')].filter(
+          (name) => !allowed.has(name) && !already.has(name),
+        ),
+      ),
+    ];
+    if (unknown.length > 0) {
+      // The chair's screen shows the first line of `details`, so it carries the whole sentence.
+      const message = `This email does not fill ${unknown.map((n) => `{{${n}}}`).join(', ')}, so it would go out empty. Use the merge fields listed under the editor.`;
+      throw AppException.validation(message, [
+        { field: 'body', errors: [message] },
+      ]);
+    }
   }
 
   /** Deletes a custom email, or puts a platform email back to the platform default. */

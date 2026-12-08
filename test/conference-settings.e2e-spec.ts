@@ -426,16 +426,11 @@ describe('Conference settings are applied', () => {
       }
     });
 
-    it('lets reviewers open unassigned papers only when the conference allows it', async () => {
+    it('keeps a reviewer out of papers that were not given to them', async () => {
       const s = await setup();
       const r = await withReviewer(s);
       const id = await r.paper();
       await as(r.rae.token).get(`/submissions/${id}`).expect(404);
-      await s.settings({ reviewPolicy: { unassignedAccess: true } });
-      const open = await as(r.rae.token).get(`/submissions/${id}`).expect(200);
-      expect(open.body.view).toBe('reviewer');
-      // Still blind: no author names for someone who was not given the paper.
-      expect(open.body.authors ?? []).toHaveLength(0);
     });
   });
 });

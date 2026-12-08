@@ -295,6 +295,20 @@
       "when": 1796367409686,
       "tag": "0041_correction-email-versions",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1796620704454,
+      "tag": "0042_conference-email-design",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1796623572700,
+      "tag": "0043_similarity-reminder-text",
+      "breakpoints": true
     }
   ]
 }

@@ -96,4 +96,15 @@ export const EMAIL_SAMPLE_VALUES: Readonly<Record<string, string>> = {
   new_decision: 'Accept',
   decision: 'Accept',
   registration_type: 'Physical',
+  admin_note: 'The conference still has open submissions.',
+  corresponding_name: 'Dr. Priya Nair',
+  kind_note: 'Reminder: ',
+  correction_deadline: 'Dec 10, 2026, 11:59 PM (IST)',
+  problem_list:
+    '<ul><li>The PDF is not editable (it looks scanned).</li><li>The paper is not written in English.</li></ul>',
+  page_count: '12',
+  page_min: '6',
+  page_max: '10',
+  paper_layout: 'single-column',
+  required_layout: 'double-column',
 };

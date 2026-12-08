@@ -20,7 +20,6 @@ describe('conference policy', () => {
     });
     expect(reviewPolicyOf(undefined)).toMatchObject({
       abstractFirst: true,
-      unassignedAccess: false,
       shareResults: true,
       hiddenFields: [],
       sameReviewersForRevision: false,
@@ -43,7 +42,6 @@ describe('conference policy', () => {
         typesOn: false,
       },
       reviewPolicy: {
-        unassignedAccess: true,
         shareResults: false,
         hiddenFields: ['f-confidence', 7],
       },
@@ -59,7 +57,6 @@ describe('conference policy', () => {
       typesOn: false,
     });
     expect(reviewPolicyOf(settings)).toMatchObject({
-      unassignedAccess: true,
       shareResults: false,
       hiddenFields: ['f-confidence'],
     });

@@ -105,6 +105,12 @@ const participantText = (v: unknown, currency: unknown) => {
 /** "Ana Ruiz (ana@uni.edu)" */
 const participantName = (d: Data) =>
   text(d.email) ? `${text(d.name)} (${text(d.email)})` : text(d.name);
+/** What a conference file is called in a log line. */
+const FILE_PURPOSES: Record<string, string> = {
+  conference_logo: 'the conference logo',
+  review_instructions_pdf: 'the review instructions PDF',
+  screening_report: 'a screening report',
+};
 const num = (v: unknown) => (typeof v === 'number' ? v : 0);
 const count = (v: unknown) => (Array.isArray(v) ? v.length : 0);
 const plural = (n: number, one: string, many = `${one}s`) =>
@@ -463,6 +469,30 @@ const SHOWN: Record<
     module: 'Conference',
     action: 'Changed',
     description: 'The conference was archived.',
+  }),
+  'review.round_started': (d, f, s) => ({
+    module: 'Peer Review',
+    action: 'Changed',
+    description: `Started review round ${num(d.round)} of ${f.paper(s)}.`,
+  }),
+  'file.uploaded': (d) => ({
+    module: 'Conference Details',
+    action: 'Updated',
+    description: FILE_PURPOSES[text(d.purpose)]
+      ? `Uploaded ${FILE_PURPOSES[text(d.purpose)]}.`
+      : 'Uploaded a file.',
+  }),
+  'file.deleted': (d) => ({
+    module: 'Conference Details',
+    action: 'Updated',
+    description: FILE_PURPOSES[text(d.purpose)]
+      ? `Removed ${FILE_PURPOSES[text(d.purpose)]}.`
+      : 'Removed a file.',
+  }),
+  'conference.undeleted': () => ({
+    module: 'Conference',
+    action: 'Changed',
+    description: 'A Super Admin brought the conference back.',
   }),
   'conference.restored': () => ({
     module: 'Conference',

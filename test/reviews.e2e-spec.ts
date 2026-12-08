@@ -971,6 +971,102 @@ describe('Peer review and decisions', () => {
       ]);
     });
 
+    it('shows the author the "Author sees" wording in the email and the bell, and the reviewers the chair label', async () => {
+      const s = await reviewed();
+      const types = await as(s.chair.token)
+        .get(`/conferences/${s.conferenceId}/decision-types`)
+        .expect(200);
+      await as(s.chair.token)
+        .put(`/conferences/${s.conferenceId}/decision-types`, {
+          types: types.body.map(
+            (d: { id: string; label: string; outcome: string }) => ({
+              id: d.id,
+              label: d.label,
+              outcome: d.outcome,
+              ...(d.outcome === 'accept'
+                ? { label: 'Internal accept', authorLabel: 'Welcome aboard' }
+                : d.outcome === 'reject'
+                  ? { authorLabel: 'Not this time' }
+                  : {}),
+            }),
+          ),
+        })
+        .expect(200);
+      const accept = (
+        await as(s.chair.token)
+          .get(`/conferences/${s.conferenceId}/decision-types`)
+          .expect(200)
+      ).body.find((d: { outcome: string }) => d.outcome === 'accept');
+      await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/decision`, {
+          decisionTypeId: accept.id,
+        })
+        .expect(200);
+      await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/decision/notify`, {})
+        .expect(200);
+      const title = await t.db.query<{ title: string }>(
+        "select title from notifications where user_id = $1 and kind = 'decision'",
+        [s.author.id],
+      );
+      expect(title.rows.map((r) => r.title)).toEqual([
+        'Decision: Welcome aboard',
+      ]);
+      const reject = (
+        await as(s.chair.token)
+          .get(`/conferences/${s.conferenceId}/decision-types`)
+          .expect(200)
+      ).body.find((d: { outcome: string }) => d.outcome === 'reject');
+      await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/decision`, {
+          decisionTypeId: reject.id,
+        })
+        .expect(200);
+      await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/decision/notify`, {})
+        .expect(200);
+      await t.sendQueuedEmails();
+      const changed = t
+        .outbox()
+        .find(
+          (m) => m.to === s.author.email && m.text.includes('Not this time'),
+        );
+      expect(changed).toBeDefined();
+      expect(changed?.text).not.toContain(reject.label);
+      const toReviewer = t
+        .outbox()
+        .find(
+          (m) =>
+            m.to === s.reviewer.email && m.text.includes('Internal accept'),
+        );
+      expect(toReviewer).toBeDefined();
+    });
+
+    it('falls back to the chair label when "Author sees" is empty', async () => {
+      const s = await reviewed();
+      const types = await as(s.chair.token)
+        .get(`/conferences/${s.conferenceId}/decision-types`)
+        .expect(200);
+      const accept = types.body.find(
+        (d: { outcome: string }) => d.outcome === 'accept',
+      );
+      await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/decision`, {
+          decisionTypeId: accept.id,
+        })
+        .expect(200);
+      await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/decision/notify`, {})
+        .expect(200);
+      const title = await t.db.query<{ title: string }>(
+        "select title from notifications where user_id = $1 and kind = 'decision'",
+        [s.author.id],
+      );
+      expect(title.rows.map((r) => r.title)).toEqual([
+        `Decision: ${accept.label}`,
+      ]);
+    });
+
     it('shares and hides a review', async () => {
       const s = await reviewed();
       await as(s.chair.token)
@@ -984,6 +1080,19 @@ describe('Peer review and decisions', () => {
   });
 
   describe('decision types', () => {
+    it('refuses two decision types with the same name', async () => {
+      const s = await setup();
+      const res = await as(s.chair.token)
+        .put(`/conferences/${s.conferenceId}/decision-types`, {
+          types: [
+            { label: 'Accept', outcome: 'accept' },
+            { label: '  accept ', outcome: 'revise' },
+          ],
+        })
+        .expect(400);
+      expect(res.body.message).toMatch(/Two decision types are called/);
+    });
+
     it('replaces the list, but keeps types a paper uses', async () => {
       const s = await setup();
       const types = await as(s.chair.token)

@@ -14,7 +14,11 @@ describe('the names an email greets its recipient by', () => {
         firstName: 'Asaram',
         lastName: 'Janwale',
       }),
-    ).toEqual({ first_name: 'Asaram', full_name: 'Asaram Janwale' });
+    ).toEqual({
+      first_name: 'Asaram',
+      last_name: 'Janwale',
+      full_name: 'Asaram Janwale',
+    });
   });
 
   it('uses the full name on the paper for someone without an account, never a guessed first word', () => {

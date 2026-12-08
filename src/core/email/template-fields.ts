@@ -8,8 +8,7 @@
  * the paper's id / title / track, the screening record, the conference's dates, place and contact, the review's
  * score, ...) or computed from it.
  *
- * - TEMPLATE_FIELDS: what the editor offers for that email. `[]` = the system does not send this email yet, so it
- *   has no merge fields at all.
+ * - TEMPLATE_FIELDS: what the editor offers for that email. `[]` = no merge fields.
  * - TEMPLATE_ALSO_FILLED: still filled, so older texts keep working, but not offered (a fixed sentence, or a field
  *   another field replaced).
  *
@@ -21,7 +20,14 @@
 /** Every conference email also gets these two (EmailQueueService). */
 const CONFERENCE = ['conference_name', 'conference_acronym'] as const;
 
-const fields = (...names: string[]) => [...names, ...CONFERENCE];
+/** Every conference email also gets `{{contact_email}}` (EmailQueueService.contactEmails): where to write to the conference. */
+const fields = (...names: string[]) => [
+  ...names,
+  ...CONFERENCE,
+  'contact_email',
+];
+/** The platform's own emails about a conference request: from the platform, so no conference contact. */
+const platformFields = (...names: string[]) => [...names, ...CONFERENCE];
 
 // ---- Screening (Initial Check / Plagiarism Check) --------------------------------------------------------------
 
@@ -71,7 +77,12 @@ const REVISION_SENTENCES = [
   'submit_line',
 ] as const;
 
-const REJECTION = [...SCREENING_PAPER, ...CONFERENCE, 'reason'] as const;
+const REJECTION = [
+  ...SCREENING_PAPER,
+  ...CONFERENCE,
+  'reason',
+  'contact_email',
+] as const;
 
 const CO_AUTHOR = [
   'first_name',
@@ -81,6 +92,7 @@ const CO_AUTHOR = [
   'kind_note',
   'deadline',
   ...CONFERENCE,
+  'contact_email',
 ] as const;
 
 // ---- Paper emails (submission-emails.service.ts, common()) -----------------------------------------------------
@@ -124,6 +136,14 @@ const REVIEW_REMINDER = fields(
 );
 
 const LISTED: Readonly<Record<string, readonly string[]>> = {
+  // Account (no conference: only the person's own data). They are written by the auth code (auth-emails.ts) for now;
+  // these are the fields their templates use.
+  welcome: ['first_name', 'profile_link'],
+  verifyEmail: ['first_name', 'verify_link'],
+  emailChangeConfirm: ['first_name', 'verify_link'],
+  passwordReset: ['first_name', 'reset_link'],
+  passwordChanged: ['first_name', 'changed_at'],
+  otpCode: ['otp_code'],
   // Screening
   screeningCorrection: CORRECTION,
   screeningCorrectionReminder: CORRECTION,
@@ -139,6 +159,12 @@ const LISTED: Readonly<Record<string, readonly string[]>> = {
   newSubmissionAlert: PAPER,
   submittedOnBehalf: [...PAPER, 'chair_name'],
   fixSubmission: [...PAPER, 'issue_text', 'fix_by'],
+  // No paper link: a co-author may have no account yet (they claim one with claim_link).
+  coAuthorAdded: [
+    ...PAPER.filter((f) => f !== 'submission_link'),
+    'claim_link',
+    'updates_note',
+  ],
   submissionWithdrawn: fields('first_name', 'submission_id', 'paper_title'),
   // Decisions
   acceptance: DECISION,
@@ -216,6 +242,7 @@ const LISTED: Readonly<Record<string, readonly string[]>> = {
   // Team and recruitment
   reviewerInvited: fields(
     'first_name',
+    'tracks',
     'review_period',
     'activate_link',
     'login_link',
@@ -224,35 +251,63 @@ const LISTED: Readonly<Record<string, readonly string[]>> = {
   reviewersInactiveChair: fields('first_name', 'inactive_list'),
   teamMemberJoined: fields('first_name', 'member_name', 'role'),
   // Conference
-  conferenceRestored: fields('first_name', 'dashboard_link'),
-  deletionApproved: fields('first_name', 'admin_note'),
-  deletionRejected: fields('first_name', 'admin_note'),
-  conferenceApproved: fields('first_name', 'dashboard_link', 'reason'),
-  conferenceDeclined: fields('first_name', 'dashboard_link', 'reason'),
-  // Not sent by the system yet: no field has a value.
-  cameraReadyReminder: [],
-  registrationConfirmed: [],
-  registrationDeclined: [],
-  reviewerProfileReminder: [],
-  assignmentCancelled: [],
-  reviewProgressDigest: [],
-  reviewerBroadcast: [],
-  cfpLive: [],
-  conferenceCreated: [],
-  setupReminder: [],
-  submissionsOpen: [],
-  deadlineApproaching: [],
-  deadlineExtended: [],
-  draftReminder: [],
-  screeningPassed: [],
-  similarityFlag: [],
-  submissionEdited: [],
-  submissionsClosedSummary: [],
-  orgInvite: [],
-  teamAccessRemoved: [],
-  teamInvite: [],
-  teamInviteReminder: [],
-  teamRoleChanged: [],
+  conferenceRestored: platformFields('first_name', 'dashboard_link'),
+  deletionApproved: platformFields('first_name', 'admin_note'),
+  deletionRejected: platformFields('first_name', 'admin_note'),
+  conferenceApproved: platformFields('first_name', 'dashboard_link', 'reason'),
+  conferenceDeclined: platformFields('first_name', 'dashboard_link', 'reason'),
+  // Not sent by the system yet: the fields are what the email will fill once it is sent (its sender must fill them).
+  cameraReadyReminder: fields(
+    'first_name',
+    'paper_title',
+    'camera_ready_deadline',
+    'submission_link',
+  ),
+  registrationConfirmed: fields('first_name', 'registration_type'),
+  registrationDeclined: fields('first_name'),
+  reviewerProfileReminder: fields(
+    'first_name',
+    'missing_fields',
+    'profile_link',
+  ),
+  assignmentCancelled: fields('first_name', 'paper_title'),
+  reviewProgressDigest: fields('first_name', 'done', 'pending', 'overdue'),
+  reviewerBroadcast: fields('first_name', 'message'),
+  cfpLive: fields('first_name', 'cfp_link', 'submission_link'),
+  conferenceCreated: fields('first_name', 'dashboard_link'),
+  setupReminder: fields('first_name', 'open_date', 'missing_items'),
+  submissionsOpen: fields('first_name', 'submission_link'),
+  deadlineApproaching: fields(
+    'first_name',
+    'deadline_local',
+    'submission_link',
+  ),
+  deadlineExtended: fields('first_name', 'new_deadline_local'),
+  draftReminder: fields(
+    'first_name',
+    'paper_title',
+    'missing_items',
+    'deadline',
+    'submission_link',
+  ),
+  screeningPassed: fields('first_name', 'submission_id', 'paper_title'),
+  similarityFlag: fields('first_name', 'submission_ids', 'flag_reason'),
+  submissionEdited: fields(
+    'first_name',
+    'submission_id',
+    'paper_title',
+    'changed_fields',
+  ),
+  submissionsClosedSummary: fields(
+    'first_name',
+    'total_submissions',
+    'by_track',
+  ),
+  orgInvite: ['first_name', 'inviter_name', 'org_name', 'accept_link'],
+  teamAccessRemoved: fields('first_name'),
+  teamInvite: fields('first_name', 'role', 'tracks', 'accept_link'),
+  teamInviteReminder: fields('first_name', 'accept_link'),
+  teamRoleChanged: fields('first_name', 'old_role', 'new_role'),
 };
 
 // ---- Versions -------------------------------------------------------------------------------------------------
@@ -383,9 +438,24 @@ export const versionKey = (email: string, id: string | null | undefined) =>
 /** The email a template key belongs to: "screeningRevision__ai" → "screeningRevision". */
 export const emailOfKey = (key: string) => key.split('__')[0];
 
+const SIMILARITY_FIGURES = ['similarity_percent', 'similarity_limit'];
+const AI_FIGURES = ['ai_percent', 'ai_limit'];
+/**
+ * The Plagiarism Check emails' figures a version never talks about, so the editor does not offer them: the
+ * similarity version has no AI figures, the AI version no similarity figures, "Other reason" neither. They are
+ * still filled (TEMPLATE_ALSO_FILLED), so a text that uses one is not flagged.
+ */
+function unusedFigures(email: string, id: string): readonly string[] {
+  if (!email.startsWith('screeningRevision')) return [];
+  if (id === '') return AI_FIGURES;
+  if (id === 'ai') return SIMILARITY_FIGURES;
+  if (id === 'other') return [...SIMILARITY_FIGURES, ...AI_FIGURES];
+  return [];
+}
+
 /**
  * What each email (and each of its versions) offers in the editor. Every email that greets its recipient
- * by `{{first_name}}` also has `{{full_name}}`; both are set when the email is queued (recipientNames).
+ * by `{{first_name}}` also has `{{last_name}}` and `{{full_name}}`; both are set when the email is queued (recipientNames).
  */
 export const TEMPLATE_FIELDS: Readonly<Record<string, readonly string[]>> =
   Object.fromEntries(
@@ -393,11 +463,16 @@ export const TEMPLATE_FIELDS: Readonly<Record<string, readonly string[]>> =
       const i = list.indexOf('first_name');
       const fields =
         i >= 0 && !list.includes('full_name')
-          ? [...list.slice(0, i + 1), 'full_name', ...list.slice(i + 1)]
+          ? [
+              ...list.slice(0, i + 1),
+              'last_name',
+              'full_name',
+              ...list.slice(i + 1),
+            ]
           : list;
       return (TEMPLATE_VERSIONS[key] ?? [{ id: '' }]).map((v) => [
         versionKey(key, v.id),
-        fields,
+        fields.filter((f) => !unusedFigures(key, v.id).includes(f)),
       ]);
     }),
   );
@@ -421,7 +496,8 @@ const REVISION_ALSO = [
 /** The same list for an email and each of its versions. */
 const withVersions = (key: string, list: readonly string[]) =>
   (TEMPLATE_VERSIONS[key] ?? [{ id: '' }]).map(
-    (v) => [versionKey(key, v.id), list] as const,
+    (v) =>
+      [versionKey(key, v.id), [...list, ...unusedFigures(key, v.id)]] as const,
   );
 
 export const TEMPLATE_ALSO_FILLED: Readonly<Record<string, readonly string[]>> =
@@ -456,6 +532,4 @@ export const TEMPLATE_ALSO_FILLED: Readonly<Record<string, readonly string[]>> =
     minorRevision: FIXED_DEADLINE,
     majorRevision: FIXED_DEADLINE,
     decisionChanged: FIXED_DEADLINE,
-    // Always the fixed text "All tracks".
-    reviewerInvited: ['tracks'],
   };

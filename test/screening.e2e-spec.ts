@@ -1116,18 +1116,18 @@ describe('Paper files, screening settings and AI mode', () => {
         'Reminder: Similarity - ICX 2027 | Notification for Paper Id – 1',
       );
       const text = plain(mail.body);
-      expect(text).toContain('Dear Author,');
+      expect(text).toContain('Dear Ada Author,');
       expect(text).toContain('Greetings from Team ICX 2027!');
-      expect(text).toContain('This is a gentle reminder');
       expect(text).toContain(
-        'approximately 40%, against the conference requirement of within 20%',
+        'This is a gentle reminder regarding the revision required',
       );
+      expect(text).toContain('Paper ID: 1');
       expect(text).not.toMatch(/AI-paraphrased content in your manuscript/);
       expect(text).toContain('Revised Paper Deadline:');
       expect(text).toContain('11:59:59 PM London time');
       expect(text).toContain('submitted only to support@icx.example.test.');
       expect(text).toMatch(
-        /Best Regards,\s*Team ICX 2027,\s*London, United Kingdom/,
+        /Best Regards,\s*Team ICX 2027\s*London, United Kingdom/,
       );
       expect(text).not.toMatch(/Next step for your paper|Best regards,\s*The /);
     });
@@ -1452,6 +1452,7 @@ describe('Paper files, screening settings and AI mode', () => {
       for (const key of Object.keys(TEMPLATE_FIELDS).filter(
         (k) =>
           /^(screening|deskRejection)/.test(k) &&
+          k !== 'screeningPassed' && // not sent by the system yet: its fields are listed for when it is
           !k.includes('__') && // versions: see "the Plagiarism Check revision emails"
           TEMPLATE_FIELDS[k].length > 0,
       )) {
@@ -1535,9 +1536,10 @@ describe('Paper files, screening settings and AI mode', () => {
         const empty = [...rows.rows[0].body.matchAll(/\[(\w+)==\]/g)].map(
           (m) => m[1],
         );
-        // kind_note is empty on the first email of a series by design (it only adds "Reminder: ").
+        // kind_note is empty on the first email of a series by design (it only adds "Reminder: "); last_name is empty
+        // for a co-author without an account (the paper has one name, which first_name carries).
         expect(
-          empty.filter((f) => f !== 'kind_note'),
+          empty.filter((f) => f !== 'kind_note' && f !== 'last_name'),
           `${key}: fields that came out empty`,
         ).toEqual([]);
       }
