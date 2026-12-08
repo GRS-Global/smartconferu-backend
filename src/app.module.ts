@@ -22,6 +22,7 @@ import { PlanModule } from './core/plan/plan.service.js';
 import { StorageModule } from './core/storage/storage.module.js';
 import { RbacModule } from './core/rbac/rbac.module.js';
 import { AdminModule } from './modules/admin/admin.module.js';
+import { AnalyticsModule } from './modules/analytics/analytics.module.js';
 import { MasterDataModule } from './modules/master-data/master-data.module.js';
 import { ProfileVerificationModule } from './modules/profile-verification/profile-verification.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
@@ -115,6 +116,7 @@ const REQUEST_ID = /^[\w.-]{1,128}$/;
     JobsModule,
     AiModule,
     AdminModule,
+    AnalyticsModule,
     MasterDataModule,
     ProfileVerificationModule,
     CertificatesModule,

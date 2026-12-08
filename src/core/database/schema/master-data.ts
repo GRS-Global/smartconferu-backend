@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   type AnyPgColumn,
+  boolean,
   check,
   index,
   integer,
@@ -164,5 +165,41 @@ export const profileRequests = pgTable(
       'profile_requests_status_check',
       sql`${t.status} in ('pending', 'approved', 'rejected')`,
     ),
+  ],
+);
+
+/**
+ * The regions the chair's Analytics page groups countries into (the owner's list, 195 countries: the 193 UN member states plus
+ * Vatican City and Palestine). Seeded by migration 0045. A country that is in no region shows as "Other".
+ */
+export const regions = pgTable(
+  'regions',
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    name: text().notNull(),
+    /** Order on screen / in the list. */
+    position: integer().notNull().default(0),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex('regions_name_unique').on(sql`lower(${t.name})`)],
+);
+
+/**
+ * A country in a region. `country` is spelled as the app stores it (the country list of the forms, e.g. "Cabo Verde",
+ * "Congo (DR)"); a row with `alias` true is another spelling people use ("UAE", "Ivory Coast") that points to the same region.
+ */
+export const regionCountries = pgTable(
+  'region_countries',
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    regionId: uuid('region_id')
+      .notNull()
+      .references(() => regions.id, { onDelete: 'cascade' }),
+    country: text().notNull(),
+    alias: boolean().notNull().default(false),
+  },
+  (t) => [
+    uniqueIndex('region_countries_country_unique').on(sql`lower(${t.country})`),
+    index('region_countries_region_idx').on(t.regionId),
   ],
 );
