@@ -1,4 +1,5 @@
 import * as rules from '../../core/rbac/access-rules.js';
+import { taxLines, totalOf } from './payment.js';
 import { submittedAsAuthor } from '../../core/rbac/authorship.js';
 import type {
   AssignmentStatus,
@@ -17,6 +18,8 @@ import type { PaperBundle, ParticipantRow } from './submissions.repository.js';
 type PaymentRow = Pick<
   ParticipantRow,
   | 'registered'
+  | 'registeredOn'
+  | 'taxes'
   | 'payment'
   | 'currency'
   | 'receiptNo'
@@ -92,8 +95,11 @@ export function paymentOf(
 ): PaymentFields {
   return {
     registered: row?.registered ?? false,
+    registeredOn: row?.registeredOn ?? null,
     payment: row?.payment ?? 'not_paid',
     amount: row?.amount ?? null,
+    taxes: row?.amount != null ? taxLines(row.amount, row.taxes) : [],
+    total: row?.amount != null ? totalOf(row.amount, row.taxes) : null,
     currency: row?.currency ?? currency,
     method: row?.method ?? null,
     paidOn: row?.paidOn ?? null,

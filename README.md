@@ -424,7 +424,11 @@ every author pays on their own (below).
 - `standard` / `student`: a participant without a paper.
 
 Each record has name, email, affiliation, country, attendance, `registered` (yes/no, as the chair
-records it), the payment (`payment` `not_paid` | `paid` | `waived`, `amount`, `currency` (null: the
+records it), `registeredOn` (the day they registered: today when Registered is first turned on, the
+chair can change it, null while not registered; not in the future), the payment (`payment` `not_paid` | `paid` | `waived`, `amount` (the fee before tax), `taxes`
+(Paid only: up to 10, each `{ name, rate }` in percent, any name such as GST or VAT, each once, rate
+above 0 and up to 100; added on top of the fee; the response gives each with its `amount` and the
+`total` received), `currency` (null: the
 conference's), `method` (the form offers `online` | `offline`; `bank_transfer` | `card` | `cash` |
 `other` come from older records and imports), `paidOn`, `transactionRef`, `payerName`), the
 `signatureId` printed on its receipt (the conference's signature library; null: its default) and a
@@ -448,7 +452,8 @@ private note.
 **Registration settings** (`GET|PUT /conferences/{id}/registration-settings`, chairs;
 `registration_settings`, defaults until the first save): `organiserName` and `organiserLogoId` (a
 picture of the conference's certificate picture library; both null: no organiser block),
-`participationFormOpen`, and `activeDesignId` (read only: the receipt design in use).
+`participationFormOpen`, `taxRegistrationNo` (GSTIN, VAT no.…; printed only on receipts that include tax;
+left out of a save: kept) and `activeDesignId` (read only: the receipt design in use).
 
 **Receipt designs** (`receipt_designs`, chairs): made in the web app's design studio (the one certificates
 use); `design` is the studio's JSON document (paper and orientation, A5 landscape by default; elements whose
@@ -467,15 +472,17 @@ registration-summary, academic, soft; no products or quantities).
 
 **Receipts** are drawn by the web app with the design in use from
 `GET …/participants/{participantId}/receipt-data` (chairs) or
-`GET /submissions/{id}/participants/{participantId}/receipt-data` (chairs, and that author): number,
-date (the payment date), amount, currency, `amountInWords` ("Two Hundred And Sixty"; lakh and crore
+`GET /submissions/{id}/participants/{participantId}/receipt-data` (chairs, and that author): number
+(`receiptNo`, and `receiptNumber` as printed: at least 4 digits, `0001`), date (the payment date),
+`amount` (what was received: the fee plus its taxes), `fee`, `taxes` (each with its amount; empty: no
+tax, and the receipt shows no tax section), `taxTotal`, `taxRegistrationNo` (only with taxes), currency, `amountInWords` (of the amount received) ("Two Hundred And Sixty"; lakh and crore
 for INR), method label, reference, the name printed (the participation form's receipt name, else the
 payer, else the person), paper id and title, the conference (title, acronym, dates, venue, logo
 path), the organiser, the signature, the registration category and attendance, and the design in use. Only a
 Paid fee with a number has one (404 otherwise).
 
 - **Send** (`POST /conferences/{id}/receipts/send` `{ participantIds }`, at most 500): one email per
-  receipt ("Your payment receipt: APME 2026 receipt no. 12") with a link to `<APP_URL>/receipt/<token>`;
+  receipt ("Your payment receipt: APME 2026 receipt 0012") with a link to `<APP_URL>/receipt/<token>`;
   the random `receiptToken` is made on the first send and kept. The web app reads it with the public
   `GET /receipts/{token}`. Fees that aren't Paid are listed in `notSent` with the reason.
 
@@ -498,8 +505,9 @@ the sheet and sends `{ kind, rows, apply }`. `rows` holds cell text keyed by col
 request bodies may be up to 3 MB).
 
 - Columns: `category`, `paperId` (authors: `ICX-12`, `12` or `#12`), `name`, `email`,
-  `affiliation`, `country`, `attendance`, `registered` (Yes / No), `payment`, `amount`, `currency`,
-  `method`, `paidOn`, `transactionRef`, `payerName`, `note`. Matched by email, and by paper for
+  `affiliation`, `country`, `attendance`, `registered` (Yes / No), `registeredOn`, `payment`, `amount` (the fee before tax), `currency`,
+  `taxes` (`GST 18%; VAT 5%`; empty or "No tax": none; a sheet without the column keeps the taxes
+  recorded), `method`, `paidOn`, `transactionRef`, `payerName`, `note`. Matched by email, and by paper for
   authors. `kind: "papers"` is the same with Author as the category when the sheet has none; an
   author's name comes from the author list when the sheet has none.
 - Everyday words are accepted ("Not paid", "UPI", "Offline", "Digital", "Co-author"…), dates as
@@ -514,6 +522,8 @@ request bodies may be up to 3 MB).
 **Activity Logs**: attendance, record changes (with amount and method), attached files, imports,
 receipts sent, registration settings and participation forms (module "Registration" or
 "Participants"; changes from an import say so).
+
+**Migration 0042** added `registered_on` (filled in for people already registered: their payment date, else the day the record was made), `taxes` (none for existing payments) and the settings' `tax_registration_no`.
 
 **Migration 0033** moved each paper-level payment to one of its authors (the presenter, else the
 corresponding author, else the first with an email), turned co-author participants into author

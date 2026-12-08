@@ -23,10 +23,53 @@ export const PARTICIPANT_CATEGORIES = participantCategory.enumValues;
 /** The largest amount accepted (the column holds 12 digits, 2 after the point). */
 export const MAX_AMOUNT = 1_000_000_000;
 
+/** A tax on a payment as the chair records it: any name (GST, VAT, Sales tax…) and its rate in percent. */
+export interface TaxValue {
+  name: string;
+  rate: number;
+}
+
+/** A tax as the receipt shows it: its amount worked out on the fee. */
+export interface TaxLine extends TaxValue {
+  amount: number;
+}
+
+/** The most taxes one payment takes. */
+export const MAX_TAXES = 10;
+export const MAX_TAX_NAME = 60;
+
+const cents = (n: number) => Math.round(n * 100) / 100;
+
+/** Each tax's amount on the fee (before tax), rounded to the cent. */
+export function taxLines(
+  amount: number,
+  taxes: readonly TaxValue[],
+): TaxLine[] {
+  return taxes.map((t) => ({
+    name: t.name,
+    rate: t.rate,
+    amount: cents((amount * t.rate) / 100),
+  }));
+}
+
+/** What was received: the fee plus each of its taxes. */
+export function totalOf(amount: number, taxes: readonly TaxValue[]): number {
+  return cents(
+    taxLines(amount, taxes).reduce((sum, t) => sum + t.amount, amount),
+  );
+}
+
+/** A receipt number as printed: 1 → "0001", 12345 → "12345". */
+export const receiptNumber = (no: number): string =>
+  String(no).padStart(4, '0');
+
 export interface PaymentValues {
   payment: PaymentStatus;
   currency?: string | null;
+  /** The fee before tax. */
   amount: number | null;
+  /** Taxes added on top of the fee (Paid only); left out: none. */
+  taxes?: TaxValue[];
   method: PaymentMethod | null;
   /** YYYY-MM-DD. */
   paidOn: string | null;
@@ -83,7 +126,11 @@ export function paymentProblems(
         );
       }
     }
+    if ((values.taxes ?? []).length > 0) {
+      add('taxes', 'Taxes can be added only when the fee is Paid.');
+    }
   }
+  for (const error of taxProblems(values.taxes ?? [])) add('taxes', error);
   if (values.amount !== null) {
     if (!Number.isFinite(values.amount) || values.amount <= 0) {
       add('amount', 'The amount must be more than 0.');
@@ -106,6 +153,75 @@ export function paymentProblems(
   }
   return problems;
 }
+
+/**
+ * What is wrong with a payment's taxes: at most 10, each with a name (once) and a rate above 0
+ * and up to 100 percent, with at most 3 decimals.
+ */
+export function taxProblems(taxes: readonly TaxValue[]): string[] {
+  const errors: string[] = [];
+  if (taxes.length > MAX_TAXES) errors.push(`Add at most ${MAX_TAXES} taxes.`);
+  const seen = new Set<string>();
+  for (const t of taxes) {
+    const name = t.name.trim();
+    if (!name) errors.push('Give each tax a name, e.g. GST or VAT.');
+    else if (name.length > MAX_TAX_NAME)
+      errors.push(`A tax name is at most ${MAX_TAX_NAME} characters.`);
+    else if (seen.has(name.toLowerCase()))
+      errors.push(`${name} is listed twice.`);
+    seen.add(name.toLowerCase());
+    if (!Number.isFinite(t.rate) || t.rate <= 0)
+      errors.push(`The rate of ${name || 'a tax'} must be more than 0%.`);
+    else if (t.rate > 100)
+      errors.push(`The rate of ${name || 'a tax'} can't be more than 100%.`);
+    else if (Math.abs(Math.round(t.rate * 1000) - t.rate * 1000) > 1e-6)
+      errors.push(`Use at most 3 decimals in the rate of ${name || 'a tax'}.`);
+  }
+  return errors;
+}
+
+/**
+ * What is wrong with a registration date: only someone registered has one, and it is a real day,
+ * not in the future (one day of slack for time zones) or before 2000.
+ */
+export function registeredOnProblems(
+  registered: boolean,
+  registeredOn: string | null,
+  today: string,
+): string[] {
+  if (registeredOn === null) return [];
+  if (!registered)
+    return ['The registration date is only for someone registered.'];
+  if (!isDate(registeredOn)) return ['Use a real date (YYYY-MM-DD).'];
+  if (registeredOn > addDays(today, 1))
+    return ['The registration date can’t be in the future.'];
+  if (registeredOn < '2000-01-01')
+    return ['The registration date is too far in the past.'];
+  return [];
+}
+
+/**
+ * Taxes as typed in a sheet: "GST 18%; VAT 5%", "GST: 18", "Service tax - 12.5%" (each a name and
+ * a rate, separated by ";", "," or a new line). Empty, "None", "No tax" or "-": no tax. null when
+ * a part can't be read.
+ */
+export function parseTaxes(text: string): TaxValue[] | null {
+  const value = text.trim();
+  if (!value || /^(none|no|no tax|nil|-|—|0|0%)$/i.test(value)) return [];
+  const taxes: TaxValue[] = [];
+  for (const part of value.split(/[;\n]|,(?!\d)/)) {
+    const item = part.trim();
+    if (!item) continue;
+    const match = /^(.*?[^\s:=-])\s*[:=-]?\s*(\d+(?:\.\d+)?)\s*%?$/.exec(item);
+    if (!match) return null;
+    taxes.push({ name: match[1].trim(), rate: Number(match[2]) });
+  }
+  return taxes;
+}
+
+/** Taxes as a sheet cell: "GST 18%; VAT 5%" ('' for none). */
+export const taxesText = (taxes: readonly TaxValue[]): string =>
+  taxes.map((t) => `${t.name} ${t.rate}%`).join('; ');
 
 /** A calendar date written YYYY-MM-DD that exists (no 31 February). */
 export function isDate(text: string): boolean {
