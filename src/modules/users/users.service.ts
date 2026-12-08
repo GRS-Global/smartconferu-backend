@@ -198,6 +198,7 @@ export class UsersService {
       orcidId: profile.orcidId,
       photoPath: profile.photoPath,
       isSuperAdmin: profile.isSuperAdmin,
+      adminOnly: profile.isSuperAdmin && profile.adminOnly,
       termsAcceptedAt: profile.termsAcceptedAt?.toISOString() ?? null,
       termsVersion: profile.termsVersion,
       details: details ?? {},

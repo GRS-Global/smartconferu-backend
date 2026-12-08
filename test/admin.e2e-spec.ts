@@ -26,9 +26,10 @@ describe('The super-admin console', () => {
 
   async function superAdmin() {
     const user = await t.createUser({ firstName: 'Super', lastName: 'Admin' });
-    await t.db.query('update users set is_super_admin = true where id = $1', [
-      user.id,
-    ]);
+    await t.db.query(
+      'update users set is_super_admin = true, is_main_admin = true, admin_only = true where id = $1',
+      [user.id],
+    );
     await t.db.query(
       `insert into user_mfa (user_id, totp_secret, enabled_at) values ($1, 'x', now())`,
       [user.id],
@@ -110,7 +111,41 @@ describe('The super-admin console', () => {
     });
   });
 
-  it('lists and searches users with their roles', async () => {
+  it('gives the dashboard figures for a period, fees with their taxes', async () => {
+    const { admin, conferenceId } = await platform();
+    await t.db.query(
+      `insert into conference_participants (conference_id, category, name, email, registered, payment, amount, currency, taxes, paid_on)
+       values ($1, 'standard', 'Pat Payer', 'pat@example.test', true, 'paid', 200, 'USD', '[{"name":"GST","rate":18}]', current_date),
+              ($1, 'standard', 'Old Payer', 'old@example.test', true, 'paid', 50, 'USD', '[]', current_date - 400)`,
+      [conferenceId],
+    );
+    const res = await as(admin.token).get('/admin/dashboard').expect(200);
+    expect(res.body).toMatchObject({
+      days: 30,
+      users: {
+        total: 3,
+        joined: { now: 3, before: 0 },
+        twoStepOn: 1,
+        suspended: 0,
+      },
+      papers: { total: 1, submitted: { now: 1, before: 0 } },
+      reviews: { total: 0, onTimePercent: null, perPaper: 0 },
+      emails: { failed: 0 },
+      fees: {
+        byCurrency: [{ currency: 'USD', total: 236, payments: 1 }],
+        conferences: 1,
+        today: 1,
+      },
+      ai: { costUsd: 0, requests: 0, failed: 0 },
+    });
+    const week = await as(admin.token)
+      .get('/admin/dashboard?days=7')
+      .expect(200);
+    expect(week.body.days).toBe(7);
+    await as(admin.token).get('/admin/dashboard?days=0').expect(400);
+  });
+
+  it('lists and searches users with their roles, admins left out', async () => {
     const { admin, chair, author } = await platform();
     const all = await as(admin.token).get('/admin/users').expect(200);
     const roles = Object.fromEntries(
@@ -121,7 +156,7 @@ describe('The super-admin console', () => {
     );
     expect(roles[chair.id]).toEqual(['chair']);
     expect(roles[author.id]).toEqual(['author']);
-    expect(roles[admin.id]).toEqual(['super_admin']);
+    expect(roles[admin.id]).toBeUndefined();
 
     const found = await as(admin.token)
       .get('/admin/users?search=uni.example')
@@ -129,13 +164,82 @@ describe('The super-admin console', () => {
     expect(found.body.data.map((u: { id: string }) => u.id)).toEqual([
       chair.id,
     ]);
-    const paged = await as(admin.token).get('/admin/users?limit=2').expect(200);
-    expect(paged.body.data).toHaveLength(2);
+    const paged = await as(admin.token).get('/admin/users?limit=1').expect(200);
+    expect(paged.body.data).toHaveLength(1);
     const rest = await as(admin.token)
-      .get(`/admin/users?limit=2&cursor=${paged.body.nextCursor}`)
+      .get(`/admin/users?limit=1&cursor=${paged.body.nextCursor}`)
       .expect(200);
     expect(rest.body.data).toHaveLength(1);
     expect(rest.body.nextCursor).toBeNull();
+  });
+
+  it('filters users and shows what each one does, with the counts above the list', async () => {
+    const { admin, chair, author, conferenceId, submissionId } =
+      await platform();
+    await t.db.query(
+      `update submissions set outcome = 'accept' where id = $1`,
+      [submissionId],
+    );
+    await t.db.query(
+      `insert into review_assignments (submission_id, reviewer_id, status, due_at) values ($1, $2, 'assigned', now() - interval '1 day')`,
+      [submissionId, chair.id],
+    );
+    const all = await as(admin.token).get('/admin/users').expect(200);
+    const byId = new Map(
+      all.body.data.map((u: { id: string }) => [u.id, u] as const),
+    );
+    expect(byId.get(author.id)).toMatchObject({
+      work: { papers: 1, accepted: 1, chairs: 0, reviews: 0, overdue: 0 },
+      photoPath: null,
+    });
+    expect(byId.get(chair.id)).toMatchObject({
+      work: { chairs: 1, papers: 0, overdue: 1 },
+    });
+
+    const ids = async (q: string) =>
+      (await as(admin.token).get(`/admin/users?${q}`).expect(200)).body.data
+        .map((u: { id: string }) => u.id)
+        .sort();
+    expect(await ids('role=chair')).toEqual([chair.id]);
+    expect(await ids('role=author')).toEqual([author.id]);
+    expect(await ids('joinedDays=7')).toHaveLength(2);
+    expect(await ids('state=suspended')).toEqual([]);
+    await as(admin.token)
+      .post(`/admin/users/${author.id}/suspend`, { reason: 'Spam' })
+      .expect(200);
+    expect(await ids('state=suspended')).toEqual([author.id]);
+    await as(admin.token).get('/admin/users?role=nobody').expect(400);
+    await as(admin.token).get('/admin/users?role=super_admin').expect(400);
+
+    const unverified = (await ids('state=unverified')).length;
+    const summary = await as(admin.token)
+      .get('/admin/users/summary')
+      .expect(200);
+    expect(summary.body).toEqual({
+      total: 2,
+      joinedWeek: 2,
+      chairs: 1,
+      reviewers: 0,
+      activeReviewers: 0,
+      authors: 1,
+      unverified,
+      suspended: 1,
+    });
+
+    const conferences = await as(admin.token)
+      .get('/admin/conferences')
+      .expect(200);
+    const icx = conferences.body.find(
+      (c: { id: string }) => c.id === conferenceId,
+    );
+    expect(icx.figures).toEqual({
+      accepted: 1,
+      withdrawn: 0,
+      reviews: { done: 0, total: 1, overdue: 1 },
+      registrations: { total: 0, paid: 0 },
+      fees: [],
+      chairs: 1,
+    });
   });
 
   it('shows recent activity and a conference’s review health', async () => {
