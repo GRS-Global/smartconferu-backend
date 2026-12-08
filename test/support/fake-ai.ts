@@ -15,6 +15,14 @@ export class FakeAi {
   readonly calls: FakeCall[] = [];
   /** The text Claude answers with; by default `{}`. */
   answer: (body: Record<string, unknown>) => unknown = () => ({});
+  /**
+   * A whole reply (content blocks, stop_reason, usage) instead of one text block: for tool use
+   * and server tools such as web search. Return undefined to fall back to `answer`.
+   */
+  message: (
+    body: Record<string, unknown>,
+  ) => { content: unknown[]; stop_reason: string; usage?: object } | undefined =
+    () => undefined;
   /** Answer with stop_reason "refusal" instead. */
   refuse = false;
   /** The next this-many embedding calls answer 429 (Voyage's rate limit). */
@@ -46,6 +54,21 @@ export class FakeAi {
                 embedding: vectorFor(text),
               })),
               usage: { total_tokens: input.length * 10 },
+            }),
+          );
+          return;
+        }
+        const whole = this.message(body);
+        if (whole) {
+          res.end(
+            JSON.stringify({
+              id: `msg_${this.calls.length}`,
+              type: 'message',
+              role: 'assistant',
+              model: body.model,
+              stop_sequence: null,
+              usage: { input_tokens: 100, output_tokens: 20 },
+              ...whole,
             }),
           );
           return;

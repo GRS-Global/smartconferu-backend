@@ -131,6 +131,14 @@ export class InstitutionResponse {
   aliases: string[];
   @ApiProperty({ nullable: true, type: String, example: 'India' })
   country: string | null;
+  @ApiProperty({ nullable: true, type: String, example: 'Mumbai' })
+  city: string | null;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    example: 'https://www.iitb.ac.in',
+  })
+  website: string | null;
   @ApiProperty({ type: [String] }) departments: string[];
   @ApiProperty({ enum: ['active', 'retired'] }) status: string;
   @ApiProperty({ nullable: true, type: InstitutionRef })
@@ -169,6 +177,22 @@ export class CreateInstitutionDto {
   @IsString()
   @MaxLength(100)
   country?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, example: 'Mumbai' })
+  @IsOptional()
+  @Transform(emptyToNull)
+  @ValidateIf((_, v) => v !== null)
+  @IsString()
+  @MaxLength(100)
+  city?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, example: 'https://www.iitb.ac.in' })
+  @IsOptional()
+  @Transform(emptyToNull)
+  @ValidateIf((_, v) => v !== null)
+  @IsString()
+  @MaxLength(300)
+  website?: string | null;
 
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()

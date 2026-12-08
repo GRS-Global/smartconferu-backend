@@ -14,6 +14,6 @@ import { ConferenceWebsiteService } from './website/conference-website.service.j
     PaperRagService,
     ConferenceWebsiteService,
   ],
-  exports: [PaperRagService],
+  exports: [PaperRagService, AiCoreService],
 })
 export class AiModule {}

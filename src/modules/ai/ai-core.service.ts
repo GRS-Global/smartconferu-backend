@@ -14,6 +14,8 @@ import { AppException, ErrorCode } from '../../core/errors/app.exception.js';
 export const EMBED_MODEL = 'voyage-4';
 export const EMBED_DIMENSIONS = 1024; // vector(1024) in paper_chunks
 const EMBED_BATCH = 64;
+/** USD per web search (the server-side search tool: $10 per 1,000). */
+export const WEB_SEARCH_USD = 0.01;
 /** Waits before each retry when Voyage is busy (429) or failing (5xx): about 30 s in all. */
 export const EMBED_RETRY_MS = [1000, 2000, 4000, 8000, 15000];
 
@@ -60,6 +62,8 @@ export interface UsageRow {
   outputTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  /** Web searches run by the server-side search tool. */
+  webSearches?: number;
   status?: 'ok' | 'error';
 }
 
@@ -255,12 +259,17 @@ export class AiCoreService {
         cacheReadTokens: row.cacheReadTokens ?? 0,
         cacheWriteTokens: row.cacheWriteTokens ?? 0,
         costUsd: String(
-          costOf(
-            model,
-            row.inputTokens ?? 0,
-            row.outputTokens ?? 0,
-            row.cacheReadTokens ?? 0,
-            row.cacheWriteTokens ?? 0,
+          Number(
+            (
+              costOf(
+                model,
+                row.inputTokens ?? 0,
+                row.outputTokens ?? 0,
+                row.cacheReadTokens ?? 0,
+                row.cacheWriteTokens ?? 0,
+              ) +
+              (row.webSearches ?? 0) * WEB_SEARCH_USD
+            ).toFixed(6),
           ),
         ),
         status: row.status ?? 'ok',

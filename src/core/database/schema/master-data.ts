@@ -4,6 +4,7 @@ import {
   check,
   index,
   integer,
+  jsonb,
   pgTable,
   text,
   uniqueIndex,
@@ -56,6 +57,9 @@ export const institutions = pgTable(
       .notNull()
       .default(sql`'{}'::text[]`),
     country: text(),
+    /** Where it is, e.g. "Ahmedabad, Gujarat". */
+    city: text(),
+    website: text(),
     departments: text()
       .array()
       .notNull()
@@ -166,3 +170,19 @@ export const profileRequests = pgTable(
     ),
   ],
 );
+
+/**
+ * What the AI found on the web for a name members typed ("GTU Ahmedabad"), kept so opening the
+ * request again costs nothing. Keyed by the typed name (profile_requests.name_key).
+ */
+export const institutionLookups = pgTable('institution_lookups', {
+  nameKey: text('name_key').primaryKey(),
+  /** The names that were looked up together. */
+  query: text().array().notNull(),
+  result: jsonb().notNull(),
+  model: text().notNull(),
+  createdBy: uuid('created_by').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  createdAt: createdAt(),
+});

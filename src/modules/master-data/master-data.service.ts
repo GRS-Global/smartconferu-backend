@@ -169,6 +169,8 @@ export class MasterDataService {
               name: dto.name,
               aliases: dto.aliases ?? [],
               country: dto.country ?? null,
+              city: dto.city ?? null,
+              website: dto.website ?? null,
               departments: dto.departments ?? [],
               updatedBy: user.id,
             },
@@ -208,6 +210,8 @@ export class MasterDataService {
               ...(dto.name !== undefined && { name: dto.name }),
               ...(dto.aliases !== undefined && { aliases: dto.aliases }),
               ...(dto.country !== undefined && { country: dto.country }),
+              ...(dto.city !== undefined && { city: dto.city }),
+              ...(dto.website !== undefined && { website: dto.website }),
               ...(dto.departments !== undefined && {
                 departments: dto.departments,
               }),
@@ -453,6 +457,8 @@ export class MasterDataService {
       name: r.name,
       aliases: r.aliases,
       country: r.country,
+      city: r.city,
+      website: r.website,
       departments: r.departments,
       status: r.status,
       mergedInto: r.mergedIntoId
