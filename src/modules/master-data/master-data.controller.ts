@@ -31,11 +31,15 @@ import {
   MergeInstitutionDto,
   ResearchAreaGroupResponse,
   SocietyResponse,
+  SuggestInstitutionDto,
   UpdateInstitutionDto,
   UpdateResearchAreaDto,
   UpdateSocietyDto,
 } from './dto/master-data.dto.js';
+import { InstitutionLookupResponse } from './dto/profile-requests.dto.js';
+import { InstitutionLookupService } from './institution-lookup.service.js';
 import { MasterDataService } from './master-data.service.js';
+import { nameKey } from './profile-requests.service.js';
 
 class ResearchAreaSaved {
   @ApiProperty({ format: 'uuid' }) id: string;
@@ -89,7 +93,10 @@ export class MasterDataController {
 @SuperAdminOnly()
 @Controller('admin/master-data')
 export class AdminMasterDataController {
-  constructor(private readonly masterData: MasterDataService) {}
+  constructor(
+    private readonly masterData: MasterDataService,
+    private readonly lookups: InstitutionLookupService,
+  ) {}
 
   @Get('societies')
   @ApiOperation({ summary: 'Every society, deactivated ones included' })
@@ -142,6 +149,25 @@ export class AdminMasterDataController {
     @Client() client: ClientInfo,
   ): Promise<InstitutionResponse> {
     return this.masterData.createInstitution(user, dto, client);
+  }
+
+  @Post('institutions/suggest')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Suggest with AI: search the web for the official name, place, website and other names people use (the answer is saved)',
+  })
+  @ApiOkResponse({ type: InstitutionLookupResponse })
+  suggestInstitution(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: SuggestInstitutionDto,
+  ): Promise<InstitutionLookupResponse> {
+    return this.lookups.lookup(
+      user,
+      nameKey(dto.name),
+      [dto.name],
+      dto.refresh === true,
+    );
   }
 
   @Patch('institutions/:id')

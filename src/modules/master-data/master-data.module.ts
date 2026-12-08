@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { AiModule } from '../ai/ai.module.js';
+import { InstitutionLookupService } from './institution-lookup.service.js';
 import {
   AdminMasterDataController,
   MasterDataController,
@@ -10,12 +12,18 @@ import { ProfileRequestsService } from './profile-requests.service.js';
 
 /** Societies, institutions and research areas: read by everyone, kept by the Super Admin. */
 @Module({
+  imports: [AiModule],
   controllers: [
     MasterDataController,
     AdminMasterDataController,
     ProfileRequestsController,
   ],
-  providers: [MasterDataService, MasterDataRepository, ProfileRequestsService],
+  providers: [
+    MasterDataService,
+    MasterDataRepository,
+    ProfileRequestsService,
+    InstitutionLookupService,
+  ],
   exports: [ProfileRequestsService],
 })
 export class MasterDataModule {}

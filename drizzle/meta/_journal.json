@@ -330,6 +330,13 @@
       "when": 1796723980386,
       "tag": "0046_admin-team",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796732694922,
+      "tag": "0047_institution-synonyms",
+      "breakpoints": true
     }
   ]
 }

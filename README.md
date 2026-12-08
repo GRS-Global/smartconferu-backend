@@ -593,6 +593,26 @@ Every `/admin/…` route needs a super admin in a two-step-verified session (`@S
   every conference using it (conferences store the names as text). Every change is audited.
   The AI's own copy of the taxonomy (`modules/ai/website/research-areas.ts`) is not yet read from
   the table.
+- **New names members typed** (`/admin/profile-requests`, Profile Verification): approve into the
+  list, link to an entry already listed, or reject with a reason. Institutions have a city and a
+  website too (migration 0047). One place arrives under many spellings ("GTU", "GTU Ahmedabad",
+  "Gujarat Technological University, Gujarat"), so for waiting institutions the list adds:
+  - `cluster`: spellings that look like the same place share it (`institution-match.ts`: plain
+    rules on acronyms, initials plus a place, and first words; no AI);
+  - `onList`: an active entry that looks like the same place (by name, other names or the rules);
+  - `lookup`: the saved AI answer, if one was run.
+- **Look it up with AI:** `POST /admin/profile-requests/{id}/lookup` (`alsoIds` = the other
+  spellings ticked, `refresh`) has Claude (Opus, with the server-side web search tool, at most 5 searches) find the official
+  name, city, country, website and other names; it answers through a strict `record_institution`
+  tool, and the pages it read come back as sources. The answer is kept in `institution_lookups`
+  (by the typed name), so opening the request again costs nothing. Approve and reject take
+  `alsoIds` to handle several spellings at once; on approve every spelling, plus the `aliases`
+  the admin keeps, becomes another name of the entry, so a member searching any of them finds it
+  ("Same as one on the list" adds them to the listed entry and fills only its empty city, country
+  and website). Each member is told about the spelling they typed.
+- **Suggest with AI** on an institution of the list: `POST /admin/master-data/institutions/suggest`
+  (`name`, `refresh`) runs the same lookup for any name and returns the other names, place and
+  website it found (saved the same way); the admin adds what they want.
 
 ## Email templates and Email Logs (modules/communications)
 
@@ -636,7 +656,8 @@ Every `/admin/…` route needs a super admin in a two-step-verified session (`@S
 
 Claude through the official SDK (`ANTHROPIC_API_KEY`), Voyage AI embeddings for paper chat
 (`VOYAGE_API_KEY`). Without keys the routes answer 503 `NOT_READY`; a provider failure is 502
-`AI_FAILED`, a declined request 422. Every call writes an `ai_usage` row with its cost.
+`AI_FAILED`, a declined request 422. Every call writes an `ai_usage` row with its cost (web
+searches add $0.01 each).
 
 - `POST /ai/paper-metadata` (Smart Fill), `/ai/screening` (the initial check's AI part, from the
   app's digest of the PDF), `/ai/topics`, `/ai/review-enhance` (three wordings of the reviewer's

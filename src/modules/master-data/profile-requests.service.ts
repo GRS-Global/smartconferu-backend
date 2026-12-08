@@ -5,6 +5,8 @@ import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
 import type { Executor } from '../../core/database/database.types.js';
 import {
+  institutionLookups,
+  institutions,
   profileDetails,
   profileRequests,
   profiles,
@@ -22,9 +24,21 @@ import { escapeHtml, firstName } from '../../core/email/email-render.js';
 import { NotificationsService } from '../../core/notifications/notifications.service.js';
 import type {
   ApproveProfileRequestDto,
+  InstitutionLookupDto,
+  InstitutionLookupResponse,
   ProfileRequestResponse,
   RejectProfileRequestDto,
 } from './dto/profile-requests.dto.js';
+import {
+  InstitutionLookupService,
+  type InstitutionLookupResult,
+} from './institution-lookup.service.js';
+import {
+  clusterNames,
+  handlesOf,
+  handlesOfEntry,
+  sameInstitution,
+} from './institution-match.js';
 import { MasterDataRepository } from './master-data.repository.js';
 import { MasterDataService } from './master-data.service.js';
 
@@ -52,6 +66,13 @@ export const nameKey = (text: string): string =>
     .toLowerCase()
     .normalize('NFKD')
     .replace(/[^a-z0-9]+/g, '');
+
+/** One spelling per name key: the first one typed ("GTU" and "G.T.U" are one request). */
+const firstSpellings = (rows: { nameKey: string; name: string }[]) => {
+  const out = new Map<string, string>();
+  for (const r of rows) if (!out.has(r.nameKey)) out.set(r.nameKey, r.name);
+  return [...out.values()];
+};
 
 const unresolved = (verification: unknown) =>
   verification !== 'approved' && verification !== 'rejected';
@@ -128,6 +149,7 @@ export class ProfileRequestsService {
     private readonly audit: AuditService,
     private readonly emailQueue: EmailQueueService,
     private readonly recipients: EmailRecipientsService,
+    private readonly lookups: InstitutionLookupService,
   ) {}
 
   /** Called when a profile is saved: files a request for each new name and tells the Super Admins. */
@@ -196,6 +218,7 @@ export class ProfileRequestsService {
       )
       .orderBy(asc(profileRequests.createdAt));
     const groups = new Map<string, ProfileRequestResponse>();
+    const keyOfGroup = new Map<string, string>();
     for (const r of rows) {
       const gk = `${r.kind}:${r.nameKey}:${r.status}:${r.resolvedAt?.toISOString() ?? ''}`;
       const person = {
@@ -226,9 +249,95 @@ export class ProfileRequestsService {
         createdAt: r.createdAt.toISOString(),
         resolvedAt: r.resolvedAt?.toISOString() ?? null,
         requesters: [person],
+        cluster: r.id,
+        onList: null,
+        lookup: null,
       });
+      keyOfGroup.set(r.id, r.nameKey);
     }
-    return [...groups.values()];
+    const out = [...groups.values()];
+    if (status === 'pending') {
+      await this.addInstitutionHints(
+        out.filter((g) => g.kind === 'institution'),
+        keyOfGroup,
+      );
+    }
+    return out;
+  }
+
+  /**
+   * Waiting institutions: spellings of the same place share a cluster, an entry already on the
+   * list that looks like the same place is named, and a saved AI lookup is attached.
+   */
+  private async addInstitutionHints(
+    waiting: ProfileRequestResponse[],
+    keyOfGroup: Map<string, string>,
+  ): Promise<void> {
+    if (waiting.length === 0) return;
+    const clusters = clusterNames(waiting.map((g) => g.name));
+    waiting.forEach((g, i) => {
+      g.cluster = waiting[clusters[i]].id;
+    });
+    const listed = await this.database.db
+      .select({
+        id: institutions.id,
+        name: institutions.name,
+        aliases: institutions.aliases,
+        country: institutions.country,
+      })
+      .from(institutions)
+      .where(eq(institutions.status, 'active'));
+    const listedHandles = listed.map((l) => ({
+      ref: { id: l.id, name: l.name, country: l.country },
+      keys: new Set([l.name, ...l.aliases].map(nameKey)),
+      handles: handlesOfEntry(l.name, l.aliases),
+    }));
+    for (const g of waiting) {
+      const key = nameKey(g.name);
+      const h = handlesOf(g.name);
+      const hit =
+        listedHandles.find((l) => l.keys.has(key)) ??
+        listedHandles.find((l) => sameInstitution(h, l.handles));
+      g.onList = hit?.ref ?? null;
+    }
+    const keys = [...new Set(waiting.map((g) => keyOfGroup.get(g.id) ?? ''))];
+    const saved = await this.database.db
+      .select({
+        key: institutionLookups.nameKey,
+        result: institutionLookups.result,
+      })
+      .from(institutionLookups)
+      .where(inArray(institutionLookups.nameKey, keys));
+    const byKey = new Map(saved.map((s) => [s.key, s.result]));
+    for (const g of waiting) {
+      g.lookup =
+        (byKey.get(keyOfGroup.get(g.id) ?? '') as
+          InstitutionLookupResult | undefined) ?? null;
+    }
+  }
+
+  /** "Look it up with AI": the request's spelling, and the others ticked with it. */
+  async lookup(
+    admin: AuthUser,
+    id: string,
+    dto: InstitutionLookupDto,
+  ): Promise<InstitutionLookupResponse> {
+    const rows = await this.pendingRows(
+      id,
+      dto.alsoIds ?? [],
+      this.database.db,
+    );
+    const first = rows[0];
+    if (first.kind !== 'institution') {
+      throw AppException.businessRule('Only institutions can be looked up.');
+    }
+    const names = firstSpellings(rows);
+    return this.lookups.lookup(
+      admin,
+      first.nameKey,
+      names,
+      dto.refresh === true,
+    );
   }
 
   async approve(
@@ -238,10 +347,32 @@ export class ProfileRequestsService {
     client: ClientInfo,
   ): Promise<void> {
     await this.database.transaction(async (tx) => {
-      const group = await this.pendingGroup(id, tx);
+      const group = await this.pendingRows(id, dto.alsoIds ?? [], tx);
       const first = group[0];
       const kind = first.kind as Kind;
       const typed = first.name;
+      if (
+        kind !== 'institution' &&
+        group.some((g) => g.nameKey !== first.nameKey)
+      ) {
+        throw AppException.businessRule(
+          'Only institution spellings can be approved together.',
+        );
+      }
+      /** Every spelling approved: each one becomes a name people can search for. */
+      const spellings = firstSpellings(group);
+      const others = (official: string, current: string[] = []) => {
+        const seen = new Set([nameKey(official)]);
+        const out: string[] = [];
+        for (const n of [...current, ...spellings, ...(dto.aliases ?? [])]) {
+          const k = nameKey(n);
+          if (n.trim() && k && !seen.has(k)) {
+            seen.add(k);
+            out.push(n.trim());
+          }
+        }
+        return out.slice(0, 60);
+      };
       let entry: { id: string; key: string; name: string; created: boolean };
 
       if (kind === 'research_area') {
@@ -251,15 +382,18 @@ export class ProfileRequestsService {
         if (kind === 'institution') {
           const found = await this.repo.findInstitution(dto.intoId, tx);
           if (!found) throw AppException.notFound('That institution');
-          if (
-            !found.aliases.some((a) => a.toLowerCase() === typed.toLowerCase())
-          ) {
-            await this.repo.updateInstitution(
-              found.id,
-              { aliases: [...found.aliases, typed], updatedBy: admin.id },
-              tx,
-            );
-          }
+          await this.repo.updateInstitution(
+            found.id,
+            {
+              aliases: others(found.name, found.aliases),
+              // Fill in what the entry doesn't have yet; never overwrite.
+              ...(!found.city && dto.city && { city: dto.city }),
+              ...(!found.website && dto.website && { website: dto.website }),
+              ...(!found.country && dto.country && { country: dto.country }),
+              updatedBy: admin.id,
+            },
+            tx,
+          );
           entry = {
             id: found.id,
             key: found.key,
@@ -283,9 +417,10 @@ export class ProfileRequestsService {
             {
               key: await this.masterData.freeKey(name, tx, 'institution'),
               name,
-              aliases:
-                name.toLowerCase() === typed.toLowerCase() ? [] : [typed],
+              aliases: others(name),
               country: dto.country || null,
+              city: dto.city || null,
+              website: dto.website || null,
               updatedBy: admin.id,
             },
             tx,
@@ -315,17 +450,17 @@ export class ProfileRequestsService {
         entry = { id: row.id, key: row.key, name: row.name, created: true };
       }
 
-      const userIds = group.map((g) => g.userId);
-      for (const userId of userIds) {
+      const userIds = [...new Set(group.map((g) => g.userId))];
+      for (const row of group) {
         if (kind === 'research_area') {
-          await this.rewriteAreas(tx, userId, first, { name: entry.name });
+          await this.rewriteAreas(tx, row.userId, first, { name: entry.name });
           continue;
         }
         await this.rewriteProfile(
           tx,
-          userId,
+          row.userId,
           kind,
-          first.nameKey,
+          row.nameKey,
           () =>
             kind === 'institution'
               ? {
@@ -368,7 +503,7 @@ export class ProfileRequestsService {
           entityId: entry.id,
           client,
           data: {
-            typed,
+            typed: spellings.length > 1 ? spellings : typed,
             name: entry.name,
             people: userIds.length,
             linkedToExisting: !entry.created,
@@ -386,20 +521,32 @@ export class ProfileRequestsService {
     client: ClientInfo,
   ): Promise<void> {
     await this.database.transaction(async (tx) => {
-      const group = await this.pendingGroup(id, tx);
+      const group = await this.pendingRows(id, dto.alsoIds ?? [], tx);
       const first = group[0];
       const kind = first.kind as Kind;
-      const userIds = group.map((g) => g.userId);
-      for (const userId of userIds) {
+      if (
+        kind !== 'institution' &&
+        group.some((g) => g.nameKey !== first.nameKey)
+      ) {
+        throw AppException.businessRule(
+          'Only institution spellings can be rejected together.',
+        );
+      }
+      const userIds = [...new Set(group.map((g) => g.userId))];
+      /** What each member typed (spellings rejected together differ). */
+      const typedBy = new Map(group.map((g) => [g.userId, g.name]));
+      for (const row of group) {
         if (kind === 'research_area') {
-          await this.rewriteAreas(tx, userId, first, { reason: dto.reason });
+          await this.rewriteAreas(tx, row.userId, first, {
+            reason: dto.reason,
+          });
           continue;
         }
         await this.rewriteProfile(
           tx,
-          userId,
+          row.userId,
           kind,
-          first.nameKey,
+          row.nameKey,
           () => null, // a rejected name is taken out of the profile
           null,
         );
@@ -418,28 +565,38 @@ export class ProfileRequestsService {
             group.map((g) => g.id),
           ),
         );
-      await this.notifications.notify(tx, userIds, {
-        kind: 'profile_request_rejected',
-        title: `“${first.name}” was not accepted`,
-        body: dto.reason,
-        link: '/profile',
-      });
+      for (const spelling of new Set(typedBy.values())) {
+        await this.notifications.notify(
+          tx,
+          userIds.filter((u) => typedBy.get(u) === spelling),
+          {
+            kind: 'profile_request_rejected',
+            title: `“${spelling}” was not accepted`,
+            body: dto.reason,
+            link: '/profile',
+          },
+        );
+      }
       // A rejection is also emailed (an approval is not: the member sees it on their profile).
       const people = await this.recipients.people(tx, userIds);
       const profileLink = this.recipients.link('/profile');
-      const emails = [...people.values()].map((person): WrittenEmail => ({
-        key: 'profileRequestRejected',
-        label: 'New name not accepted',
-        recipientType: 'Member',
-        to: person,
-        subject: `“${first.name}” was not accepted`,
-        body:
-          `<p>Hi ${escapeHtml(firstName(person.name, person.email))},</p>` +
-          `<p>You added the ${LABEL[kind]} <b>${escapeHtml(first.name)}</b> to your profile, but our team could not accept it:</p>` +
-          `<p>“${escapeHtml(dto.reason)}”</p>` +
-          `<p>Please open your profile and pick one from the list, or correct the name.</p>` +
-          `<p><a href="${escapeHtml(profileLink)}" style="color:#4F46E5">${escapeHtml(profileLink)}</a></p>`,
-      }));
+      const emails = [...people.values()].map((person): WrittenEmail => {
+        const typed =
+          (person.userId && typedBy.get(person.userId)) || first.name;
+        return {
+          key: 'profileRequestRejected',
+          label: 'New name not accepted',
+          recipientType: 'Member',
+          to: person,
+          subject: `“${typed}” was not accepted`,
+          body:
+            `<p>Hi ${escapeHtml(firstName(person.name, person.email))},</p>` +
+            `<p>You added the ${LABEL[kind]} <b>${escapeHtml(typed)}</b> to your profile, but our team could not accept it:</p>` +
+            `<p>“${escapeHtml(dto.reason)}”</p>` +
+            `<p>Please open your profile and pick one from the list, or correct the name.</p>` +
+            `<p><a href="${escapeHtml(profileLink)}" style="color:#4F46E5">${escapeHtml(profileLink)}</a></p>`,
+        };
+      });
       await this.emailQueue.enqueue(tx, 'profile_request_rejected', emails, {
         sentBy: admin.id,
       });
@@ -451,7 +608,8 @@ export class ProfileRequestsService {
           entityId: first.id,
           client,
           data: {
-            typed: first.name,
+            typed:
+              typedBy.size > 1 ? [...new Set(typedBy.values())] : first.name,
             reason: dto.reason,
             people: userIds.length,
           },
@@ -484,6 +642,28 @@ export class ProfileRequestsService {
         ),
       )
       .orderBy(profileRequests.createdAt);
+  }
+
+  /** The request's pending group, plus the groups of the other requests ticked with it. */
+  private async pendingRows(id: string, alsoIds: string[], tx: Executor) {
+    const rows = await this.pendingGroup(id, tx);
+    const seen = new Set(rows.map((r) => r.id));
+    for (const other of alsoIds) {
+      if (seen.has(other)) continue;
+      const more = await this.pendingGroup(other, tx);
+      if (more[0].kind !== rows[0].kind) {
+        throw AppException.businessRule(
+          'Only requests of the same kind can be handled together.',
+        );
+      }
+      for (const r of more) {
+        if (!seen.has(r.id)) {
+          seen.add(r.id);
+          rows.push(r);
+        }
+      }
+    }
+    return rows;
   }
 
   private async insertOrConflict<T>(work: () => Promise<T>): Promise<T> {

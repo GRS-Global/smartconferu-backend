@@ -22,6 +22,8 @@ import { Client, type ClientInfo } from '../../core/http/client-info.js';
 import { SuperAdminOnly } from '../../core/rbac/super-admin.guard.js';
 import {
   ApproveProfileRequestDto,
+  InstitutionLookupDto,
+  InstitutionLookupResponse,
   ProfileRequestResponse,
   ProfileRequestsQuery,
   RejectProfileRequestDto,
@@ -45,6 +47,21 @@ export class ProfileRequestsController {
     @Query() query: ProfileRequestsQuery,
   ): Promise<ProfileRequestResponse[]> {
     return this.requests.list(query.status ?? 'pending', query.kind);
+  }
+
+  @Post(':id/lookup')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Waiting institution: search the web with AI for its official name, place, website and short forms (the answer is saved)',
+  })
+  @ApiOkResponse({ type: InstitutionLookupResponse })
+  lookup(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: InstitutionLookupDto,
+  ): Promise<InstitutionLookupResponse> {
+    return this.requests.lookup(user, id, dto);
   }
 
   @Post(':id/approve')

@@ -3,6 +3,7 @@ import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsOptional,
   IsString,
@@ -131,6 +132,14 @@ export class InstitutionResponse {
   aliases: string[];
   @ApiProperty({ nullable: true, type: String, example: 'India' })
   country: string | null;
+  @ApiProperty({ nullable: true, type: String, example: 'Mumbai' })
+  city: string | null;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    example: 'https://www.iitb.ac.in',
+  })
+  website: string | null;
   @ApiProperty({ type: [String] }) departments: string[];
   @ApiProperty({ enum: ['active', 'retired'] }) status: string;
   @ApiProperty({ nullable: true, type: InstitutionRef })
@@ -170,6 +179,22 @@ export class CreateInstitutionDto {
   @MaxLength(100)
   country?: string | null;
 
+  @ApiPropertyOptional({ nullable: true, example: 'Mumbai' })
+  @IsOptional()
+  @Transform(emptyToNull)
+  @ValidateIf((_, v) => v !== null)
+  @IsString()
+  @MaxLength(100)
+  city?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, example: 'https://www.iitb.ac.in' })
+  @IsOptional()
+  @Transform(emptyToNull)
+  @ValidateIf((_, v) => v !== null)
+  @IsString()
+  @MaxLength(300)
+  website?: string | null;
+
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()
   @Transform(cleanList)
@@ -196,6 +221,25 @@ export class UpdateInstitutionDto extends CreateInstitutionDto {
   @IsOptional()
   @IsIn(['active', 'retired'])
   status?: 'active' | 'retired';
+}
+
+export class SuggestInstitutionDto {
+  @ApiProperty({
+    example: 'Gujarat Technological University',
+    description: 'The name to look up (as typed in the form)',
+  })
+  @Transform(trim)
+  @IsString()
+  @MinLength(2)
+  @MaxLength(300)
+  name: string;
+
+  @ApiPropertyOptional({
+    description: 'Search again instead of returning the saved answer',
+  })
+  @IsOptional()
+  @IsBoolean()
+  refresh?: boolean;
 }
 
 export class MergeInstitutionDto {
