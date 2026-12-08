@@ -347,4 +347,39 @@ describe('Institution requests: spellings, AI lookup, synonyms', () => {
       .expect(200);
     expect(JSON.stringify(bell.body)).toContain('“Fake Uni” was not accepted');
   });
+
+  it('"Suggest with AI" on an institution of the list finds its other names, once', async () => {
+    const root = await admin();
+    fake.message = gtuAnswer;
+    const ask = (body: object) =>
+      http()
+        .post(api('/admin/master-data/institutions/suggest'))
+        .set('Authorization', `Bearer ${root.token}`)
+        .send(body)
+        .expect(200);
+
+    const res = await ask({ name: 'Gujarat Technological University' });
+    expect(res.body).toMatchObject({
+      found: true,
+      name: 'Gujarat Technological University',
+      aliases: ['GTU'],
+      city: 'Ahmedabad',
+    });
+    expect(JSON.stringify(fake.calls[0].body.messages)).toContain(
+      'Gujarat Technological University',
+    );
+    // Same name again (any spacing or case): the saved answer, no new search.
+    await ask({ name: '  gujarat technological university ' });
+    expect(fake.calls).toHaveLength(1);
+    await ask({ name: 'Gujarat Technological University', refresh: true });
+    expect(fake.calls).toHaveLength(2);
+
+    // Members can't use it.
+    const mia = await typed('mia@example.org', 'GTU');
+    await http()
+      .post(api('/admin/master-data/institutions/suggest'))
+      .set('Authorization', `Bearer ${mia.token}`)
+      .send({ name: 'GTU' })
+      .expect(403);
+  });
 });

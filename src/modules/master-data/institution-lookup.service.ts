@@ -94,7 +94,7 @@ const RECORD_TOOL = {
 };
 
 const SYSTEM_PROMPT = `You help the administrator of an academic conference platform keep a clean list of institutions (universities, colleges, research institutes).
-Members type their institution freely, so one place arrives under many spellings: acronyms, a city or state added, punctuation.
+Members type their institution freely, so one place arrives under many spellings: acronyms, a city or state added, punctuation. The administrator also uses you to find every name people use for an institution already on the list.
 Search the web to identify the real institution the names refer to, preferring its official website and other authoritative sources. Then call record_institution with what you found.
 If the names point at more than one institution, describe the one most of them mean and say in the note which typed names are different. If nothing real matches, set found to false and explain in the note.`;
 
@@ -152,7 +152,7 @@ export class InstitutionLookupService {
     const messages: Anthropic.Beta.BetaMessageParam[] = [
       {
         role: 'user',
-        content: `Names members typed for their institution:\n${names.map((n) => `- ${n}`).join('\n')}`,
+        content: `Names used for one institution:\n${names.map((n) => `- ${n}`).join('\n')}`,
       },
     ];
     const totals = {

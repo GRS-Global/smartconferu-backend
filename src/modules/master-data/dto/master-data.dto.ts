@@ -3,6 +3,7 @@ import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsOptional,
   IsString,
@@ -220,6 +221,25 @@ export class UpdateInstitutionDto extends CreateInstitutionDto {
   @IsOptional()
   @IsIn(['active', 'retired'])
   status?: 'active' | 'retired';
+}
+
+export class SuggestInstitutionDto {
+  @ApiProperty({
+    example: 'Gujarat Technological University',
+    description: 'The name to look up (as typed in the form)',
+  })
+  @Transform(trim)
+  @IsString()
+  @MinLength(2)
+  @MaxLength(300)
+  name: string;
+
+  @ApiPropertyOptional({
+    description: 'Search again instead of returning the saved answer',
+  })
+  @IsOptional()
+  @IsBoolean()
+  refresh?: boolean;
 }
 
 export class MergeInstitutionDto {

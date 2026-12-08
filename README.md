@@ -610,6 +610,9 @@ Every `/admin/…` route needs a super admin in a two-step-verified session (`@S
   the admin keeps, becomes another name of the entry, so a member searching any of them finds it
   ("Same as one on the list" adds them to the listed entry and fills only its empty city, country
   and website). Each member is told about the spelling they typed.
+- **Suggest with AI** on an institution of the list: `POST /admin/master-data/institutions/suggest`
+  (`name`, `refresh`) runs the same lookup for any name and returns the other names, place and
+  website it found (saved the same way); the admin adds what they want.
 
 ## Email templates and Email Logs (modules/communications)
 
