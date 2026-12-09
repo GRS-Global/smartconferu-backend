@@ -553,17 +553,27 @@ records, numbered every paid fee in payment order and dropped the payment column
 
 - **During a deploy (automatic):** when the server stops (every deploy, also a manual redeploy
   or restart), every open stream gets `expired` with `reason: "shutdown"` before it closes. The
-  web app then shows its "System is updating" screen and asks `GET /health` every few seconds
-  until the new server answers. Nothing to configure: it needs only the graceful shutdown that
-  `enableShutdownHooks()` already gives (the container's `exec node` gets the SIGTERM).
+  web app then asks `GET /health`; only if the server still doesn't answer a few seconds later
+  does it show its "System is updating" screen (a quick restart shows nothing), and it keeps
+  asking every few seconds until the new server answers. Nothing to configure: it needs only the
+  graceful shutdown that `enableShutdownHooks()` already gives (the container's `exec node`
+  gets the SIGTERM).
+- **During a deploy (switched on by an admin):** `PUT /admin/system-notice/updating-screen`
+  `{ minutes: 15 | 30 | 60 }` shows the "System is updating" screen on every screen until
+  `DELETE /admin/system-notice/updating-screen` (then every screen offers "We're back" and a
+  refresh), or until the time runs out. It covers the whole build, of the backend or the website.
+  Switching it on again while it is on keeps `since` (the same update) and sets a new `until`.
+  Stored on the same row (`updating_since`, `updating_until`, migration 0049); audited as
+  `system_notice.updating_on` / `.updating_off`.
 - **Before an update (manual):** a Super Admin writes a message in the console. `PUT
-  /admin/system-notice` `{ message (≤300), tone: info | warning, hideAt? }` shows it, `DELETE`
+/admin/system-notice` `{ message (≤300), tone: info | warning | urgent, hideAt? }` shows it, `DELETE`
   turns it off, `GET` gives the last message (shown or not). It is one row in `system_notice`
   (migration 0048). Each change is audited (`system_notice.shown` / `.hidden`) and, once
-  committed, `LiveEventsService.broadcast()` sends `system-notice` ({ notice }) to every open
+  committed, `LiveEventsService.broadcast()` sends `system-notice` ({ notice, updating }) to every open
   stream, on every instance (`NOTIFY` with `all`).
-- `GET /system-notice` (public, so sign-in pages show it too) gives `{ notice }`, or
-  `{ notice: null }` when it is off or its `hideAt` has passed. A new `updatedAt` is a new
+- `GET /system-notice` (public, so sign-in pages show it too) gives `{ notice, updating }`:
+  `notice` is null when it is off or its `hideAt` has passed, `updating` (`{ since, until }`) is
+  null unless the updating screen is on. The live `system-notice` event carries the same. A new `updatedAt` is a new
   message: the app shows it again to people who hid the last one.
 
 ## Super Admin console (modules/admin, modules/master-data)
