@@ -29,6 +29,7 @@ export class ChairOverviewService {
   async get(
     user: AuthUser,
     conferenceId: string,
+    withPapers = true,
   ): Promise<ChairOverviewResponse> {
     const db = this.database.db;
     const access = await this.access.requireConference(user, conferenceId, db);
@@ -38,7 +39,9 @@ export class ChairOverviewService {
       );
     }
     const [papers, decisionTypes, screening, info, stats] = await Promise.all([
-      this.papers.listForConference(user, conferenceId),
+      withPapers
+        ? this.papers.listForConference(user, conferenceId)
+        : Promise.resolve([]),
       this.decisions.decisionTypes(user, conferenceId),
       this.screening.getSettings(user, conferenceId),
       this.submissions.conferenceInfo(db, conferenceId),

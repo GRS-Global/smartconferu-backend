@@ -217,6 +217,7 @@ export class ReviewsService {
   async reviewBoard(
     user: AuthUser,
     conferenceId: string,
+    onlyPaperIds?: string[],
   ): Promise<ReviewBoardResponse> {
     const db = this.database.db;
     const access = await this.access.requireConference(user, conferenceId, db);
@@ -225,11 +226,14 @@ export class ReviewsService {
         'Only a chair of this conference can see its review board.',
       );
     }
-    const [ids, assignments, pending] = await Promise.all([
+    const [allIds, assignments, pending] = await Promise.all([
       this.reviews.submittedPaperIds(db, conferenceId),
-      this.reviews.assignmentsOfConference(db, conferenceId),
-      this.reviews.pendingOfConference(db, conferenceId),
+      this.reviews.assignmentsOfConference(db, conferenceId, onlyPaperIds),
+      this.reviews.pendingOfConference(db, conferenceId, onlyPaperIds),
     ]);
+    const ids = onlyPaperIds
+      ? allIds.filter((id) => onlyPaperIds.includes(id))
+      : allIds;
     const [states, finished] = await Promise.all([
       this.rounds.stateOf(db, ids),
       this.rounds.roundsOf(db, ids),
