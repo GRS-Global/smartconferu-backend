@@ -138,7 +138,7 @@ export async function seedBulk(q: postgres.Sql, chairId: string, day: (n: number
     let outcome = 'no_decision';
     let decision: string | null = null;
     if (decided) {
-      if (quality > 0.62) { outcome = 'accept'; decision = quality > 0.9 ? 'Conditional Accept' : 'Accepted'; }
+      if (quality > 0.62) { outcome = 'accept'; decision = 'Accepted'; }
       else if (quality > 0.5) { outcome = rand() < 0.5 ? 'revise' : 'waitlist'; }
       else outcome = 'reject';
       if (outcome === 'reject') decision = 'Rejected';

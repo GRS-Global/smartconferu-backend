@@ -3,8 +3,11 @@ import type { PaperInput } from './analytics.types.js';
 import { makeRegionLookup } from './regions.js';
 
 const types = [
-  { id: 'd-acc', label: 'Accepted' },
-  { id: 'd-cond', label: 'Conditional Accept' },
+  { id: 'd-acc', label: 'Accepted', outcome: 'accept', position: 0 },
+  { id: 'd-rej', label: 'Rejected', outcome: 'reject', position: 1 },
+  { id: 'd-maybe', label: 'Needs Major Work', outcome: 'revise', position: 2 },
+  { id: 'd-none', label: 'No Decision', outcome: 'no_decision', position: 3 },
+  { id: 'd-reg', label: 'Registered', outcome: 'registered', position: 4 },
 ];
 const author = (
   name: string,
@@ -41,12 +44,12 @@ describe('buildAnalytics', () => {
     expect(d.topKeywords).toEqual([]);
   });
 
-  it('counts decisions and the acceptance rate (Conditional Accept is its own group)', () => {
+  it('counts decisions and the acceptance rate (the breakdown lists the decision types the chair set up)', () => {
     const d = buildAnalytics(
       [
         paper('1', { outcome: 'accept', decisionTypeId: 'd-acc' }),
         paper('2', { outcome: 'registered', decisionTypeId: 'd-acc' }),
-        paper('3', { outcome: 'accept', decisionTypeId: 'd-cond' }),
+        paper('3', { outcome: 'revise', decisionTypeId: 'd-maybe' }),
         paper('4', { outcome: 'reject' }),
         paper('5'),
       ],
@@ -56,11 +59,18 @@ describe('buildAnalytics', () => {
     expect(d.summary).toMatchObject({
       totalPapers: 5,
       accepted: 2,
-      conditionallyAccepted: 1,
       rejected: 1,
-      underReview: 1,
+      underReview: 2,
       acceptanceRate: 66.7,
     });
+    expect(d.summary).not.toHaveProperty('conditionallyAccepted');
+    // Only the decisions the chair can choose, in their order (no Flag Clear / Conditional / Registered), then the open papers.
+    expect(d.decisionBreakdown.map((r) => [r.label, r.count])).toEqual([
+      ['Accepted', 2],
+      ['Rejected', 1],
+      ['Needs Major Work', 1],
+      ['No Decision Yet', 1],
+    ]);
     expect(
       d.decisionBreakdown.find((r) => r.label === 'No Decision Yet')?.count,
     ).toBe(1);

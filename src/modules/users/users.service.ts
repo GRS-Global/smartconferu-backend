@@ -10,7 +10,9 @@ import type { DashboardResponse } from './dto/dashboard.response.js';
 import type { MeResponse, MyConferenceResponse } from './dto/me.response.js';
 import type { UpdateMeDto } from './dto/update-me.dto.js';
 import { ProfileRequestsService } from '../master-data/profile-requests.service.js';
+import type { PublicProfileResponse } from './dto/public-profile.response.js';
 import { guardProfileEmails } from './profile-emails.js';
+import { PUBLIC_SLUG, publicDetailsOf } from './public-profile.js';
 import { type ProfileUpdate, UsersRepository } from './users.repository.js';
 
 /** The signed-in user's own account. Every method only ever touches the caller's own rows. */
@@ -22,6 +24,20 @@ export class UsersService {
     private readonly profileRequests: ProfileRequestsService,
     private readonly storage: FileStorage,
   ) {}
+
+  /** A member's public profile by address; 404 when there is none or the member keeps it private. */
+  async getPublicProfile(slug: string): Promise<PublicProfileResponse> {
+    const row = PUBLIC_SLUG.test(slug)
+      ? await this.users.findPublicBySlug(this.database.db, slug)
+      : undefined;
+    if (!row) throw AppException.notFound('This public profile');
+    const { data, createdAt, ...profile } = row;
+    return {
+      ...profile,
+      createdAt: createdAt.toISOString(),
+      details: publicDetailsOf((data ?? {}) as Record<string, unknown>),
+    };
+  }
 
   getMe(user: AuthUser): Promise<MeResponse> {
     return this.loadMe(this.database.db, user.id);
