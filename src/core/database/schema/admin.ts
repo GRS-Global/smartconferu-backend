@@ -100,11 +100,14 @@ export const systemNotice = pgTable(
   {
     id: smallint().primaryKey().default(1),
     message: text().notNull(),
-    /** `info` (purple) or `warning` (amber). */
+    /** `info` (purple), `warning` (amber) or `urgent` (red). */
     tone: text().notNull().default('warning'),
     active: boolean().notNull().default(false),
     /** Hidden by itself from this time on; null: until an admin turns it off. */
     hideAt: timestamptz('hide_at'),
+    /** The "System is updating" screen, switched on by an admin: shown from `updating_since` until `updating_until` (it turns off by itself then). Both null: off. */
+    updatingSince: timestamptz('updating_since'),
+    updatingUntil: timestamptz('updating_until'),
     updatedBy: uuid('updated_by').references(() => users.id, {
       onDelete: 'set null',
     }),
@@ -112,6 +115,9 @@ export const systemNotice = pgTable(
   },
   (t) => [
     check('system_notice_single_row', sql`${t.id} = 1`),
-    check('system_notice_tone_check', sql`${t.tone} in ('info', 'warning')`),
+    check(
+      'system_notice_tone_check',
+      sql`${t.tone} in ('info', 'warning', 'urgent')`,
+    ),
   ],
 );

@@ -12,6 +12,7 @@ import { SuperAdminOnly } from '../../core/rbac/super-admin.guard.js';
 import {
   AdminSystemNoticeResponse,
   ShowSystemNoticeDto,
+  ShowUpdatingScreenDto,
   SystemNoticeResponse,
 } from './dto/system-notice.dto.js';
 import { SystemNoticeService } from './system-notice.service.js';
@@ -26,11 +27,11 @@ export class SystemNoticeController {
   @Public()
   @ApiOperation({
     summary:
-      'The system update notice to show at the top of every screen (null: none)',
+      'The system update notice for the top of every screen, and whether to show the "System is updating" screen (null: none)',
   })
   @ApiOkResponse({ type: SystemNoticeResponse })
   async current(): Promise<SystemNoticeResponse> {
-    return { notice: await this.notices.current() };
+    return this.notices.current();
   }
 }
 
@@ -48,7 +49,7 @@ export class AdminSystemNoticeController {
   })
   @ApiOkResponse({ type: AdminSystemNoticeResponse })
   async get(): Promise<AdminSystemNoticeResponse> {
-    return { notice: await this.notices.forAdmin() };
+    return this.notices.forAdmin();
   }
 
   @Put()
@@ -62,7 +63,7 @@ export class AdminSystemNoticeController {
     @Body() dto: ShowSystemNoticeDto,
     @Client() client: ClientInfo,
   ): Promise<AdminSystemNoticeResponse> {
-    return { notice: await this.notices.show(admin, dto, client) };
+    return this.notices.show(admin, dto, client);
   }
 
   @Delete()
@@ -72,6 +73,33 @@ export class AdminSystemNoticeController {
     @CurrentUser() admin: AuthUser,
     @Client() client: ClientInfo,
   ): Promise<AdminSystemNoticeResponse> {
-    return { notice: await this.notices.hide(admin, client) };
+    return this.notices.hide(admin, client);
+  }
+
+  @Put('updating-screen')
+  @ApiOperation({
+    summary:
+      'Show the "System is updating" screen on every screen now, until turned off or for { minutes }',
+  })
+  @ApiOkResponse({ type: AdminSystemNoticeResponse })
+  async startUpdating(
+    @CurrentUser() admin: AuthUser,
+    @Body() dto: ShowUpdatingScreenDto,
+    @Client() client: ClientInfo,
+  ): Promise<AdminSystemNoticeResponse> {
+    return this.notices.startUpdating(admin, dto, client);
+  }
+
+  @Delete('updating-screen')
+  @ApiOperation({
+    summary:
+      'Turn the "System is updating" screen off (every screen shows "We are back")',
+  })
+  @ApiOkResponse({ type: AdminSystemNoticeResponse })
+  async stopUpdating(
+    @CurrentUser() admin: AuthUser,
+    @Client() client: ClientInfo,
+  ): Promise<AdminSystemNoticeResponse> {
+    return this.notices.stopUpdating(admin, client);
   }
 }

@@ -3,13 +3,14 @@ import { Transform } from 'class-transformer';
 import {
   IsDateString,
   IsIn,
+  IsInt,
   IsOptional,
   IsString,
   MaxLength,
   MinLength,
 } from 'class-validator';
 
-export const NOTICE_TONES = ['info', 'warning'] as const;
+export const NOTICE_TONES = ['info', 'warning', 'urgent'] as const;
 export type NoticeTone = (typeof NOTICE_TONES)[number];
 export const NOTICE_MAX_LENGTH = 300;
 
@@ -32,7 +33,7 @@ export class ShowSystemNoticeDto {
   message: string;
 
   @ApiProperty({ enum: NOTICE_TONES, example: 'warning' })
-  @IsIn(NOTICE_TONES, { message: 'Choose Information or Warning.' })
+  @IsIn(NOTICE_TONES, { message: 'Choose Information, Warning or Urgent.' })
   tone: NoticeTone;
 
   @ApiPropertyOptional({
@@ -61,9 +62,41 @@ export class SystemNoticeView {
   updatedAt: string;
 }
 
+export const UPDATING_MINUTES = [15, 30, 60] as const;
+
+/** Show the "System is updating" screen to everyone. */
+export class ShowUpdatingScreenDto {
+  @ApiProperty({
+    enum: UPDATING_MINUTES,
+    example: 30,
+    description:
+      'It turns off by itself after this many minutes, in case nobody turns it off.',
+  })
+  @IsInt()
+  @IsIn(UPDATING_MINUTES, { message: 'Choose 15, 30 or 60 minutes.' })
+  minutes: number;
+}
+
+/** The "System is updating" screen, while an admin has it on. */
+export class UpdatingScreenView {
+  @ApiProperty({ format: 'date-time' })
+  since: string;
+  @ApiProperty({
+    format: 'date-time',
+    description: 'It turns off by itself at this time.',
+  })
+  until: string;
+}
+
 export class SystemNoticeResponse {
   @ApiProperty({ type: SystemNoticeView, nullable: true })
   notice: SystemNoticeView | null;
+  @ApiProperty({
+    type: UpdatingScreenView,
+    nullable: true,
+    description: 'Show the "System is updating" screen (null: not now).',
+  })
+  updating: UpdatingScreenView | null;
 }
 
 /** The Super Admin's view: the last message, shown or not, to start from. */
@@ -77,4 +110,6 @@ export class AdminSystemNotice extends SystemNoticeView {
 export class AdminSystemNoticeResponse {
   @ApiProperty({ type: AdminSystemNotice, nullable: true })
   notice: AdminSystemNotice | null;
+  @ApiProperty({ type: UpdatingScreenView, nullable: true })
+  updating: UpdatingScreenView | null;
 }
