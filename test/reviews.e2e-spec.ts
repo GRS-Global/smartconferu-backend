@@ -1162,5 +1162,87 @@ describe('Peer review and decisions', () => {
         })
         .expect(403);
     });
+
+    it('a decision the chair adds works end to end: offered, recorded on a paper, counted in Analytics', async () => {
+      const s = await setup();
+      const list = async () =>
+        (
+          await as(s.chair.token)
+            .get(`/conferences/${s.conferenceId}/decision-types`)
+            .expect(200)
+        ).body as Array<{ id: string; label: string; outcome: string }>;
+      const keep = (await list()).map((d) => ({
+        id: d.id,
+        label: d.label,
+        outcome: d.outcome,
+      }));
+
+      // 1. The chair adds a new decision (its meaning picked in the dropdown) and it is offered in the list.
+      await as(s.chair.token)
+        .put(`/conferences/${s.conferenceId}/decision-types`, {
+          types: [...keep, { label: 'Accept as Poster', outcome: 'accept' }],
+        })
+        .expect(200);
+      const added = (await list()).find((d) => d.label === 'Accept as Poster');
+      expect(added).toMatchObject({ outcome: 'accept' });
+
+      // 2. A paper is given it: the paper takes the decision's meaning.
+      await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/decision`, {
+          decisionTypeId: added!.id,
+        })
+        .expect(200);
+      const paper = await t.db.query<{
+        outcome: string;
+        decision_type_id: string;
+      }>('select outcome, decision_type_id from submissions where id = $1', [
+        s.submissionId,
+      ]);
+      expect(paper.rows[0]).toEqual({
+        outcome: 'accept',
+        decision_type_id: added!.id,
+      });
+
+      // 3. Analytics counts it as accepted and shows it under its own name.
+      const slug = (
+        await t.db.query<{ slug: string }>(
+          'select slug from conferences where id = $1',
+          [s.conferenceId],
+        )
+      ).rows[0].slug;
+      const analytics = await as(s.chair.token)
+        .get(`/conferences/${slug}/analytics`)
+        .expect(200);
+      expect(analytics.body.summary.accepted).toBe(1);
+      expect(
+        analytics.body.decisionBreakdown.find(
+          (d: { label: string }) => d.label === 'Accept as Poster',
+        ),
+      ).toMatchObject({ count: 1, outcome: 'accept' });
+
+      // 4. It cannot be removed while a paper uses it.
+      const removal = await as(s.chair.token)
+        .put(`/conferences/${s.conferenceId}/decision-types`, { types: keep })
+        .expect(422);
+      expect(removal.body.message).toMatch(/used by 1 paper/);
+
+      // 5. Changing what it counts as does not rewrite the paper: only later decisions use the new meaning.
+      await as(s.chair.token)
+        .put(`/conferences/${s.conferenceId}/decision-types`, {
+          types: [
+            ...keep,
+            { id: added!.id, label: 'Accept as Poster', outcome: 'reject' },
+          ],
+        })
+        .expect(200);
+      expect((await list()).find((d) => d.id === added!.id)).toMatchObject({
+        outcome: 'reject',
+      });
+      const after = await t.db.query<{ outcome: string }>(
+        'select outcome from submissions where id = $1',
+        [s.submissionId],
+      );
+      expect(after.rows[0].outcome).toBe('accept');
+    });
   });
 });
