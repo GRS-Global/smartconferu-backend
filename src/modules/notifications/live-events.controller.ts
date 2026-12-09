@@ -62,7 +62,9 @@ class EventTicketResponse {
  *   events.addEventListener('notification', (e) => show(JSON.parse(e.data)));
  *
  * Events: `ready` ({ unread }) first, then `notification` ({ notification, unread }) with an id;
- * `expired` when the stream ends after an hour. After a drop or `expired`, the app gets a new
+ * `system-notice` ({ notice }) to every stream when a Super Admin shows or hides the update notice;
+ * `expired` ({ reason }) when the stream ends: `reconnect` after an hour, `shutdown` when the server
+ * stops (a deploy: the app shows "System is updating" until it answers again), `replaced`. After a drop or `expired`, the app gets a new
  * ticket and reopens with `&lastEventId=<last id>`: the missed notifications are sent first.
  */
 @ApiTags('notifications')

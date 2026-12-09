@@ -200,7 +200,7 @@ export async function createTestApp(
     },
     async reset() {
       await db.exec(
-        'delete from email_log; delete from admin_invites; delete from admin_notes; delete from admin_claims; delete from conferences; delete from users; delete from audit_log; delete from auth_tokens;',
+        'delete from email_log; delete from admin_invites; delete from admin_notes; delete from admin_claims; delete from system_notice; delete from conferences; delete from users; delete from audit_log; delete from auth_tokens;',
       );
       transport.outbox.length = 0;
     },

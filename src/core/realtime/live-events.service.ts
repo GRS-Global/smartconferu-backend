@@ -32,7 +32,7 @@ const CATCH_UP_LIMIT = 100;
 export interface LiveEvent {
   /** Resume point: the stream's `id:`, sent back as Last-Event-ID after a reconnect. */
   id?: string;
-  type: 'notification' | 'ready';
+  type: 'notification' | 'ready' | 'system-notice';
   data: unknown;
 }
 
@@ -49,8 +49,11 @@ const cursorOf = (n: { createdAt: Date; id: string }): Cursor => ({
 });
 
 /**
- * Live events for the signed-in user's open streams (GET /me/events, Server-Sent Events). For now
- * one kind: a new bell notification, pushed the moment the change that made it is saved.
+ * Live events for the signed-in user's open streams (GET /me/events, Server-Sent Events): a new
+ * bell notification, pushed the moment the change that made it is saved, and the Super Admin's
+ * system update notice (broadcast() to every stream). When the server stops (a deploy or a
+ * restart), every stream gets `expired` with reason `shutdown`: the app shows "System is
+ * updating" until the server answers again.
  *
  * NotificationsService calls publish() after the transaction commits. This instance pushes to its
  * own streams; with REALTIME_FANOUT the ids also go out on Postgres NOTIFY, and every other
@@ -81,8 +84,17 @@ export class LiveEventsService
     }
     this.listening = await this.client.listen(CHANNEL, (payload) => {
       try {
-        const message = JSON.parse(payload) as { from: string; ids: string[] };
-        if (message.from !== this.instanceId) {
+        const message = JSON.parse(payload) as {
+          from: string;
+          ids?: string[];
+          all?: LiveEvent;
+        };
+        if (message.from === this.instanceId) {
+          return;
+        }
+        if (message.all) {
+          this.sendToAll(message.all);
+        } else if (message.ids) {
           void this.deliver(message.ids);
         }
       } catch (error) {
@@ -147,6 +159,29 @@ export class LiveEventsService
             ids: notificationIds.slice(i, i + IDS_PER_MESSAGE),
           }),
         );
+      }
+    }
+  }
+
+  /**
+   * An event for every open stream, whoever's it is (the Super Admin's system update notice), here
+   * and on every instance. It carries no `id`: a reconnect does not replay it, the app reads the
+   * current state again instead.
+   */
+  async broadcast(event: LiveEvent): Promise<void> {
+    this.sendToAll(event);
+    if (this.fanout) {
+      await this.client.notify(
+        CHANNEL,
+        JSON.stringify({ from: this.instanceId, all: event }),
+      );
+    }
+  }
+
+  private sendToAll(event: LiveEvent): void {
+    for (const set of this.streams.values()) {
+      for (const subscriber of set) {
+        subscriber.send(event);
       }
     }
   }
