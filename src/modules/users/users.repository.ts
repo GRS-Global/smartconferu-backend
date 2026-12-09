@@ -69,6 +69,38 @@ export class UsersRepository {
     return row;
   }
 
+  /**
+   * The oldest member with Public profile switched on whose address (first-last name, letters and digits only) is `slug`.
+   * Super Admin console accounts are never public.
+   */
+  async findPublicBySlug(tx: Executor, slug: string) {
+    const [row] = await tx
+      .select({
+        firstName: profiles.firstName,
+        lastName: profiles.lastName,
+        designation: profiles.designation,
+        affiliation: profiles.affiliation,
+        country: profiles.country,
+        orcidId: profiles.orcidId,
+        photoPath: profiles.photoPath,
+        createdAt: profiles.createdAt,
+        data: profileDetails.data,
+      })
+      .from(profiles)
+      .innerJoin(profileDetails, eq(profileDetails.userId, profiles.id))
+      .innerJoin(users, eq(users.id, profiles.id))
+      .where(
+        and(
+          eq(users.adminOnly, false),
+          sql`${profileDetails.data}->>'publicProfileEnabled' = 'true'`,
+          sql`regexp_replace(lower(coalesce(nullif(${profiles.firstName}, ''), 'your') || '-' || coalesce(nullif(${profiles.lastName}, ''), 'name')), '[^a-z0-9-]', '', 'g') = ${slug}`,
+        ),
+      )
+      .orderBy(asc(profiles.createdAt), asc(profiles.id))
+      .limit(1);
+    return row;
+  }
+
   async findDetails(
     tx: Executor,
     userId: string,
