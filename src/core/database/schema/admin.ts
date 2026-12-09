@@ -1,7 +1,9 @@
 import {
+  boolean,
   index,
   pgTable,
   primaryKey,
+  smallint,
   text,
   uniqueIndex,
   uuid,
@@ -84,5 +86,32 @@ export const adminInvites = pgTable(
     uniqueIndex('admin_invites_open_email_key')
       .on(sql`lower(${t.email})`)
       .where(sql`${t.acceptedAt} is null and ${t.cancelledAt} is null`),
+  ],
+);
+
+/**
+ * The Super Admin's "System update notice": one message shown at the top of every screen
+ * (signed in or not) while `active`, until an admin turns it off or `hideAt` passes. One row only
+ * (id 1): changing the message replaces it. `updatedAt` tells the app it is a new message, so a
+ * banner someone hid comes back when the text changes.
+ */
+export const systemNotice = pgTable(
+  'system_notice',
+  {
+    id: smallint().primaryKey().default(1),
+    message: text().notNull(),
+    /** `info` (purple) or `warning` (amber). */
+    tone: text().notNull().default('warning'),
+    active: boolean().notNull().default(false),
+    /** Hidden by itself from this time on; null: until an admin turns it off. */
+    hideAt: timestamptz('hide_at'),
+    updatedBy: uuid('updated_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+  },
+  (t) => [
+    check('system_notice_single_row', sql`${t.id} = 1`),
+    check('system_notice_tone_check', sql`${t.tone} in ('info', 'warning')`),
   ],
 );

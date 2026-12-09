@@ -549,6 +549,23 @@ records, numbered every paid fee in payment order and dropped the payment column
 - Paging uses `keyset()` (core/http/pagination.ts): times are compared to the millisecond, so
   rows saved in one transaction are never skipped at a page edge.
 
+### System update notice and "System is updating" (modules/system-notice)
+
+- **During a deploy (automatic):** when the server stops (every deploy, also a manual redeploy
+  or restart), every open stream gets `expired` with `reason: "shutdown"` before it closes. The
+  web app then shows its "System is updating" screen and asks `GET /health` every few seconds
+  until the new server answers. Nothing to configure: it needs only the graceful shutdown that
+  `enableShutdownHooks()` already gives (the container's `exec node` gets the SIGTERM).
+- **Before an update (manual):** a Super Admin writes a message in the console. `PUT
+  /admin/system-notice` `{ message (≤300), tone: info | warning, hideAt? }` shows it, `DELETE`
+  turns it off, `GET` gives the last message (shown or not). It is one row in `system_notice`
+  (migration 0048). Each change is audited (`system_notice.shown` / `.hidden`) and, once
+  committed, `LiveEventsService.broadcast()` sends `system-notice` ({ notice }) to every open
+  stream, on every instance (`NOTIFY` with `all`).
+- `GET /system-notice` (public, so sign-in pages show it too) gives `{ notice }`, or
+  `{ notice: null }` when it is off or its `hideAt` has passed. A new `updatedAt` is a new
+  message: the app shows it again to people who hid the last one.
+
 ## Super Admin console (modules/admin, modules/master-data)
 
 Every `/admin/…` route needs a super admin in a two-step-verified session (`@SuperAdminOnly()`).

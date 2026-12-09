@@ -104,6 +104,53 @@ describe('LiveEventsService fan-out', () => {
     });
   });
 
+  it('broadcasts to every stream, whoever it belongs to, here and on the other instances', async () => {
+    const pg = fakeClient();
+    const live = new LiveEventsService(
+      fakeDatabase([]),
+      pg.client,
+      config(true),
+    );
+    await live.onApplicationBootstrap();
+    const got: string[] = [];
+    for (const userId of ['u1', 'u2']) {
+      live.subscribe({
+        userId,
+        send: (e) => got.push(`${userId}:${e.type}`),
+        close: () => undefined,
+      });
+    }
+    const event: LiveEvent = {
+      type: 'system-notice',
+      data: { notice: null },
+    };
+
+    await live.broadcast(event);
+    expect(got).toEqual(['u1:system-notice', 'u2:system-notice']);
+    const own = JSON.parse(pg.sent[0].payload) as object;
+    expect(own).toMatchObject({ all: event });
+    pg.receive(own); // our own: ignored
+    pg.receive({ from: 'other-instance', all: event });
+    expect(got).toHaveLength(4);
+  });
+
+  it('tells every stream when the server stops (a deploy), so the app shows the update screen', async () => {
+    const live = new LiveEventsService(
+      fakeDatabase([]),
+      fakeClient().client,
+      config(false),
+    );
+    const reasons: string[] = [];
+    live.subscribe({
+      userId: 'u1',
+      send: () => undefined,
+      close: (reason) => reasons.push(reason),
+    });
+    await live.beforeApplicationShutdown();
+    expect(reasons).toEqual(['shutdown']);
+    expect(live.openStreams).toBe(0);
+  });
+
   it('stays on this instance when fan-out is off', async () => {
     const pg = fakeClient();
     const live = new LiveEventsService(
