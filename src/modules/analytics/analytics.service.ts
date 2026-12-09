@@ -79,7 +79,12 @@ export class AnalyticsService {
         .where(eq(conferences.id, conferenceId))
         .then((r) => r[0]),
       db
-        .select({ id: decisionTypes.id, label: decisionTypes.label })
+        .select({
+          id: decisionTypes.id,
+          label: decisionTypes.label,
+          outcome: decisionTypes.outcome,
+          position: decisionTypes.position,
+        })
         .from(decisionTypes)
         .where(eq(decisionTypes.conferenceId, conferenceId)),
       // The owner's region list (master data): which region each country is in.

@@ -9,7 +9,6 @@ export interface Summary {
   organizations: number | null;
   accepted: number;
   rejected: number;
-  conditionallyAccepted: number;
   awaitingDecision: number;
   underReview: number;
   acceptanceRate: number;
@@ -27,6 +26,8 @@ export interface Summary {
 }
 export interface DecisionRow {
   label: string;
+  /** The decision's outcome (accept, reject, revise, waitlist; no_decision = still open), for its icon. */
+  outcome: string;
   count: number;
   tone: Tone;
 }
@@ -130,4 +131,6 @@ export interface PaperInput {
 export interface DecisionTypeInput {
   id: string;
   label: string;
+  outcome: string;
+  position?: number;
 }

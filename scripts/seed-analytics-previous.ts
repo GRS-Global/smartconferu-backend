@@ -39,14 +39,14 @@ const THEMES = [
   'Speech Recognition', 'Energy-Efficient Inference', 'Secure Data Sharing', 'Code Search', 'Climate Modelling',
 ];
 const FORMS = ['A Study of', 'Towards', 'Benchmarking', 'Lessons from', 'Scalable Methods for', 'An Empirical View of'];
-// Outcome of paper i: 11 accepted (2 of them conditional), 8 rejected, 2 asked to revise, 1 waitlisted, 2 undecided.
-const OUTCOMES: Array<['accept' | 'reject' | 'revise' | 'waitlist' | 'no_decision', 'acc' | 'cond' | 'rej' | null]> = [
-  ['accept', 'acc'], ['reject', 'rej'], ['accept', 'acc'], ['reject', 'rej'], ['accept', 'cond'], ['accept', 'acc'], ['reject', 'rej'], ['revise', null],
-  ['accept', 'acc'], ['reject', 'rej'], ['accept', 'acc'], ['waitlist', null], ['reject', 'rej'], ['accept', 'cond'], ['accept', 'acc'], ['reject', 'rej'],
+// Outcome of paper i: 11 accepted, 8 rejected, 2 asked to revise, 1 waitlisted, 2 undecided.
+const OUTCOMES: Array<['accept' | 'reject' | 'revise' | 'waitlist' | 'no_decision', 'acc' | 'rej' | null]> = [
+  ['accept', 'acc'], ['reject', 'rej'], ['accept', 'acc'], ['reject', 'rej'], ['accept', 'acc'], ['accept', 'acc'], ['reject', 'rej'], ['revise', null],
+  ['accept', 'acc'], ['reject', 'rej'], ['accept', 'acc'], ['waitlist', null], ['reject', 'rej'], ['accept', 'acc'], ['accept', 'acc'], ['reject', 'rej'],
   ['accept', 'acc'], ['revise', null], ['reject', 'rej'], ['accept', 'acc'], ['accept', 'acc'], ['no_decision', null], ['reject', 'rej'], ['no_decision', null],
 ];
 
-interface Row { title: string; day: number; outcome: string; decision: 'acc' | 'cond' | 'rej' | null; status: string; keywords: string[]; authors: Author[] }
+interface Row { title: string; day: number; outcome: string; decision: 'acc' | 'rej' | null; status: string; keywords: string[]; authors: Author[] }
 const papers = (): Row[] => {
   const out: Row[] = OUTCOMES.map(([outcome, decision], i) => {
     const count = i % 4 === 0 ? 3 : i % 3 === 0 ? 1 : 2;
@@ -98,11 +98,10 @@ export async function seedPreviousEdition(q: postgres.Sql, chairId: string, fres
     confId = conf.id;
     await tx`insert into conference_members (conference_id, user_id, role, status) values (${conf.id}, ${chairId}, 'chair', 'active')`;
 
-    const types: Record<'acc' | 'cond' | 'rej', string> = { acc: '', cond: '', rej: '' };
+    const types: Record<'acc' | 'rej', string> = { acc: '', rej: '' };
     const defs = [
       ['acc', 'Accepted', '#16A34A', 'accept', 0, 'Your paper is accepted.'],
-      ['cond', 'Conditional Accept', '#D97706', 'accept', 1, 'Accepted, subject to the changes the reviewers asked for.'],
-      ['rej', 'Rejected', '#DC2626', 'reject', 2, 'Your paper was not accepted.'],
+      ['rej', 'Rejected', '#DC2626', 'reject', 1, 'Your paper was not accepted.'],
     ] as const;
     for (const [key, label, color, outcome, position, authorLabel] of defs) {
       const [row] = await tx<{ id: string }[]>`

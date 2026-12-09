@@ -54,8 +54,8 @@ interface Paper {
   /** Days after the first submission day. */
   day: number;
   outcome: Outcome;
-  /** "cond" = the Conditional Accept decision type, "acc" = the plain Accepted one. */
-  decision?: 'acc' | 'cond' | 'rej';
+  /** "acc" = the Accepted decision type, "rej" = Rejected. */
+  decision?: 'acc' | 'rej';
   status?: 'submitted' | 'draft' | 'withdrawn';
   keywords: string[];
   authors: Author[];
@@ -66,7 +66,7 @@ const PAPERS: Paper[] = [
   { title: 'Federated Learning for Rural Health Records', day: 0, outcome: 'accept', decision: 'acc', keywords: ['Federated Learning', 'Healthcare', 'Privacy'], authors: [['Asha Verma', 'India', 'IIT Bombay'], ['Ravi Menon', 'India', 'IIT Bombay']] },
   { title: 'Low-Cost Soil Sensors with LoRa', day: 1, outcome: 'accept', decision: 'acc', keywords: ['IoT', 'Agriculture', 'LoRa'], authors: [['Meera Joshi', 'India', 'IIT Delhi']] },
   { title: 'A Survey of Graph Neural Networks in Chemistry', day: 1, outcome: 'reject', decision: 'rej', keywords: ['Graph Neural Networks', 'Chemistry', 'Survey'], authors: [['John Carter', 'United States', 'MIT'], ['Lena Fischer', 'Germany', 'TU Munich']] },
-  { title: 'Explainable AI for Loan Approval', day: 2, outcome: 'accept', decision: 'cond', keywords: ['Explainable AI', 'Finance', 'Fairness'], authors: [['Asha Verma', 'India', 'iit  bombay'], ['Kabir Shah', 'India', 'NIT Surat']] },
+  { title: 'Explainable AI for Loan Approval', day: 2, outcome: 'accept', decision: 'acc', keywords: ['Explainable AI', 'Finance', 'Fairness'], authors: [['Asha Verma', 'India', 'iit  bombay'], ['Kabir Shah', 'India', 'NIT Surat']] },
   { title: 'Quantum Annealing for Vehicle Routing', day: 3, outcome: 'reject', decision: 'rej', keywords: ['Quantum Computing', 'Optimisation'], authors: [['Hiro Tanaka', 'Japan', 'Kyoto University']] },
   { title: 'Edge Inference on Microcontrollers', day: 4, outcome: 'revise', keywords: ['TinyML', 'Edge Computing', 'IoT'], authors: [['Wei Zhang', 'China', 'Tsinghua University'], ['Li Na', 'China', 'Tsinghua University']] },
   { title: 'Digital Public Infrastructure and Inclusion', day: 5, outcome: 'accept', decision: 'acc', keywords: ['Digital Inclusion', 'Policy'], authors: [['Priya Nair', 'India', 'IIM Ahmedabad']] },
@@ -141,10 +141,9 @@ async function fillSettings(q: postgres.Sql, id: string, day: (n: number) => Dat
   // Decision labels: what authors are told, and the two outcomes the first seed did not have.
   const labels: Array<[string, string, string, 'accept' | 'reject' | 'revise' | 'waitlist', number, string]> = [
     ['Accepted', '#16A34A', 'Accepted', 'accept', 0, 'Your paper is accepted.'],
-    ['Conditional Accept', '#D97706', 'Accepted', 'accept', 1, 'Accepted, subject to the changes the reviewers asked for.'],
-    ['Rejected', '#DC2626', 'Rejected', 'reject', 2, 'Your paper was not accepted.'],
-    ['Revision', '#2563EB', 'Revise', 'revise', 3, 'Please revise your paper and send it again.'],
-    ['Hold', '#64748B', 'Waitlist', 'waitlist', 4, 'Your paper is on the waiting list.'],
+    ['Rejected', '#DC2626', 'Rejected', 'reject', 1, 'Your paper was not accepted.'],
+    ['Revision', '#2563EB', 'Revise', 'revise', 2, 'Please revise your paper and send it again.'],
+    ['Hold', '#64748B', 'Waitlist', 'waitlist', 3, 'Your paper is on the waiting list.'],
   ];
   for (const [label, color, , outcome, position, authorLabel] of labels) {
     const [row] = await q<{ id: string }[]>`select id from decision_types where conference_id = ${id} and label = ${label}`;
@@ -217,6 +216,14 @@ try {
     await sql`delete from conferences where id = ${existing.id}`;
     console.log('Removed the old demo conference.');
   } else if (existing) {
+    if (chairArg) {
+      // --chair on an existing demo: make that account a chair of both editions too.
+      await sql`insert into conference_members (conference_id, user_id, role, status)
+        select c.id, ${chairId}, 'chair', 'active' from conferences c
+        where c.slug in (${SLUG}, 'demo-analytics-2026')
+          and not exists (select 1 from conference_members m where m.conference_id = c.id and m.user_id = ${chairId} and m.role = 'chair')`;
+      console.log(`${chairArg} is a chair of the demo conferences.`);
+    }
     await fillSettings(sql, existing.id, day, date);
     await seedReviews(sql, existing.id, chairId, day);
     await seedPreviousEdition(sql, chairId, false);
@@ -237,11 +244,10 @@ try {
     confId = conf.id;
     await tx`insert into conference_members (conference_id, user_id, role, status) values (${conf.id}, ${chairId}, 'chair', 'active')`;
 
-    const types: Record<'acc' | 'cond' | 'rej', string> = { acc: '', cond: '', rej: '' };
+    const types: Record<'acc' | 'rej', string> = { acc: '', rej: '' };
     const defs = [
       ['acc', 'Accepted', '#16A34A', 'accept', 0],
-      ['cond', 'Conditional Accept', '#D97706', 'accept', 1],
-      ['rej', 'Rejected', '#DC2626', 'reject', 2],
+      ['rej', 'Rejected', '#DC2626', 'reject', 1],
     ] as const;
     for (const [key, label, color, outcome, position] of defs) {
       const [row] = await tx<{ id: string }[]>`

@@ -21,13 +21,7 @@ import { buildRounds, type RoundDef } from './rounds.calc.js';
  */
 
 type Decision =
-  | 'Accepted'
-  | 'Conditional Accept'
-  | 'Rejected'
-  | 'Hold'
-  | 'Revision'
-  | 'Flag Clear'
-  | 'No Decision Yet';
+  'Accepted' | 'Rejected' | 'Hold' | 'Revision' | 'No Decision Yet';
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -60,23 +54,65 @@ const mostCommon = (counts: Map<string, number>): string =>
     (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
   )[0]?.[0] ?? '';
 
-function decisionOf(p: PaperInput, types: DecisionTypeInput[]): Decision {
-  const label = types.find((t) => t.id === p.decisionTypeId)?.label ?? '';
+function decisionOf(p: PaperInput): Decision {
   switch (p.outcome) {
     case 'accept':
     case 'registered':
-      return /conditional/i.test(label) ? 'Conditional Accept' : 'Accepted';
+      return 'Accepted';
     case 'reject':
       return 'Rejected';
     case 'revise':
       return 'Revision';
     case 'waitlist':
       return 'Hold';
-    case 'plagiarism_clear':
-      return 'Flag Clear';
     default:
       return 'No Decision Yet';
   }
+}
+
+const NOT_A_CHOICE = [
+  'upload_pending',
+  'no_decision',
+  'plagiarism_clear',
+  'registered',
+];
+const TONE_OF: Record<string, DecisionRow['tone']> = {
+  accept: 'success',
+  reject: 'danger',
+  revise: 'warning',
+  waitlist: 'neutral',
+};
+
+/** One row per decision the chair can choose (their own names and order), counting the papers given it; then "No Decision Yet". */
+function decisionRowsOf(
+  papers: PaperInput[],
+  types: DecisionTypeInput[],
+): DecisionRow[] {
+  const chosen = types
+    .filter((t) => !NOT_A_CHOICE.includes(t.outcome))
+    .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+  const decided = (p: PaperInput) =>
+    !['upload_pending', 'no_decision', 'plagiarism_clear'].includes(p.outcome);
+  // The decision a paper was given: the type it points to, else the first type with its outcome (a registered paper was accepted).
+  const typeOf = (p: PaperInput) => {
+    const own = chosen.find((t) => t.id === p.decisionTypeId);
+    if (own) return own;
+    const outcome = p.outcome === 'registered' ? 'accept' : p.outcome;
+    return chosen.find((t) => t.outcome === outcome);
+  };
+  const rows: DecisionRow[] = chosen.map((t) => ({
+    label: t.label,
+    outcome: t.outcome,
+    count: papers.filter((p) => decided(p) && typeOf(p)?.id === t.id).length,
+    tone: TONE_OF[t.outcome] ?? 'neutral',
+  }));
+  rows.push({
+    label: 'No Decision Yet',
+    outcome: 'no_decision',
+    count: papers.filter((p) => !decided(p)).length,
+    tone: 'neutral',
+  });
+  return rows;
 }
 
 export function buildAnalytics(
@@ -86,16 +122,13 @@ export function buildAnalytics(
   regionOf: RegionLookup = () => 'Other',
   roundDefs: RoundDef[] = [],
 ): AnalyticsData {
-  const verdict = new Map(
-    papers.map((p) => [p.id, decisionOf(p, decisionTypes)]),
-  );
+  const verdict = new Map(papers.map((p) => [p.id, decisionOf(p)]));
   const isAccepted = (p: PaperInput) => verdict.get(p.id) === 'Accepted';
   const count = (d: Decision) =>
     papers.filter((p) => verdict.get(p.id) === d).length;
   const total = papers.length;
   const accepted = count('Accepted');
   const rejected = count('Rejected');
-  const conditional = count('Conditional Accept');
 
   const authorKeys = new Set(papers.flatMap((p) => p.authors.map(authorKey)));
   const countriesOf = (p: PaperInput) => [
@@ -135,9 +168,8 @@ export function buildAnalytics(
     organizations: affiliationKeys.size || null,
     accepted,
     rejected,
-    conditionallyAccepted: conditional,
     awaitingDecision: 0,
-    underReview: total - accepted - rejected - conditional,
+    underReview: total - accepted - rejected,
     acceptanceRate: rate(accepted, accepted + rejected),
     domesticPapers: domestic ? domestic.length : null,
     internationalPapers: international ? international.length : null,
@@ -202,19 +234,8 @@ export function buildAnalytics(
     );
   }
 
-  const decisionBreakdown: DecisionRow[] = [
-    { label: 'Accepted', count: accepted, tone: 'success' },
-    { label: 'Conditional Accept', count: conditional, tone: 'warning' },
-    { label: 'Rejected', count: rejected, tone: 'danger' },
-    { label: 'Hold', count: count('Hold'), tone: 'neutral' },
-    { label: 'Revision', count: count('Revision'), tone: 'neutral' },
-    { label: 'Flag Clear', count: count('Flag Clear'), tone: 'neutral' },
-    {
-      label: 'No Decision Yet',
-      count: count('No Decision Yet'),
-      tone: 'neutral',
-    },
-  ];
+  // The decisions the chair set up in Conference Settings (nothing else is made up), then the papers still without a decision.
+  const decisionBreakdown = decisionRowsOf(papers, decisionTypes);
 
   // Keywords: counted without regard to case, shown as first written.
   const tally = new Map<string, { keyword: string; count: number }>();
