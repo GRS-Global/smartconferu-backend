@@ -356,6 +356,20 @@ export class SubmissionsService {
       : all.filter((p) => p.paperNo === paperNo);
   }
 
+  /** Some papers of a conference in full, in the order given (the chair's paged lists; the caller has checked that the user is a chair). */
+  async presentChairPapers(
+    user: AuthUser,
+    conferenceId: string,
+    ids: string[],
+  ): Promise<SubmissionResponse[]> {
+    const db = this.database.db;
+    return this.present(
+      db,
+      user,
+      await this.submissions.papersByIds(db, conferenceId, ids),
+    );
+  }
+
   private async listAllForConference(
     user: AuthUser,
     conferenceId: string,

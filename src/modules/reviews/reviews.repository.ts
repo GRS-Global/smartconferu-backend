@@ -124,7 +124,9 @@ export class ReviewsRepository {
   async assignmentsOfConference(
     executor: Executor,
     conferenceId: string,
+    paperIds?: string[],
   ): Promise<AssignmentBundle[]> {
+    if (paperIds?.length === 0) return [];
     const rows = await executor
       .select({
         assignment: reviewAssignments,
@@ -140,7 +142,14 @@ export class ReviewsRepository {
       .innerJoin(users, eq(users.id, reviewAssignments.reviewerId))
       .leftJoin(profiles, eq(profiles.id, users.id))
       .leftJoin(reviews, eq(reviews.assignmentId, reviewAssignments.id))
-      .where(eq(submissions.conferenceId, conferenceId))
+      .where(
+        and(
+          eq(submissions.conferenceId, conferenceId),
+          paperIds
+            ? inArray(reviewAssignments.submissionId, paperIds)
+            : undefined,
+        ),
+      )
       .orderBy(asc(reviewAssignments.assignedAt), asc(reviewAssignments.id));
     const latest = await this.latestExtensions(
       executor,
@@ -162,7 +171,9 @@ export class ReviewsRepository {
   async pendingOfConference(
     executor: Executor,
     conferenceId: string,
+    paperIds?: string[],
   ): Promise<PendingBundle[]> {
+    if (paperIds?.length === 0) return [];
     const rows = await executor
       .select({
         pending: pendingReviewAssignments,
@@ -184,7 +195,14 @@ export class ReviewsRepository {
       )
       .leftJoin(users, eq(users.id, conferenceMembers.userId))
       .leftJoin(profiles, eq(profiles.id, conferenceMembers.userId))
-      .where(eq(submissions.conferenceId, conferenceId))
+      .where(
+        and(
+          eq(submissions.conferenceId, conferenceId),
+          paperIds
+            ? inArray(pendingReviewAssignments.submissionId, paperIds)
+            : undefined,
+        ),
+      )
       .orderBy(asc(pendingReviewAssignments.createdAt));
     return rows.map((r) => ({
       pending: r.pending,

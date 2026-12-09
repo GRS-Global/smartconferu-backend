@@ -1,4 +1,4 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOkResponse,
@@ -26,7 +26,16 @@ export class ReviewBoardController {
   get(
     @CurrentUser() user: AuthUser,
     @ConferenceRef() conferenceId: string,
+    @Query('papers') papers?: string,
   ): Promise<ReviewBoardResponse> {
-    return this.reviews.reviewBoard(user, conferenceId);
+    // `?papers=id,id` keeps the board to those papers (a page of a paged list).
+    const only = papers
+      ? papers
+          .split(',')
+          .map((id) => id.trim())
+          .filter((id) => /^[0-9a-f-]{36}$/i.test(id))
+          .slice(0, 100)
+      : undefined;
+    return this.reviews.reviewBoard(user, conferenceId, only);
   }
 }

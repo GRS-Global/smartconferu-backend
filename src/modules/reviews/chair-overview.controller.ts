@@ -1,4 +1,4 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOkResponse,
@@ -26,7 +26,8 @@ export class ChairOverviewController {
   get(
     @CurrentUser() user: AuthUser,
     @ConferenceRef() conferenceId: string,
+    @Query('papers') papers?: string,
   ): Promise<ChairOverviewResponse> {
-    return this.overview.get(user, conferenceId);
+    return this.overview.get(user, conferenceId, papers !== 'none');
   }
 }
