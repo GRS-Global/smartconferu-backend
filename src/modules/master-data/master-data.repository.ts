@@ -1,5 +1,16 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, ilike, isNull, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  getTableColumns,
+  ilike,
+  inArray,
+  isNull,
+  or,
+  sql,
+} from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { DatabaseService } from '../../core/database/database.service.js';
 import type { Executor } from '../../core/database/database.types.js';
 import {
@@ -45,6 +56,63 @@ export class MasterDataRepository {
       .orderBy(asc(sql`lower(${societies.acronym})`));
   }
 
+  /** The Super Admin's list: one page, searched, filtered by status and sorted in the database. */
+  async pageSocieties(q: {
+    search?: string;
+    status: 'all' | 'active' | 'inactive';
+    sort: 'society' | 'website' | 'status';
+    dir: 'asc' | 'desc';
+    limit: number;
+    offset: number;
+  }): Promise<{
+    rows: SocietyRow[];
+    total: number;
+    counts: { all: number; active: number; inactive: number };
+  }> {
+    const db = this.database.db;
+    const like = q.search ? `%${escapeLike(q.search)}%` : undefined;
+    const where = and(
+      q.status === 'all' ? undefined : eq(societies.status, q.status),
+      like
+        ? or(ilike(societies.name, like), ilike(societies.acronym, like))
+        : undefined,
+    );
+    const key = {
+      society: sql`lower(${societies.acronym})`,
+      website: sql`lower(coalesce(${societies.url}, ''))`,
+      status: sql`${societies.status}::text`,
+    }[q.sort];
+    const rows = await db
+      .select()
+      .from(societies)
+      .where(where)
+      .orderBy(
+        sql`${key} ${sql.raw(q.dir)}`,
+        asc(sql`lower(${societies.acronym})`),
+        asc(societies.id),
+      )
+      .limit(q.limit)
+      .offset(q.offset);
+    const [{ n: total }] = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(societies)
+      .where(where);
+    const byStatus = await db
+      .select({ status: societies.status, n: sql<number>`count(*)::int` })
+      .from(societies)
+      .groupBy(societies.status);
+    const count = (s: string) => byStatus.find((r) => r.status === s)?.n ?? 0;
+    return {
+      rows,
+      total,
+      counts: {
+        all: count('active') + count('inactive'),
+        active: count('active'),
+        inactive: count('inactive'),
+      },
+    };
+  }
+
   async findSociety(id: string, tx: Executor): Promise<SocietyRow | undefined> {
     const [row] = await tx.select().from(societies).where(eq(societies.id, id));
     return row;
@@ -76,6 +144,7 @@ export class MasterDataRepository {
   listInstitutions(
     activeOnly: boolean,
     search: string | undefined,
+    page: { limit: number; offset: number } = { limit: 500, offset: 0 },
   ): Promise<InstitutionRow[]> {
     const like = search ? `%${escapeLike(search)}%` : undefined;
     return this.database.db
@@ -92,7 +161,104 @@ export class MasterDataRepository {
             : undefined,
         ),
       )
-      .orderBy(asc(sql`lower(${institutions.name})`));
+      .orderBy(asc(sql`lower(${institutions.name})`), asc(institutions.id))
+      .limit(page.limit)
+      .offset(page.offset);
+  }
+
+  /** The Super Admin's list: one page, searched, filtered by status and sorted in the database, each row with the profiles that name it. */
+  async pageInstitutions(q: {
+    search?: string;
+    status: 'all' | 'active' | 'retired';
+    sort:
+      | 'institution'
+      | 'aliases'
+      | 'country'
+      | 'departments'
+      | 'people'
+      | 'status';
+    dir: 'asc' | 'desc';
+    limit: number;
+    offset: number;
+  }): Promise<{
+    rows: Array<{ row: InstitutionRow; people: number }>;
+    total: number;
+    counts: { all: number; active: number; retired: number };
+  }> {
+    const db = this.database.db;
+    const like = q.search ? `%${escapeLike(q.search)}%` : undefined;
+    const where = and(
+      q.status === 'all' ? undefined : eq(institutions.status, q.status),
+      like
+        ? or(
+            ilike(institutions.name, like),
+            ilike(sql`coalesce(${institutions.country}, '')`, like),
+            ilike(sql`coalesce(${institutions.city}, '')`, like),
+            sql`exists (select 1 from unnest(${institutions.aliases}) a where a ilike ${like})`,
+          )
+        : undefined,
+    );
+    const ppl = db
+      .select({
+        n: sql<string>`lower(${profiles.affiliation})`.as('n'),
+        c: sql<number>`count(*)::int`.as('c'),
+      })
+      .from(profiles)
+      .where(sql`${profiles.affiliation} is not null`)
+      .groupBy(sql`lower(${profiles.affiliation})`)
+      .as('ppl');
+    const people = sql<number>`coalesce(${ppl.c}, 0)`;
+    const key = {
+      institution: sql`lower(${institutions.name})`,
+      aliases: sql`cardinality(${institutions.aliases})`,
+      country: sql`lower(coalesce(${institutions.country}, ''))`,
+      departments: sql`cardinality(${institutions.departments})`,
+      // A retired institution has no head count (it sorts last either way).
+      people: sql`case when ${institutions.status} = 'retired' then null else ${people} end`,
+      status: sql`${institutions.status}::text`,
+    }[q.sort];
+    const found = await db
+      .select({ ...getTableColumns(institutions), people })
+      .from(institutions)
+      .leftJoin(ppl, sql`${ppl.n} = lower(${institutions.name})`)
+      .where(where)
+      .orderBy(
+        sql`${key} ${sql.raw(q.dir)} nulls last`,
+        asc(sql`lower(${institutions.name})`),
+        asc(institutions.id),
+      )
+      .limit(q.limit)
+      .offset(q.offset);
+    const [{ n: total }] = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(institutions)
+      .where(where);
+    const byStatus = await db
+      .select({ status: institutions.status, n: sql<number>`count(*)::int` })
+      .from(institutions)
+      .groupBy(institutions.status);
+    const count = (s: string) => byStatus.find((r) => r.status === s)?.n ?? 0;
+    return {
+      rows: found.map(({ people: p, ...row }) => ({
+        row: row as InstitutionRow,
+        people: p,
+      })),
+      total,
+      counts: {
+        all: byStatus.reduce((a, r) => a + r.n, 0),
+        active: count('active'),
+        retired: count('retired'),
+      },
+    };
+  }
+
+  /** Institutions by id (the ones a page's merged rows point at). */
+  institutionsByIds(ids: string[]): Promise<InstitutionRow[]> {
+    if (ids.length === 0) return Promise.resolve([]);
+    return this.database.db
+      .select()
+      .from(institutions)
+      .where(inArray(institutions.id, ids));
   }
 
   async findInstitution(
@@ -149,6 +315,64 @@ export class MasterDataRepository {
       .from(researchAreas)
       .where(activeOnly ? eq(researchAreas.status, 'active') : undefined)
       .orderBy(asc(researchAreas.sortOrder), asc(researchAreas.name));
+  }
+
+  /** Every primary area with how many secondary areas sit under it (no secondary rows). */
+  async listPrimaryAreas(): Promise<
+    (ResearchAreaRow & { activeSubs: number; totalSubs: number })[]
+  > {
+    const child = alias(researchAreas, 'child');
+    const rows = await this.database.db
+      .select({
+        area: researchAreas,
+        activeSubs: sql<number>`count(${child.id}) filter (where ${child.status} = 'active')::int`,
+        totalSubs: sql<number>`count(${child.id})::int`,
+      })
+      .from(researchAreas)
+      .leftJoin(child, eq(child.parentId, researchAreas.id))
+      .where(isNull(researchAreas.parentId))
+      .groupBy(researchAreas.id)
+      .orderBy(asc(researchAreas.sortOrder), asc(researchAreas.name));
+    return rows.map((r) => ({
+      ...r.area,
+      activeSubs: r.activeSubs,
+      totalSubs: r.totalSubs,
+    }));
+  }
+
+  /** One page of the secondary areas under a primary area, matching an optional search. */
+  async pageSubareas(
+    parentId: string,
+    q: { search?: string; limit: number; offset: number },
+  ): Promise<{ rows: ResearchAreaRow[]; total: number }> {
+    const where = and(
+      eq(researchAreas.parentId, parentId),
+      q.search
+        ? ilike(researchAreas.name, `%${escapeLike(q.search)}%`)
+        : undefined,
+    );
+    const [rows, [count]] = await Promise.all([
+      this.database.db
+        .select()
+        .from(researchAreas)
+        .where(where)
+        .orderBy(asc(researchAreas.sortOrder), asc(researchAreas.name))
+        .limit(q.limit)
+        .offset(q.offset),
+      this.database.db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(researchAreas)
+        .where(where),
+    ]);
+    return { rows, total: count?.n ?? 0 };
+  }
+
+  async findPrimaryArea(id: string): Promise<ResearchAreaRow | undefined> {
+    const [row] = await this.database.db
+      .select()
+      .from(researchAreas)
+      .where(and(eq(researchAreas.id, id), isNull(researchAreas.parentId)));
+    return row;
   }
 
   async findResearchArea(

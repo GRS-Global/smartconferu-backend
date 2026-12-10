@@ -165,6 +165,24 @@ export class ParticipantsRepository {
     });
   }
 
+  /** The authors of these papers, in paper and author order (all of them: an author without an email has no record). */
+  authorLines(executor: Executor, submissionIds: readonly string[]) {
+    if (submissionIds.length === 0) return Promise.resolve([]);
+    return executor
+      .select({
+        submissionId: submissionAuthors.submissionId,
+        position: submissionAuthors.position,
+        name: submissionAuthors.name,
+        email: submissionAuthors.email,
+        affiliation: submissionAuthors.affiliation,
+        country: submissionAuthors.country,
+        corresponding: submissionAuthors.isCorresponding,
+      })
+      .from(submissionAuthors)
+      .where(inArray(submissionAuthors.submissionId, [...submissionIds]))
+      .orderBy(asc(submissionAuthors.position));
+  }
+
   /**
    * The next receipt number of the conference (1, 2, 3…: how many fees were recorded as Paid).
    * Holds a lock on the conference's numbering until the transaction ends, so two fees recorded

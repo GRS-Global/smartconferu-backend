@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, lt, or, sql } from 'drizzle-orm';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
 import {
@@ -14,7 +14,10 @@ import { AppException } from '../../core/errors/app.exception.js';
 import { canViewEmailLog } from '../../core/rbac/access-rules.js';
 import { AccessService } from '../../core/rbac/access.service.js';
 import { paperId } from '../submissions/submission.mapper.js';
-import type { ActivityEntryResponse } from './dto/activity.dto.js';
+import type {
+  ActivityEntryResponse,
+  ActivityPageResponse,
+} from './dto/activity.dto.js';
 
 type Data = Record<string, unknown>;
 
@@ -596,7 +599,8 @@ export class ActivityService {
     user: AuthUser,
     conferenceId: string,
     limit: number,
-  ): Promise<ActivityEntryResponse[]> {
+    before?: string,
+  ): Promise<ActivityPageResponse> {
     return this.database.transaction(async (tx) => {
       const access = await this.access.requireConference(
         user,
@@ -669,12 +673,22 @@ export class ActivityService {
             )
           : undefined,
       );
-      const rows = await tx
+      // Newest first by the audit row's own number (it only grows), so "older than this one" is exact.
+      const found = await tx
         .select()
         .from(auditLog)
-        .where(and(here, inArray(auditLog.action, Object.keys(SHOWN))))
-        .orderBy(desc(auditLog.occurredAt), desc(auditLog.id))
-        .limit(limit);
+        .where(
+          and(
+            here,
+            inArray(auditLog.action, Object.keys(SHOWN)),
+            before ? lt(auditLog.id, Number(before)) : undefined,
+          ),
+        )
+        .orderBy(desc(auditLog.id))
+        .limit(limit + 1);
+      const hasMore = found.length > limit;
+      const rows = found.slice(0, limit);
+      const nextBefore = hasMore ? String(rows[rows.length - 1].id) : null;
 
       const label = new Map(
         papers.map((p) => [p.id, paperId(conference.acronym, p.paperNo)]),
@@ -719,7 +733,7 @@ export class ActivityService {
                 ? 'author'
                 : 'system';
 
-      return rows.map((r): ActivityEntryResponse => {
+      const entries = rows.map((r): ActivityEntryResponse => {
         const d = r.data as Data;
         const submissionId =
           r.entityType === 'submission'
@@ -758,6 +772,7 @@ export class ActivityService {
           newValue: shown.newValue ?? null,
         };
       });
+      return { entries, nextBefore };
     });
   }
 }

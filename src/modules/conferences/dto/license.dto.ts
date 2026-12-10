@@ -6,9 +6,11 @@ import {
   IsIn,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   MaxLength,
 } from 'class-validator';
+import { QueueCounts } from '../../../core/http/queue-page.js';
 
 const trimToNull = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() || null : value;
@@ -20,6 +22,7 @@ export const LICENSE_STATUSES = [
   'withdrawn',
 ] as const;
 export type LicenseStatus = (typeof LICENSE_STATUSES)[number];
+export const LICENSE_FILTERS = [...LICENSE_STATUSES, 'all'] as const;
 
 export class RequestLicenseDto {
   @ApiProperty({
@@ -67,10 +70,22 @@ export class DecideLicenseDto {
 }
 
 export class LicenseStatusQuery {
-  @ApiPropertyOptional({ enum: LICENSE_STATUSES, default: 'pending' })
+  @ApiPropertyOptional({
+    enum: LICENSE_FILTERS,
+    default: 'pending',
+    description: 'One state, or all of them.',
+  })
   @IsOptional()
-  @IsIn(LICENSE_STATUSES)
-  status?: LicenseStatus;
+  @IsIn(LICENSE_FILTERS)
+  status?: LicenseStatus | 'all';
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'Only the requests of this conference.',
+  })
+  @IsOptional()
+  @IsUUID()
+  conferenceId?: string;
 }
 
 export class LicenseRequestResponse {
@@ -99,4 +114,22 @@ export class AdminLicenseRequestResponse extends LicenseRequestResponse {
   @ApiProperty() requestedByName: string;
   @ApiProperty({ nullable: true, type: String }) requestedByEmail:
     string | null;
+  @ApiProperty({
+    format: 'date',
+    description:
+      'When the conference license ends now (a Super Admin set it, else a month after the conference ends, else 30 days after it was created).',
+  })
+  licenseExpiry: string;
+  @ApiProperty({ description: 'The conference is still on its trial.' })
+  onTrial: boolean;
+  @ApiProperty({ description: 'Submitted papers of the conference.' })
+  papers: number;
+}
+
+export class AdminLicensePageResponse {
+  @ApiProperty({ type: [AdminLicenseRequestResponse] })
+  rows: AdminLicenseRequestResponse[];
+  @ApiProperty({ description: 'Requests on this tab matching the search.' })
+  total: number;
+  @ApiProperty({ type: QueueCounts }) counts: QueueCounts;
 }

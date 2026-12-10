@@ -252,4 +252,82 @@ describe('Verify my profile', () => {
     expect(mine.body.status).toBe('none');
     await as(mia.token).get('/admin/profile-verifications').expect(403);
   });
+
+  it('pages the queue: tabs, counts, search, sort, one request, bad sort', async () => {
+    const root = await admin();
+    const names = ['ann', 'bob', 'cy'];
+    const people = [];
+    for (const n of names) {
+      const m = await member(`${n}@example.org`);
+      await t.db.query(
+        `update profiles set first_name = $2, affiliation = $3 where id = $1`,
+        [m.id, n.toUpperCase(), `Uni ${names.length - names.indexOf(n)}`],
+      );
+      await as(m.token).post('/me/profile-verification').expect(200);
+      people.push(m);
+    }
+    const rows = (q: string) =>
+      as(root.token).get(`/admin/profile-verifications/rows${q}`);
+    const first = (await rows('').expect(200)).body;
+    expect(first.total).toBe(3);
+    expect(first.counts).toEqual({ pending: 3, resolved: 0, all: 3 });
+    expect(
+      first.rows.map((r: { person: { name: string } }) => r.person.name),
+    ).toEqual(['ANN User', 'BOB User', 'CY User']);
+    // approve the first, reject nothing: it moves to Resolved
+    await as(root.token)
+      .post(`/admin/profile-verifications/${first.rows[0].id}/approve`)
+      .expect(204);
+    const pend = (await rows('?tab=pending').expect(200)).body;
+    expect(pend.counts).toEqual({ pending: 2, resolved: 1, all: 3 });
+    expect(pend.total).toBe(2);
+    const res = (await rows('?tab=resolved').expect(200)).body;
+    expect(res.rows).toHaveLength(1);
+    expect(res.rows[0].status).toBe('approved');
+    expect((await rows('?tab=all').expect(200)).body.rows[0].status).toBe(
+      'pending',
+    );
+    // search ignores the counts
+    const hit = (await rows('?tab=all&search=bob').expect(200)).body;
+    expect(hit.total).toBe(1);
+    expect(hit.counts.all).toBe(3);
+    // by the day it was asked: today keeps all three, a day long ago none (the counts stay)
+    const todayDay = new Date().toISOString().slice(0, 10);
+    expect(
+      (await rows(`?tab=all&from=${todayDay}&to=${todayDay}`).expect(200)).body
+        .total,
+    ).toBe(3);
+    const longAgo = (await rows('?tab=all&to=2020-01-01').expect(200)).body;
+    expect(longAgo.total).toBe(0);
+    expect(longAgo.counts.all).toBe(3);
+    await rows('?from=soon').expect(400);
+    // sort by affiliation (Uni 1 is cy), and paging
+    const bySchool = (
+      await rows('?tab=all&sort=affiliation&dir=asc&limit=2').expect(200)
+    ).body;
+    expect(
+      bySchool.rows.map((r: { person: { name: string } }) => r.person.name),
+    ).toEqual(['CY User', 'BOB User']);
+    expect(bySchool.total).toBe(3);
+    const next = (
+      await rows('?tab=all&sort=affiliation&dir=asc&limit=2&offset=2').expect(
+        200,
+      )
+    ).body;
+    expect(
+      next.rows.map((r: { person: { name: string } }) => r.person.name),
+    ).toEqual(['ANN User']);
+    // one request, bad sort, member refused
+    const one = await as(root.token)
+      .get(`/admin/profile-verifications/${first.rows[1].id}`)
+      .expect(200);
+    expect(one.body.person.name).toBe('BOB User');
+    await rows('?sort=nope').expect(400);
+    await as(root.token)
+      .get('/admin/profile-verifications/00000000-0000-4000-8000-000000000000')
+      .expect(404);
+    await as(people[0].token)
+      .get('/admin/profile-verifications/rows')
+      .expect(403);
+  });
 });

@@ -737,6 +737,7 @@ export class ReviewsRepository {
     executor: Executor,
     reviewerId: string,
     conferenceId?: string,
+    assignmentIds?: string[],
   ) {
     return executor
       .select({
@@ -772,9 +773,53 @@ export class ReviewsRepository {
           inArray(reviewAssignments.status, [...ACTIVE_ASSIGNMENTS]),
           ne(conferences.status, 'deleted'),
           conferenceId ? eq(submissions.conferenceId, conferenceId) : undefined,
+          assignmentIds
+            ? inArray(reviewAssignments.id, assignmentIds)
+            : undefined,
         ),
       )
       .orderBy(asc(conferences.acronym), asc(submissions.paperNo));
+  }
+
+  /** The reviewer's list in one conference cut down to what the filters, counts and sorts read (no abstract, no review text). */
+  async myReviewIndex(
+    executor: Executor,
+    reviewerId: string,
+    conferenceId: string,
+  ) {
+    const rows = await executor
+      .select({
+        assignmentId: reviewAssignments.id,
+        assignmentStatus: reviewAssignments.status,
+        dueAt: reviewAssignments.dueAt,
+        reviewStatus: reviews.status,
+        score: reviews.score,
+        paperNo: submissions.paperNo,
+        title: submissions.title,
+        keywords: submissions.keywords,
+        track: sql<string | null>`${submissions.details}->>'track'`,
+        presentationType: sql<
+          string | null
+        >`${submissions.details}->>'presentationType'`,
+        submissionStatus: submissions.status,
+        acronym: conferences.acronym,
+      })
+      .from(reviewAssignments)
+      .innerJoin(
+        submissions,
+        eq(submissions.id, reviewAssignments.submissionId),
+      )
+      .innerJoin(conferences, eq(conferences.id, submissions.conferenceId))
+      .leftJoin(reviews, eq(reviews.assignmentId, reviewAssignments.id))
+      .where(
+        and(
+          eq(reviewAssignments.reviewerId, reviewerId),
+          eq(submissions.conferenceId, conferenceId),
+          ne(conferences.status, 'deleted'),
+          notInArray(reviewAssignments.status, ['removed']),
+        ),
+      );
+    return rows;
   }
 
   // Decision types ------------------------------------------------------------------------------

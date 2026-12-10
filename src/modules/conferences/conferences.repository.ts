@@ -421,7 +421,12 @@ export class ConferencesRepository {
     tx: Executor,
     status?: ConferenceRow['status'],
     cfpState?: CfpRow['status'],
+    conferenceId?: string,
+    ids?: string[],
   ) {
+    if (ids && ids.length === 0) {
+      return Promise.resolve([]);
+    }
     return tx
       .select({
         ...withCfp,
@@ -438,6 +443,65 @@ export class ConferencesRepository {
         and(
           status ? eq(conferences.status, status) : undefined,
           cfpState ? eq(cfps.status, cfpState) : undefined,
+          conferenceId ? eq(conferences.id, conferenceId) : undefined,
+          ids ? inArray(conferences.id, ids) : undefined,
+        ),
+      )
+      .orderBy(desc(conferences.createdAt));
+  }
+
+  /**
+   * Every conference the Super Admin's lists filter, sort and count, newest first, but only the few
+   * columns those rules need (no about, details or settings text). The rows of one page are then read
+   * whole with `listAll(..., ids)`.
+   */
+  listIndex(
+    tx: Executor,
+    cfpStates?: CfpRow['status'][],
+    status?: ConferenceRow['status'],
+  ) {
+    return tx
+      .select({
+        id: conferences.id,
+        slug: conferences.slug,
+        status: conferences.status,
+        suspendedAt: conferences.suspendedAt,
+        createdAt: conferences.createdAt,
+        startDate: conferences.startDate,
+        endDate: conferences.endDate,
+        submissionDeadline: conferences.submissionDeadline,
+        title: conferences.title,
+        acronym: conferences.acronym,
+        city: conferences.city,
+        country: conferences.country,
+        createdBy: conferences.createdBy,
+        /** details.licenseExpiry, the only part of details the lists use. */
+        licenseSet: sql<
+          string | null
+        >`${conferences.details}->>'licenseExpiry'`,
+        estimated: sql<
+          string | null
+        >`${conferences.details}->>'estimatedSubmissions'`,
+        /** Whether the About text mentions a way of paying (a CFP review check). */
+        payFlag: sql<boolean>`coalesce(${conferences.about} ~* '\\y(paypal|western union|bank transfer|upi|pay now|payment link)\\y', false)`,
+        cfpStatus: sql<
+          CfpRow['status']
+        >`coalesce(${cfps.status}, 'draft'::cfp_status)`,
+        cfpSubmittedAt: cfps.submittedAt,
+        cfpPage: sql<string | null>`${cfps.content}->>'publicSlug'`,
+        requesterEmail: users.email,
+        requesterFirstName: profiles.firstName,
+        requesterLastName: profiles.lastName,
+        requesterAffiliation: profiles.affiliation,
+      })
+      .from(conferences)
+      .leftJoin(cfps, eq(cfps.conferenceId, conferences.id))
+      .innerJoin(users, eq(users.id, conferences.createdBy))
+      .leftJoin(profiles, eq(profiles.id, conferences.createdBy))
+      .where(
+        and(
+          cfpStates ? inArray(cfps.status, cfpStates) : undefined,
+          status ? eq(conferences.status, status) : undefined,
         ),
       )
       .orderBy(desc(conferences.createdAt));
@@ -496,7 +560,11 @@ export class ConferencesRepository {
     return row?.requestedBy;
   }
 
-  listDeletionRequests(tx: Executor, status?: string) {
+  listDeletionRequests(
+    tx: Executor,
+    status?: string,
+    only?: { requestedBy?: string; conferenceIds?: string[] },
+  ) {
     return tx
       .select({
         ...getTableColumns(conferenceDeletionRequests),
@@ -516,7 +584,20 @@ export class ConferencesRepository {
         profiles,
         eq(profiles.id, conferenceDeletionRequests.requestedBy),
       )
-      .where(status ? eq(conferenceDeletionRequests.status, status) : undefined)
+      .where(
+        and(
+          status ? eq(conferenceDeletionRequests.status, status) : undefined,
+          only?.requestedBy
+            ? eq(conferenceDeletionRequests.requestedBy, only.requestedBy)
+            : undefined,
+          only?.conferenceIds
+            ? inArray(
+                conferenceDeletionRequests.conferenceId,
+                only.conferenceIds,
+              )
+            : undefined,
+        ),
+      )
       .orderBy(desc(conferenceDeletionRequests.createdAt));
   }
 }

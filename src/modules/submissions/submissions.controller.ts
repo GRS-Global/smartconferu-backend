@@ -159,6 +159,7 @@ export class ConferenceSubmissionsController {
       user,
       conferenceId,
       query.paperNo,
+      query.mine === true,
     );
   }
 

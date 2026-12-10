@@ -420,6 +420,12 @@ export class ChairPapersResponse {
     description: 'With idsOnly: the id of every matching paper.',
   })
   ids?: string[];
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      'With idsOnly: the paper id ("ICX-12") of each id above, in the same order.',
+  })
+  labels?: string[];
   @ApiPropertyOptional({ type: ChairPapersFacets, description: 'With facets.' })
   facets?: ChairPapersFacets;
   @ApiPropertyOptional({

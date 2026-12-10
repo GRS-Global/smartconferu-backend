@@ -32,7 +32,7 @@ import { MyActivityService } from './my-activity.service.js';
 import { CfpsService } from './cfps.service.js';
 import { ConferencesService } from './conferences.service.js';
 import {
-  ActivityEntryResponse,
+  ActivityPageResponse,
   ActivityQuery,
   MyActivityQuery,
 } from './dto/activity.dto.js';
@@ -204,13 +204,18 @@ export class ConferencesController {
     summary:
       'What was done in the conference, newest first (chairs): Settings › Activity Logs. Read from the audit log; sign-ins and drafts are left out.',
   })
-  @ApiOkResponse({ type: [ActivityEntryResponse] })
+  @ApiOkResponse({ type: ActivityPageResponse })
   activityLog(
     @CurrentUser() user: AuthUser,
     @ConferenceId() conferenceId: string,
     @Query() query: ActivityQuery,
-  ): Promise<ActivityEntryResponse[]> {
-    return this.activity.list(user, conferenceId, query.limit ?? 500);
+  ): Promise<ActivityPageResponse> {
+    return this.activity.list(
+      user,
+      conferenceId,
+      query.limit ?? 50,
+      query.before,
+    );
   }
 
   @Get(':conferenceId/my-activity')
@@ -218,17 +223,18 @@ export class ConferencesController {
     summary:
       "My own Activity Log in this conference: an author's (what happened to their papers) or a reviewer's (their reviews, and what the chair did about them)",
   })
-  @ApiOkResponse({ type: [ActivityEntryResponse] })
+  @ApiOkResponse({ type: ActivityPageResponse })
   myActivityLog(
     @CurrentUser() user: AuthUser,
     @ConferenceId() conferenceId: string,
     @Query() query: MyActivityQuery,
-  ): Promise<ActivityEntryResponse[]> {
+  ): Promise<ActivityPageResponse> {
     return this.myActivity.list(
       user,
       conferenceId,
       query.role ?? 'author',
-      query.limit ?? 500,
+      query.limit ?? 50,
+      query.before,
     );
   }
 

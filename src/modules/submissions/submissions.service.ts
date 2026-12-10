@@ -349,7 +349,22 @@ export class SubmissionsService {
     user: AuthUser,
     conferenceId: string,
     paperNo?: number,
+    mineOnly = false,
   ): Promise<SubmissionResponse[]> {
+    if (mineOnly) {
+      // My Submissions: only the papers I am an author of, whatever my role (a chair's list is not the whole conference).
+      const db = this.database.db;
+      await this.access.requireConference(user, conferenceId);
+      const own = await this.submissions.authoredPapers(
+        db,
+        user.id,
+        conferenceId,
+      );
+      const mine = await this.present(db, user, own);
+      return paperNo === undefined
+        ? mine
+        : mine.filter((p) => p.paperNo === paperNo);
+    }
     const all = await this.listAllForConference(user, conferenceId);
     return paperNo === undefined
       ? all

@@ -106,6 +106,42 @@ export class TestTemplateDto {
   body?: string;
 }
 
+/** Email Communication: how many people each audience holds (and how many in the chosen ones together). */
+export class EmailAudiencesQuery {
+  @ApiPropertyOptional({
+    description: 'Comma-separated audiences to count together (the total).',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.split(',').filter(Boolean) : value,
+  )
+  @IsArray()
+  @ArrayUnique()
+  @IsIn(AUDIENCES, { each: true })
+  audiences?: Audience[];
+}
+
+export class EmailAudiencesResponse {
+  @ApiProperty({
+    type: 'object',
+    additionalProperties: { type: 'number' },
+    description: 'People with an email address in each audience.',
+  })
+  counts: Record<string, number>;
+  @ApiProperty({
+    description: 'People in the asked audiences together, each counted once.',
+  })
+  total: number;
+}
+
+export class SentEmailGroupResponse {
+  @ApiProperty() subject: string;
+  @ApiProperty({ description: 'The minute it went out (ISO).' }) at: string;
+  @ApiProperty() people: number;
+  @ApiProperty() failed: number;
+  @ApiProperty() template: string;
+}
+
 export class SendCustomEmailDto {
   @ApiProperty({ enum: AUDIENCES, isArray: true })
   @IsArray()

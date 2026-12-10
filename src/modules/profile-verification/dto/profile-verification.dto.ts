@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
+import { QueueCounts, QueueRowsQuery } from '../../../core/http/queue-page.js';
 import {
   IsIn,
   IsOptional,
@@ -30,6 +31,8 @@ export class RejectVerificationDto {
   @MaxLength(500)
   reason!: string;
 }
+
+export class VerificationRowsQuery extends QueueRowsQuery {}
 
 export class VerificationsQuery {
   @IsOptional()
@@ -74,4 +77,10 @@ export class VerificationResponse {
   @ApiProperty() createdAt!: string;
   @ApiProperty({ type: String, nullable: true }) resolvedAt!: string | null;
   @ApiProperty({ type: VerificationPerson }) person!: VerificationPerson;
+}
+
+export class VerificationPageResponse {
+  @ApiProperty({ type: [VerificationResponse] }) rows!: VerificationResponse[];
+  @ApiProperty() total!: number;
+  @ApiProperty({ type: QueueCounts }) counts!: QueueCounts;
 }

@@ -16,6 +16,7 @@ import {
   type StoredReceipt,
 } from '../submissions/payment-receipts.service.js';
 import {
+  taxLines,
   paymentProblems,
   registeredOnProblems,
   todayUtc,
@@ -37,6 +38,8 @@ import {
 } from '../submissions/submissions.repository.js';
 import type {
   ParticipantResponse,
+  RegistrationRowsQuery,
+  RegistrationRowsResponse,
   SaveParticipantDto,
 } from './dto/participant.dto.js';
 import {
@@ -175,6 +178,131 @@ export class ParticipantsService {
         forms.find((f) => f.participantId === r.id),
       ),
     );
+  }
+
+  /**
+   * The Registration page, one page of papers at a time: the accepted papers with every author and
+   * their record (matched by email), the papers that have an author the search and filters keep,
+   * and the figures of the whole conference for the tiles. The filters are the page's own: payment
+   * (a missing record counts as Not paid), "Not registered", how the author attends (the
+   * participation form first, else what the chair recorded), the registration date and a search
+   * over paper id, title, author name and email.
+   */
+  async registrationRows(
+    user: AuthUser,
+    conferenceId: string,
+    query: RegistrationRowsQuery,
+  ): Promise<RegistrationRowsResponse> {
+    const db = this.database.db;
+    const conference = await this.requireChair(db, user, conferenceId);
+    const papers = (await this.participants.papers(db, conferenceId)).filter(
+      (p) => p.status !== 'withdrawn' && ACCEPTED_OUTCOMES.includes(p.outcome),
+    );
+    const ids = papers.map((p) => p.id);
+    const [lines, records, forms] = await Promise.all([
+      this.participants.authorLines(db, ids),
+      this.participants.list(db, conferenceId),
+      this.participants.formSummaries(db, conferenceId),
+    ]);
+    const recordOf = new Map<string, ParticipantRow>();
+    for (const r of records)
+      if (r.submissionId)
+        recordOf.set(`${r.submissionId}:${r.email.toLowerCase()}`, r);
+    const formOf = new Map(forms.map((f) => [f.participantId, f]));
+
+    const q = (query.q ?? '').trim().toLowerCase();
+    const payment = query.payment ?? 'all';
+    const attends = query.attends ?? 'all';
+    const range =
+      query.from || query.to
+        ? ([query.from ?? '0000-01-01', query.to ?? '9999-12-31'] as const)
+        : null;
+    const facets = {
+      authors: 0,
+      registered: 0,
+      paid: 0,
+      waived: 0,
+      forms: 0,
+      settled: 0,
+      matching: 0,
+      received: [] as { currency: string; total: number }[],
+      taxes: [] as { name: string; rate: number }[],
+    };
+    const seenTax = new Set<string>();
+    const sums = new Map<string, number>();
+    const kept: RegistrationRowsResponse['papers'] = [];
+    for (const p of papers) {
+      const pid = paperId(conference.acronym, p.paperNo);
+      const authors = lines
+        .filter((a) => a.submissionId === p.id)
+        .map((a) => {
+          const row = a.email
+            ? recordOf.get(`${p.id}:${a.email.toLowerCase()}`)
+            : undefined;
+          const record = row
+            ? toParticipant(row, conference, p, formOf.get(row.id))
+            : null;
+          const pay = record?.payment ?? 'not_paid';
+          const mode =
+            record?.participation?.mode ?? record?.attendance ?? 'unknown';
+          const on = record?.registered ? record.registeredOn : null;
+          const match =
+            (payment === 'unregistered'
+              ? !record?.registered
+              : payment === 'all' || pay === payment) &&
+            (attends === 'all' || mode === attends) &&
+            (!range || (!!on && on >= range[0] && on <= range[1])) &&
+            (!q ||
+              [pid, p.title, a.name, a.email ?? ''].some((x) =>
+                x.toLowerCase().includes(q),
+              ));
+          facets.authors += 1;
+          if (record?.registered) facets.registered += 1;
+          if (pay === 'paid') facets.paid += 1;
+          if (pay === 'waived') facets.waived += 1;
+          if (pay === 'paid' || pay === 'waived') facets.settled += 1;
+          if (record?.participation) facets.forms += 1;
+          if (pay === 'paid' && record?.total != null) {
+            const c = record.currency ?? '';
+            sums.set(c, (sums.get(c) ?? 0) + record.total);
+          }
+          if (match) facets.matching += 1;
+          return {
+            position: a.position,
+            name: a.name,
+            email: a.email ?? '',
+            affiliation: a.affiliation ?? '',
+            country: a.country ?? '',
+            corresponding: a.corresponding,
+            record,
+            match,
+          };
+        });
+      if (authors.some((a) => a.match))
+        kept.push({
+          submissionId: p.id,
+          paperId: pid,
+          paperTitle: p.title,
+          authors,
+        });
+    }
+    for (const r of records)
+      for (const x of taxLines(r.amount ?? 0, r.taxes)) {
+        const key = `${x.name.toLowerCase()}|${x.rate}`;
+        if (seenTax.has(key)) continue;
+        seenTax.add(key);
+        facets.taxes.push({ name: x.name, rate: x.rate });
+      }
+    facets.received = [...sums].map(([currency, total]) => ({
+      currency,
+      total,
+    }));
+    const offset = query.offset ?? 0;
+    return {
+      papers: kept.slice(offset, offset + (query.limit ?? 25)),
+      total: kept.length,
+      facets,
+    };
   }
 
   async create(

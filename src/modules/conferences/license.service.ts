@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
@@ -8,15 +8,18 @@ import {
   conferences,
   licenseRequests,
   profiles,
+  submissions,
   users,
 } from '../../core/database/schema/index.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
+import { pageQueue, type QueueRowsQuery } from '../../core/http/queue-page.js';
 import { NotificationsService } from '../../core/notifications/notifications.service.js';
 import { canManageConference } from '../../core/rbac/access-rules.js';
 import { AccessService } from '../../core/rbac/access.service.js';
 import { ConferenceEmailsService } from './conference-emails.service.js';
 import type {
+  AdminLicensePageResponse,
   AdminLicenseRequestResponse,
   LicenseRequestResponse,
   LicenseStatus,
@@ -313,14 +316,31 @@ export class LicenseService {
     });
   }
 
-  async list(status: LicenseStatus): Promise<AdminLicenseRequestResponse[]> {
+  /** The requests (one state or all, one conference or all), newest first, with what the console shows about the conference. */
+  async list(
+    status: LicenseStatus | 'all',
+    conferenceId?: string,
+  ): Promise<AdminLicenseRequestResponse[]> {
+    const rows = await this.requestRows(status, conferenceId);
+    return this.withPapers(rows);
+  }
+
+  private async requestRows(
+    status: LicenseStatus | 'all',
+    conferenceId?: string,
+    requestId?: string,
+  ): Promise<Omit<AdminLicenseRequestResponse, 'papers'>[]> {
     const rows = await this.database.db
       .select({
         request: licenseRequests,
         slug: conferences.slug,
         acronym: conferences.acronym,
         title: conferences.title,
-        details: conferences.details,
+        /** details.licenseExpiry, the only part of details this list uses. */
+        licenseSet: sql<
+          string | null
+        >`${conferences.details}->>'licenseExpiry'`,
+        endDate: conferences.endDate,
         confCreatedAt: conferences.createdAt,
         firstName: profiles.firstName,
         lastName: profiles.lastName,
@@ -330,24 +350,88 @@ export class LicenseService {
       .innerJoin(conferences, eq(conferences.id, licenseRequests.conferenceId))
       .innerJoin(users, eq(users.id, licenseRequests.requestedBy))
       .leftJoin(profiles, eq(profiles.id, users.id))
-      .where(eq(licenseRequests.status, status))
+      .where(
+        and(
+          status === 'all' ? undefined : eq(licenseRequests.status, status),
+          conferenceId
+            ? eq(licenseRequests.conferenceId, conferenceId)
+            : undefined,
+          requestId ? eq(licenseRequests.id, requestId) : undefined,
+        ),
+      )
       .orderBy(desc(licenseRequests.createdAt));
-    return rows.map((r) => ({
-      ...toResponse(r.request),
-      conferenceId: r.request.conferenceId,
-      conferenceSlug: r.slug,
-      conferenceAcronym: r.acronym,
-      conferenceTitle: r.title,
-      currentExpiry:
-        typeof (r.details as Record<string, unknown>).licenseExpiry === 'string'
-          ? ((r.details as Record<string, unknown>).licenseExpiry as string)
-          : null,
-      requestedByName:
-        [r.firstName, r.lastName].filter(Boolean).join(' ') ||
-        r.email ||
-        'Unknown',
-      requestedByEmail: r.email,
-    }));
+    return rows.map((r) => {
+      const { expiry, onTrial } = licenseExpiryOf({
+        details: r.licenseSet ? { licenseExpiry: r.licenseSet } : {},
+        createdAt: r.confCreatedAt,
+        endDate: r.endDate,
+      });
+      return {
+        ...toResponse(r.request),
+        conferenceId: r.request.conferenceId,
+        conferenceSlug: r.slug,
+        conferenceAcronym: r.acronym,
+        conferenceTitle: r.title,
+        currentExpiry: r.licenseSet ?? null,
+        requestedByName:
+          [r.firstName, r.lastName].filter(Boolean).join(' ') ||
+          r.email ||
+          'Unknown',
+        requestedByEmail: r.email,
+        licenseExpiry: expiry,
+        onTrial,
+      };
+    });
+  }
+
+  /** Submitted papers (drafts not counted) of the requests' conferences. */
+  private async withPapers(
+    rows: Omit<AdminLicenseRequestResponse, 'papers'>[],
+  ): Promise<AdminLicenseRequestResponse[]> {
+    const ids = [...new Set(rows.map((r) => r.conferenceId))];
+    const counts = ids.length
+      ? await this.database.db
+          .select({ conferenceId: submissions.conferenceId, n: count() })
+          .from(submissions)
+          .where(
+            and(
+              inArray(submissions.conferenceId, ids),
+              ne(submissions.status, 'draft'),
+            ),
+          )
+          .groupBy(submissions.conferenceId)
+      : [];
+    const of = new Map(counts.map((c) => [c.conferenceId, Number(c.n)]));
+    return rows.map((r) => ({ ...r, papers: of.get(r.conferenceId) ?? 0 }));
+  }
+
+  /** One request by its id (a link from a bell or the dashboard may point at one that is not on the first page). */
+  async getOne(requestId: string): Promise<AdminLicenseRequestResponse> {
+    const [row] = await this.withPapers(
+      await this.requestRows('all', undefined, requestId),
+    );
+    if (!row) {
+      throw AppException.notFound('The request');
+    }
+    return row;
+  }
+
+  /** One page of License Extensions: tabs, search and sort on the server; the conference's paper count only for the rows of the page. */
+  async listPage(query: QueueRowsQuery): Promise<AdminLicensePageResponse> {
+    const all = await this.requestRows('all');
+    const page = pageQueue(all, query, {
+      isPending: (r) => r.status === 'pending',
+      text: (r) =>
+        `${r.conferenceTitle} ${r.conferenceAcronym} ${r.requestedByName}`,
+      since: (r) => r.createdAt,
+      sorts: {
+        conference: (r) => r.conferenceAcronym.toLowerCase(),
+        chair: (r) => r.requestedByName.toLowerCase(),
+        expires: (r) => r.licenseExpiry,
+        asked: (r) => r.requestedDate,
+      },
+    });
+    return { ...page, rows: await this.withPapers(page.rows) };
   }
 
   /** Approve: the license runs until the date (default: the date asked for). Decline: with a reason. */

@@ -399,6 +399,27 @@ describe('Conferences, CFP and team', () => {
         .get('/admin/deletion-requests?status=pending')
         .expect(200);
       expect(requests.body).toHaveLength(1);
+      // What deleting would hide, and the filter by who asked.
+      expect(requests.body[0].papers).toBe(0);
+      const byAsker = await as(admin.token)
+        .get(`/admin/deletion-requests?requestedBy=${chair.id}`)
+        .expect(200);
+      expect(byAsker.body).toHaveLength(1);
+      const byOther = await as(admin.token)
+        .get(`/admin/deletion-requests?requestedBy=${admin.id}`)
+        .expect(200);
+      expect(byOther.body).toHaveLength(0);
+      // Only the requests about the asked conferences (the Conferences page asks for the rows it shows).
+      const byConference = await as(admin.token)
+        .get(`/admin/deletion-requests?conferenceIds=${id}`)
+        .expect(200);
+      expect(byConference.body).toHaveLength(1);
+      const byOtherConference = await as(admin.token)
+        .get(
+          '/admin/deletion-requests?conferenceIds=00000000-0000-4000-8000-000000000000',
+        )
+        .expect(200);
+      expect(byOtherConference.body).toHaveLength(0);
       await as(admin.token)
         .post(`/admin/deletion-requests/${requests.body[0].id}/decision`, {
           approve: true,

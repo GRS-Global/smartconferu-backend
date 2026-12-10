@@ -133,10 +133,10 @@ export class UsersService {
           .map((m) => m.conferenceId),
       ),
     ];
-    const [authored, assignments, chairPapers] = await Promise.all([
+    const [authored, assignments, chairFigures] = await Promise.all([
       this.users.dashboardAuthorPapers(db, user.id),
       this.users.dashboardAssignments(db, user.id),
-      this.users.dashboardChairPapers(db, chairedIds),
+      this.users.dashboardChairFigures(db, chairedIds),
     ]);
 
     // Roles per conference: member roles count only while active; "author" comes from submissions,
@@ -165,7 +165,7 @@ export class UsersService {
         roles: [...(roles.get(c.conferenceId) ?? [])],
       })),
       authorPapers: authored.filter((p) => shown.has(p.conferenceId)),
-      chairPapers: chairPapers.filter((p) => shown.has(p.conferenceId)),
+      chairFigures: chairFigures.filter((p) => shown.has(p.conferenceId)),
       reviewerAssignments: assignments
         .filter((a) => shown.has(a.conferenceId))
         .map(({ reviewStatus, dueAt, ...a }) => ({

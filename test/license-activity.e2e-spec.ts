@@ -211,6 +211,97 @@ describe('License requests and Activity Logs', () => {
         .expect(200);
     });
 
+    it('pages License Extensions: tabs, search, sort and counts on the server', async () => {
+      const s = await setup();
+      const url = `/conferences/${s.id}/license-request`;
+      // declined, approved, then one waiting
+      const first = await as(s.chair.token)
+        .post(url, { requestedDate: '2099-01-01' })
+        .expect(200);
+      await as(s.admin.token)
+        .post(`/admin/license-requests/${first.body.id}/decision`, {
+          approve: false,
+          reason: 'Not yet.',
+        })
+        .expect(204);
+      const second = await as(s.chair.token)
+        .post(url, { requestedDate: '2099-03-01' })
+        .expect(200);
+      await as(s.admin.token)
+        .post(`/admin/license-requests/${second.body.id}/decision`, {
+          approve: true,
+          newExpiry: '2099-02-15',
+        })
+        .expect(204);
+      await as(s.chair.token)
+        .post(url, { requestedDate: '2099-06-01' })
+        .expect(200);
+
+      const waiting = await as(s.admin.token)
+        .get('/admin/license-requests/rows')
+        .expect(200);
+      expect(waiting.body.counts).toEqual({ pending: 1, resolved: 2, all: 3 });
+      expect(waiting.body.total).toBe(1);
+      expect(waiting.body.rows[0]).toMatchObject({
+        status: 'pending',
+        conferenceAcronym: 'ICX 2027',
+        licenseExpiry: '2099-02-15',
+        onTrial: false,
+        papers: 0,
+      });
+      const resolved = await as(s.admin.token)
+        .get('/admin/license-requests/rows?tab=resolved')
+        .expect(200);
+      expect(resolved.body.total).toBe(2);
+      // Newest decided first by default.
+      expect(resolved.body.rows[0].status).toBe('approved');
+      const all = await as(s.admin.token)
+        .get('/admin/license-requests/rows?tab=all&sort=asked&dir=desc&limit=2')
+        .expect(200);
+      expect(all.body.total).toBe(3);
+      expect(
+        all.body.rows.map((r: { requestedDate: string }) => r.requestedDate),
+      ).toEqual(['2099-06-01', '2099-03-01']);
+      const next = await as(s.admin.token)
+        .get(
+          '/admin/license-requests/rows?tab=all&sort=asked&dir=desc&limit=2&offset=2',
+        )
+        .expect(200);
+      expect(next.body.rows).toHaveLength(1);
+      const found = await as(s.admin.token)
+        .get('/admin/license-requests/rows?tab=all&search=carla')
+        .expect(200);
+      expect(found.body.total).toBe(3);
+      const none = await as(s.admin.token)
+        .get('/admin/license-requests/rows?tab=all&search=zzz')
+        .expect(200);
+      expect(none.body).toMatchObject({ total: 0, rows: [] });
+      expect(none.body.counts.all).toBe(3);
+      await as(s.admin.token)
+        .get('/admin/license-requests/rows?sort=nope')
+        .expect(400);
+      await as(s.admin.token)
+        .get('/admin/license-requests/rows?limit=999')
+        .expect(400);
+      await as(s.chair.token).get('/admin/license-requests/rows').expect(403);
+      // The plain list can take every state at once, and one conference.
+      const everything = await as(s.admin.token)
+        .get(`/admin/license-requests?status=all&conferenceId=${s.id}`)
+        .expect(200);
+      expect(everything.body).toHaveLength(3);
+      // One request by its id.
+      const one = await as(s.admin.token)
+        .get(`/admin/license-requests/${everything.body[0].id}`)
+        .expect(200);
+      expect(one.body).toMatchObject({
+        id: everything.body[0].id,
+        conferenceAcronym: 'ICX 2027',
+      });
+      await as(s.admin.token)
+        .get('/admin/license-requests/00000000-0000-4000-8000-000000000099')
+        .expect(404);
+    });
+
     it('lets the chair take a waiting request back', async () => {
       const s = await setup();
       const url = `/conferences/${s.id}/license-request`;
@@ -278,7 +369,7 @@ describe('License requests and Activity Logs', () => {
       const log = await as(s.chair.token)
         .get(`/conferences/${s.id}/activity`)
         .expect(200);
-      const entries = log.body as Array<{
+      const entries = log.body.entries as Array<{
         action: string;
         module: string;
         description: string;
@@ -329,7 +420,7 @@ describe('License requests and Activity Logs', () => {
       );
       const more = (
         await as(s.chair.token).get(`/conferences/${s.id}/activity`).expect(200)
-      ).body as Array<{ description: string }>;
+      ).body.entries as Array<{ description: string }>;
       const said = more.map((e) => e.description);
       expect(said).toContain('Started review round 2 of ICX-1.');
       expect(said).toContain('Uploaded the conference logo.');
@@ -341,6 +432,45 @@ describe('License requests and Activity Logs', () => {
       await as(s.reviewer.token)
         .get(`/conferences/${s.id}/activity`)
         .expect(403);
+    });
+
+    it('pages the log with a cursor: no entry twice, none left out, null at the end', async () => {
+      const s = await setup();
+      for (let i = 1; i <= 5; i += 1) {
+        await as(s.chair.token)
+          .patch(`/conferences/${s.id}`, { about: `About text number ${i}.` })
+          .expect(200);
+      }
+      const all = (
+        await as(s.chair.token)
+          .get(`/conferences/${s.id}/activity?limit=200`)
+          .expect(200)
+      ).body;
+      expect(all.nextBefore).toBeNull();
+      expect(all.entries.length).toBeGreaterThanOrEqual(5);
+
+      const seen: string[] = [];
+      let before: string | null = null;
+      let pages = 0;
+      do {
+        const page: { entries: { id: string }[]; nextBefore: string | null } = (
+          await as(s.chair.token)
+            .get(
+              `/conferences/${s.id}/activity?limit=2${before ? `&before=${before}` : ''}`,
+            )
+            .expect(200)
+        ).body;
+        expect(page.entries.length).toBeLessThanOrEqual(2);
+        seen.push(...page.entries.map((e) => e.id));
+        before = page.nextBefore;
+        pages += 1;
+      } while (before && pages < 20);
+      expect(before).toBeNull();
+      expect(new Set(seen).size).toBe(seen.length);
+      expect(seen).toEqual(all.entries.map((e: { id: string }) => e.id));
+      await as(s.chair.token)
+        .get(`/conferences/${s.id}/activity?before=abc`)
+        .expect(400);
     });
 
     it("gives a reviewer and an author their own log, and nobody else's", async () => {
@@ -405,7 +535,7 @@ describe('License requests and Activity Logs', () => {
           await as(token)
             .get(`/conferences/${s.id}/my-activity?role=${role}`)
             .expect(200)
-        ).body as Array<{
+        ).body.entries as Array<{
           description: string;
           actorName: string;
           actorRole: string;

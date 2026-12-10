@@ -2,6 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { AuditService } from '../../core/audit/audit.service.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
+import { dayAfter, startOfDay } from '../../core/http/date-range.js';
 import {
   and,
   ne,
@@ -39,12 +40,21 @@ import {
 } from '../../core/database/schema/index.js';
 import { AppException, ErrorCode } from '../../core/errors/app.exception.js';
 import { decodeCursor, keyset, page } from '../../core/http/pagination.js';
+import {
+  defaultPaperDir,
+  reviewHealthOf,
+  sortPapers,
+  type IndexPaper,
+} from './admin-papers.js';
 import { paperId, STAGE_OUTCOMES } from '../submissions/submission.mapper.js';
 import { totalOf, type TaxValue } from '../submissions/payment.js';
 import type {
   ActivityPage,
   MonthlyActivityResponse,
+  AdminPaperPage,
+  AdminPapersQuery,
   AdminPaperResponse,
+  AdminReviewHealthResponse,
   AdminStatsResponse,
   AdminDashboardResponse,
   AdminUserDetailResponse,
@@ -703,6 +713,13 @@ export class AdminService {
       reviewer: isReviewer,
       author: isAuthor,
     } as const;
+    const ago = (days: number) => new Date(Date.now() - days * 86_400_000);
+    const lastSeen = {
+      week: gte(users.lastSignInAt, ago(7)),
+      quiet30: or(isNull(users.lastSignInAt), lt(users.lastSignInAt, ago(30))),
+      quiet90: or(isNull(users.lastSignInAt), lt(users.lastSignInAt, ago(90))),
+      never: isNull(users.lastSignInAt),
+    } as const;
     const state = {
       active: and(
         eq(users.status, 'active'),
@@ -725,6 +742,13 @@ export class AdminService {
             new Date(Date.now() - query.joinedDays * 86_400_000),
           )
         : undefined,
+      query.joinedFrom
+        ? gte(users.createdAt, startOfDay(query.joinedFrom))
+        : undefined,
+      query.joinedTo
+        ? lt(users.createdAt, dayAfter(query.joinedTo))
+        : undefined,
+      query.lastSeen ? lastSeen[query.lastSeen] : undefined,
     ];
   }
 
@@ -967,9 +991,11 @@ export class AdminService {
   }
 
   /** A conference's papers with where each stands in review and who reviews it. */
-  async conferencePapers(conferenceId: string): Promise<AdminPaperResponse[]> {
-    const db = this.database.db;
-    const [conference] = await db
+  /** The conference's acronym and how many reviewers a paper wants. */
+  private async paperContext(
+    conferenceId: string,
+  ): Promise<{ acronym: string; target: number }> {
+    const [conference] = await this.database.db
       .select({
         acronym: conferences.acronym,
         settings: conferences.settings,
@@ -980,12 +1006,157 @@ export class AdminService {
       throw AppException.notFound('The conference');
     }
     const settings = conference.settings as Record<string, unknown>;
-    const target =
-      typeof settings.reviewersPerPaper === 'number' &&
-      settings.reviewersPerPaper > 0
-        ? settings.reviewersPerPaper
-        : DEFAULT_REVIEWERS_PER_PAPER;
+    return {
+      acronym: conference.acronym,
+      target:
+        typeof settings.reviewersPerPaper === 'number' &&
+        settings.reviewersPerPaper > 0
+          ? settings.reviewersPerPaper
+          : DEFAULT_REVIEWERS_PER_PAPER,
+    };
+  }
 
+  /**
+   * Every paper of the conference without its authors and reviewer names: what the page's
+   * figures and the table's sort need. Two plain queries, whatever the number of papers.
+   */
+  private async paperIndex(
+    conferenceId: string,
+  ): Promise<{ acronym: string; target: number; rows: IndexPaper[] }> {
+    const { acronym, target } = await this.paperContext(conferenceId);
+    const db = this.database.db;
+    const papers = await db
+      .select({
+        id: submissions.id,
+        paperNo: submissions.paperNo,
+        status: submissions.status,
+        outcome: submissions.outcome,
+        submittedAt: submissions.submittedAt,
+        decision: decisionTypes.label,
+      })
+      .from(submissions)
+      .leftJoin(decisionTypes, eq(decisionTypes.id, submissions.decisionTypeId))
+      .where(eq(submissions.conferenceId, conferenceId));
+    const assignments = await db
+      .select({
+        submissionId: reviewAssignments.submissionId,
+        status: reviewAssignments.status,
+        dueAt: reviewAssignments.dueAt,
+        reviewStatus: reviews.status,
+        score: reviews.score,
+      })
+      .from(reviewAssignments)
+      .innerJoin(
+        submissions,
+        eq(submissions.id, reviewAssignments.submissionId),
+      )
+      .leftJoin(reviews, eq(reviews.assignmentId, reviewAssignments.id))
+      .where(eq(submissions.conferenceId, conferenceId));
+    const bySubmission = new Map<string, typeof assignments>();
+    for (const a of assignments) {
+      if (a.status === 'declined' || a.status === 'removed') {
+        continue;
+      }
+      const list = bySubmission.get(a.submissionId) ?? [];
+      list.push(a);
+      bySubmission.set(a.submissionId, list);
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const rows = papers.map((p): IndexPaper => {
+      const active = (bySubmission.get(p.id) ?? []).map((a) => ({
+        status: a.status,
+        dueAt: a.dueAt,
+        submitted: a.reviewStatus === 'submitted',
+        score: a.score,
+      }));
+      const scores = active
+        .filter((a) => a.submitted && typeof a.score === 'number')
+        .map((a) => a.score!);
+      return {
+        id: p.id,
+        paperNo: p.paperNo,
+        status: p.status,
+        decision: STAGE_OUTCOMES.includes(p.outcome)
+          ? null
+          : (p.decision ?? p.outcome),
+        submittedAt: p.submittedAt,
+        stage:
+          p.status === 'submitted'
+            ? paperStage(p.outcome, active, target, today)
+            : null,
+        reviewersWanted: target,
+        reviewsIn: scores.length,
+        averageScore:
+          scores.length > 0
+            ? Math.round(
+                (scores.reduce((a, b) => a + b, 0) / scores.length) * 10,
+              ) / 10
+            : null,
+        active,
+      };
+    });
+    return { acronym, target, rows };
+  }
+
+  /** The counts on a conference's page (over every paper). */
+  async paperHealth(conferenceId: string): Promise<AdminReviewHealthResponse> {
+    const { rows } = await this.paperIndex(conferenceId);
+    return reviewHealthOf(rows, new Date().toISOString().slice(0, 10));
+  }
+
+  /** One page of a conference's submitted papers; authors and reviewers are read for these rows only. */
+  async paperPage(
+    conferenceId: string,
+    query: AdminPapersQuery,
+  ): Promise<AdminPaperPage> {
+    const { acronym, target, rows } = await this.paperIndex(conferenceId);
+    const sort = query.sort ?? 'submitted';
+    const matches = sortPapers(
+      rows.filter(
+        (p) => p.stage !== null && (!query.stage || p.stage === query.stage),
+      ),
+      sort,
+      query.dir ?? defaultPaperDir(sort),
+    );
+    const offset = query.offset ?? 0;
+    const ids = matches
+      .slice(offset, offset + (query.limit ?? 50))
+      .map((p) => p.id);
+    const full = await this.hydratePapers(conferenceId, acronym, target, ids);
+    const byId = new Map(full.map((p) => [p.id, p]));
+    return {
+      rows: ids.map((id) => byId.get(id)!),
+      total: matches.length,
+    };
+  }
+
+  /** One paper with its authors and reviewers (the paper page). */
+  async onePaper(
+    conferenceId: string,
+    submissionId: string,
+  ): Promise<AdminPaperResponse> {
+    const { acronym, target } = await this.paperContext(conferenceId);
+    const [paper] = await this.hydratePapers(conferenceId, acronym, target, [
+      submissionId,
+    ]);
+    if (!paper) {
+      throw AppException.notFound('The paper');
+    }
+    return paper;
+  }
+
+  /** The papers with the given ids, with their authors and reviewers. */
+  private async hydratePapers(
+    conferenceId: string,
+    acronym: string,
+    target: number,
+    wanted: string[],
+  ): Promise<AdminPaperResponse[]> {
+    if (wanted.length === 0) {
+      return [];
+    }
+    const db = this.database.db;
+    const conference = { acronym };
     const papers = await db
       .select({
         id: submissions.id,
@@ -1001,7 +1172,12 @@ export class AdminService {
       })
       .from(submissions)
       .leftJoin(decisionTypes, eq(decisionTypes.id, submissions.decisionTypeId))
-      .where(eq(submissions.conferenceId, conferenceId))
+      .where(
+        and(
+          eq(submissions.conferenceId, conferenceId),
+          inArray(submissions.id, wanted),
+        ),
+      )
       .orderBy(asc(submissions.paperNo));
     if (papers.length === 0) {
       return [];

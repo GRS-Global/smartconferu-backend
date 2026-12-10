@@ -230,7 +230,7 @@ describe('Attendance of accepted papers and each author’s payment', () => {
       .get(`/conferences/${s.conferenceId}/activity`)
       .expect(200);
     const entries = (
-      log.body as Array<{
+      log.body.entries as Array<{
         module: string;
         description: string;
         previousValue: string | null;
