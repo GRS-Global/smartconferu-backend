@@ -13,17 +13,30 @@ import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import { LiveEventsService } from '../../core/realtime/live-events.service.js';
 import type {
-  AdminSystemNotice,
+  AdminSystemNoticeResponse,
   NoticeTone,
   ShowSystemNoticeDto,
+  ShowUpdatingScreenDto,
+  SystemNoticeResponse,
   SystemNoticeView,
+  UpdatingScreenView,
 } from './dto/system-notice.dto.js';
 
 type NoticeRow = typeof systemNotice.$inferSelect;
 
 /** Showing right now: switched on, and its hide time (if any) not reached. */
 export const isShowing = (row: NoticeRow, now = new Date()): boolean =>
-  row.active && (!row.hideAt || row.hideAt.getTime() > now.getTime());
+  row.active &&
+  row.message !== '' &&
+  (!row.hideAt || row.hideAt.getTime() > now.getTime());
+
+/** The "System is updating" screen is on: switched on, and its end time not reached. */
+export const isUpdating = (row: NoticeRow, now = new Date()): boolean =>
+  Boolean(
+    row.updatingSince &&
+    row.updatingUntil &&
+    row.updatingUntil.getTime() > now.getTime(),
+  );
 
 const view = (row: NoticeRow): SystemNoticeView => ({
   message: row.message,
@@ -32,12 +45,22 @@ const view = (row: NoticeRow): SystemNoticeView => ({
   updatedAt: row.updatedAt.toISOString(),
 });
 
+const updatingView = (row: NoticeRow | null): UpdatingScreenView | null =>
+  row?.updatingSince && row.updatingUntil && isUpdating(row)
+    ? {
+        since: row.updatingSince.toISOString(),
+        until: row.updatingUntil.toISOString(),
+      }
+    : null;
+
 /**
- * The Super Admin's "System update notice": a message at the top of every screen, to warn people
- * before an update. It only shows when an admin turns it on. Turning it on or off pushes it at once
- * to every open screen (live events, to all streams); a screen opened later reads it from
- * GET /system-notice. (The "System is updating" screen during the restart itself needs nothing
- * here: the app shows it when the server stops, see LiveEventsService.)
+ * The Super Admin's "System update notice" page: two switches on the one row of `system_notice`.
+ * - The notice: a message at the top of every screen, to warn people before an update.
+ * - The "System is updating" screen: over every screen while an update runs (the backend or the
+ *   website), until an admin turns it off or its time runs out.
+ * Each shows only when an admin turns it on. A change is pushed at once to every open screen (live
+ * events, to all streams); a screen opened later reads it from GET /system-notice. (The app also
+ * shows the updating screen by itself when the server can't be reached, see LiveEventsService.)
  */
 @Injectable()
 export class SystemNoticeService {
@@ -48,13 +71,16 @@ export class SystemNoticeService {
   ) {}
 
   /** For everyone, signed in or not. */
-  async current(): Promise<SystemNoticeView | null> {
+  async current(): Promise<SystemNoticeResponse> {
     const row = await this.row(this.database.db);
-    return row && isShowing(row) ? view(row) : null;
+    return {
+      notice: row && isShowing(row) ? view(row) : null,
+      updating: updatingView(row),
+    };
   }
 
-  /** The admin page: the last message, shown or not. */
-  async forAdmin(): Promise<AdminSystemNotice | null> {
+  /** The admin page: the last message, shown or not, and the updating screen. */
+  async forAdmin(): Promise<AdminSystemNoticeResponse> {
     const [found] = await this.database.db
       .select({
         notice: systemNotice,
@@ -67,7 +93,7 @@ export class SystemNoticeService {
       .leftJoin(profiles, eq(profiles.id, systemNotice.updatedBy))
       .where(eq(systemNotice.id, 1));
     if (!found) {
-      return null;
+      return { notice: null, updating: null };
     }
     const name =
       [found.firstName, found.lastName]
@@ -75,17 +101,24 @@ export class SystemNoticeService {
         .join(' ') ||
       found.email ||
       null;
-    return Object.assign(view(found.notice), {
-      active: isShowing(found.notice),
-      updatedByName: name,
-    });
+    return {
+      // Only the updating screen was ever used: there is no message yet.
+      notice:
+        found.notice.message === ''
+          ? null
+          : Object.assign(view(found.notice), {
+              active: isShowing(found.notice),
+              updatedByName: name,
+            }),
+      updating: updatingView(found.notice),
+    };
   }
 
   async show(
     admin: AuthUser,
     dto: ShowSystemNoticeDto,
     client: ClientInfo,
-  ): Promise<AdminSystemNotice> {
+  ): Promise<AdminSystemNoticeResponse> {
     const hideAt = dto.hideAt ? new Date(dto.hideAt) : null;
     if (hideAt && hideAt.getTime() <= Date.now()) {
       throw AppException.validation(
@@ -118,13 +151,13 @@ export class SystemNoticeService {
       );
       this.announceAfter(tx);
     });
-    return (await this.forAdmin())!;
+    return this.forAdmin();
   }
 
   async hide(
     admin: AuthUser,
     client: ClientInfo,
-  ): Promise<AdminSystemNotice | null> {
+  ): Promise<AdminSystemNoticeResponse> {
     await this.database.transaction(async (tx) => {
       const row = await this.row(tx);
       if (!row?.active) {
@@ -149,6 +182,70 @@ export class SystemNoticeService {
     return this.forAdmin();
   }
 
+  /** Turns the "System is updating" screen on for everyone. Already on: same start, new end time. */
+  async startUpdating(
+    admin: AuthUser,
+    dto: ShowUpdatingScreenDto,
+    client: ClientInfo,
+  ): Promise<AdminSystemNoticeResponse> {
+    await this.database.transaction(async (tx) => {
+      const row = await this.row(tx);
+      const now = new Date();
+      const values = {
+        // Already on: it is the same update, so screens that have it open keep it open.
+        updatingSince:
+          row?.updatingSince && isUpdating(row, now) ? row.updatingSince : now,
+        updatingUntil: new Date(now.getTime() + dto.minutes * 60_000),
+      };
+      await tx
+        .insert(systemNotice)
+        .values({ id: 1, message: '', active: false, ...values })
+        .onConflictDoUpdate({ target: systemNotice.id, set: values });
+      await this.audit.record(
+        {
+          action: 'system_notice.updating_on',
+          actorId: admin.id,
+          entityType: 'system_notice',
+          entityId: '1',
+          client,
+          data: { minutes: dto.minutes },
+        },
+        tx,
+      );
+      this.announceAfter(tx);
+    });
+    return this.forAdmin();
+  }
+
+  /** Turns the "System is updating" screen off: every screen shows "We're back". */
+  async stopUpdating(
+    admin: AuthUser,
+    client: ClientInfo,
+  ): Promise<AdminSystemNoticeResponse> {
+    await this.database.transaction(async (tx) => {
+      const row = await this.row(tx);
+      if (!row || !isUpdating(row)) {
+        return; // already off
+      }
+      await tx
+        .update(systemNotice)
+        .set({ updatingSince: null, updatingUntil: null })
+        .where(eq(systemNotice.id, 1));
+      await this.audit.record(
+        {
+          action: 'system_notice.updating_off',
+          actorId: admin.id,
+          entityType: 'system_notice',
+          entityId: '1',
+          client,
+        },
+        tx,
+      );
+      this.announceAfter(tx);
+    });
+    return this.forAdmin();
+  }
+
   private async row(executor: Executor): Promise<NoticeRow | null> {
     const [row] = await executor
       .select()
@@ -157,12 +254,12 @@ export class SystemNoticeService {
     return row ?? null;
   }
 
-  /** Once saved, every open screen gets the notice as it now is (null: hide it). */
+  /** Once saved, every open screen gets both as they now are (null: not shown). */
   private announceAfter(executor: Executor): void {
     this.database.afterCommit(executor, async () => {
       await this.live.broadcast({
         type: 'system-notice',
-        data: { notice: await this.current() },
+        data: Object.assign({}, await this.current()),
       });
     });
   }
