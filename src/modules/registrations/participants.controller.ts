@@ -7,6 +7,7 @@ import {
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Query,
   Patch,
   Post,
   Put,
@@ -37,6 +38,8 @@ import type { UploadedImage } from '../certificates/image-kinds.js';
 import {
   ParticipantResponse,
   RegistrationImportDto,
+  RegistrationRowsQuery,
+  RegistrationRowsResponse,
   RegistrationImportResponse,
   SaveParticipantDto,
 } from './dto/participant.dto.js';
@@ -323,6 +326,20 @@ export class ParticipantsController {
     @ConferenceRef() conferenceId: string,
   ): Promise<ParticipantResponse[]> {
     return this.participants.list(user, conferenceId);
+  }
+
+  @Get('registration-rows')
+  @ApiOperation({
+    summary:
+      'The Registration page one page of papers at a time: accepted papers with their authors and records, filters and the conference figures (chairs)',
+  })
+  @ApiOkResponse({ type: RegistrationRowsResponse })
+  registrationRows(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+    @Query() query: RegistrationRowsQuery,
+  ): Promise<RegistrationRowsResponse> {
+    return this.participants.registrationRows(user, conferenceId, query);
   }
 
   @Post('participants')

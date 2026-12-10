@@ -234,6 +234,38 @@ describe('Frontend connection helpers', () => {
         .expect(200);
       expect(none.body).toEqual([]);
     });
+
+    it('mine=true lists only the papers I am an author of, even for a chair', async () => {
+      const { author, chair, conf, paper } = await setup();
+      const mineAuthor = await as(author.token)
+        .get(`/conferences/${conf.slug}/submissions?mine=true`)
+        .expect(200);
+      expect(mineAuthor.body.map((p: { id: string }) => p.id)).toEqual([
+        paper.id,
+      ]);
+      // the chair did not write it: the whole-conference list is not their My Submissions
+      const all = await as(chair.token)
+        .get(`/conferences/${conf.slug}/submissions`)
+        .expect(200);
+      expect(all.body).toHaveLength(1);
+      const mineChair = await as(chair.token)
+        .get(`/conferences/${conf.slug}/submissions?mine=true`)
+        .expect(200);
+      expect(mineChair.body).toEqual([]);
+      const one = await as(author.token)
+        .get(
+          `/conferences/${conf.slug}/submissions?mine=true&paperNo=${paper.paperNo}`,
+        )
+        .expect(200);
+      expect(one.body).toHaveLength(1);
+      await as(author.token)
+        .get(`/conferences/${conf.slug}/submissions?mine=maybe`)
+        .expect(400);
+      const stranger = await person();
+      await as(stranger.token)
+        .get(`/conferences/${conf.slug}/submissions?mine=true`)
+        .expect(404);
+    });
   });
 
   describe('GET /me/dashboard', () => {
@@ -248,7 +280,16 @@ describe('Frontend connection helpers', () => {
         status: 'active',
       });
       expect(chairView.body.conferences[0].roles).toContain('chair');
-      expect(chairView.body.chairPapers).toHaveLength(1);
+      expect(chairView.body.chairFigures).toEqual([
+        {
+          conferenceId: conf.id,
+          received: 1,
+          accepted: 0,
+          rejected: 0,
+          withdrawn: 0,
+          registered: 0,
+        },
+      ]);
       expect(chairView.body.authorPapers).toEqual([]);
 
       const authorView = await as(author.token)
@@ -264,14 +305,14 @@ describe('Frontend connection helpers', () => {
         }),
       ]);
       // an author never gets the chair's papers
-      expect(authorView.body.chairPapers).toEqual([]);
+      expect(authorView.body.chairFigures).toEqual([]);
 
       const nobody = await person();
       const empty = await as(nobody.token).get('/me/dashboard').expect(200);
       expect(empty.body).toEqual({
         conferences: [],
         authorPapers: [],
-        chairPapers: [],
+        chairFigures: [],
         reviewerAssignments: [],
         invitations: [],
       });

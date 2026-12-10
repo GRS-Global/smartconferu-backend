@@ -378,6 +378,88 @@ describe('Chair papers (paged)', () => {
     void need;
   });
 
+  it('the Dashboard summary: figures and short lists that agree with the paper lists, chairs only', async () => {
+    const d = await get('/conferences/pg-2027/chair-papers/dashboard').expect(
+      200,
+    );
+    const list = await get(
+      '/conferences/pg-2027/chair-papers?facets=true&limit=1',
+    ).expect(200);
+    const rowsAll = await get(
+      '/conferences/pg-2027/chair-papers/review-rows?limit=100',
+    ).expect(200);
+
+    // The same counts the Submissions page shows on its stage cards.
+    expect(d.body.submitted).toBe(list.body.all);
+    for (const [stage, n] of Object.entries(d.body.stageCounts)) {
+      expect(n).toBe(list.body.facets.stages[stage]);
+    }
+    // The committee in figures: the busiest reviewers first, and the spread the page used to work out from every reviewer.
+    const pool = await get('/conferences/pg-2027/members?role=reviewer').expect(
+      200,
+    );
+    expect(d.body.reviewers.total).toBe(pool.body.length);
+    expect(d.body.reviewers.top.length).toBeLessThanOrEqual(6);
+    // Only people on the committee count (the figures follow the pool, as the page did).
+    const onPool = pool.body.map(
+      (m: { userId: string | null; id: string }) =>
+        (d.body.workload[m.userId ? `u:${m.userId}` : `m:${m.id}`]?.assigned ??
+          0) as number,
+    );
+    expect(d.body.reviewers.heaviest).toBe(Math.max(0, ...onPool));
+    expect(d.body.reviewers.withLoad).toBe(
+      onPool.filter((n: number) => n > 0).length,
+    );
+    expect(d.body.reviewers.top[0].assigned).toBe(Math.max(0, ...onPool));
+    // Every reviewer line is a row of Peer Review > Manage > Reviews; finished ones are the reviews in.
+    expect(d.body.expected).toBe(rowsAll.body.all);
+    expect(d.body.reviewsIn).toBe(
+      rowsAll.body.rows.filter((r: { state: string }) => r.state === 'done')
+        .length,
+    );
+    expect(d.body.received).toBe(d.body.reviewsIn);
+    expect(d.body.accepted + d.body.rejected).toBeLessThanOrEqual(
+      d.body.active,
+    );
+    expect(d.body.scoreBuckets).toHaveLength(5);
+    expect(d.body.scoreBuckets.reduce((a: number, b: number) => a + b, 0)).toBe(
+      d.body.scored,
+    );
+    expect(
+      d.body.tally.Accept + d.body.tally['Re-review'] + d.body.tally.Reject,
+    ).toBeLessThanOrEqual(d.body.reviewsIn);
+
+    // Short lists keep to their size, newest update first.
+    expect(d.body.queue.items.length).toBeLessThanOrEqual(6);
+    expect(d.body.queue.items.length).toBeLessThanOrEqual(d.body.queue.total);
+    expect(d.body.borderline.items.length).toBeLessThanOrEqual(5);
+    expect(d.body.recent.length).toBeGreaterThan(0);
+    expect(d.body.recent.length).toBeLessThanOrEqual(5);
+    expect(d.body.recent[0]).toMatchObject({
+      paperId: expect.stringMatching(/^PGX-/),
+      authors: expect.any(Array),
+      statusKey: expect.any(String),
+    });
+    expect(d.body.topics.length).toBeLessThanOrEqual(6);
+    expect(
+      d.body.submittedDays.reduce(
+        (a: number, x: { count: number }) => a + x.count,
+        0,
+      ),
+    ).toBe(d.body.submitted);
+    // Reviewer workload is per reviewer key and adds up to the reviewer lines.
+    expect(
+      Object.values(
+        d.body.workload as Record<string, { assigned: number }>,
+      ).reduce((a, w) => a + w.assigned, 0),
+    ).toBe(d.body.expected);
+
+    await get(
+      '/conferences/pg-2027/chair-papers/dashboard',
+      memberToken,
+    ).expect(403);
+  });
+
   it('Peer Review Manage > Reviews: one row per reviewer, searched, filtered, sorted and paged', async () => {
     const q = (rest: string) =>
       get(`/conferences/pg-2027/chair-papers/review-rows?${rest}`).expect(200);
@@ -514,5 +596,24 @@ describe('Chair papers (paged)', () => {
     ).expect(200);
     expect(res.body.papers).toEqual([]);
     expect(res.body).toHaveProperty('decisionTypes');
+  });
+
+  it('chair-overview can return just one paper, and the id list carries the paper ids', async () => {
+    const list = await get(
+      '/conferences/pg-2027/chair-papers?idsOnly=true',
+    ).expect(200);
+    expect(list.body.labels).toHaveLength(list.body.ids.length);
+    const label = list.body.labels[1] as string;
+    const one = await get(
+      `/conferences/pg-2027/chair-overview?paper=${label}`,
+    ).expect(200);
+    expect(one.body.papers).toHaveLength(1);
+    expect(one.body.papers[0].id).toBe(list.body.ids[1]);
+    expect(one.body.papers[0].paperId).toBe(label);
+    expect(one.body).toHaveProperty('decisionTypes');
+    const none = await get(
+      '/conferences/pg-2027/chair-overview?paper=NOPE-999',
+    ).expect(200);
+    expect(none.body.papers).toEqual([]);
   });
 });

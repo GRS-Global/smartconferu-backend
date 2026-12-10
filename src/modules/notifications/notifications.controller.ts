@@ -23,8 +23,25 @@ import {
   IsBoolean,
   IsOptional,
   IsUUID,
+  Matches,
 } from 'class-validator';
-import { and, desc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import {
+  DAY,
+  DAY_MESSAGE,
+  dayAfter,
+  startOfDay,
+} from '../../core/http/date-range.js';
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  sql,
+} from 'drizzle-orm';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { CurrentUser } from '../../core/auth/auth.decorators.js';
 import { DatabaseService } from '../../core/database/database.service.js';
@@ -55,6 +72,23 @@ export class NotificationsQuery extends PageQuery {
   @Transform(({ value }) => value === true || value === 'true')
   @IsBoolean()
   unread?: boolean;
+
+  @ApiPropertyOptional({
+    example: '2026-12-01',
+    description: 'Only the ones from this day on (YYYY-MM-DD, UTC).',
+  })
+  @IsOptional()
+  @Matches(DAY, { message: DAY_MESSAGE })
+  from?: string;
+
+  @ApiPropertyOptional({
+    example: '2026-12-31',
+    description:
+      'Only the ones up to and including this day (YYYY-MM-DD, UTC).',
+  })
+  @IsOptional()
+  @Matches(DAY, { message: DAY_MESSAGE })
+  to?: string;
 }
 
 export class MarkReadDto {
@@ -115,6 +149,13 @@ export class NotificationResponse {
   @ApiProperty({ format: 'date-time' }) createdAt: string;
 }
 
+/** My unread notifications counted by conference and kind: what the bell inside a conference needs, without reading the notifications. */
+export class UnreadGroupResponse {
+  @ApiProperty({ nullable: true, type: String }) conferenceSlug: string | null;
+  @ApiProperty() kind: string;
+  @ApiProperty() n: number;
+}
+
 export class NotificationPage {
   @ApiProperty({ type: [NotificationResponse] }) data: NotificationResponse[];
   @ApiProperty({ nullable: true, type: String }) nextCursor: string | null;
@@ -172,6 +213,31 @@ export class EmailsQuery {
   @IsOptional()
   @Transform(({ value }) => Number(value))
   limit?: number;
+
+  @ApiPropertyOptional({
+    default: 0,
+    description: 'Emails to skip (the next page of older ones).',
+  })
+  @IsOptional()
+  @Transform(({ value }) => Number(value))
+  offset?: number;
+
+  @ApiPropertyOptional({
+    example: '2026-12-01',
+    description: 'Only the ones from this day on (YYYY-MM-DD, UTC).',
+  })
+  @IsOptional()
+  @Matches(DAY, { message: DAY_MESSAGE })
+  from?: string;
+
+  @ApiPropertyOptional({
+    example: '2026-12-31',
+    description:
+      'Only the ones up to and including this day (YYYY-MM-DD, UTC).',
+  })
+  @IsOptional()
+  @Matches(DAY, { message: DAY_MESSAGE })
+  to?: string;
 }
 
 export class MarkReadResponse {
@@ -183,6 +249,27 @@ export class MarkReadResponse {
 @Injectable()
 export class BellService {
   constructor(private readonly database: DatabaseService) {}
+
+  /** My unread notifications counted by conference and kind (a few rows, however many are unread). */
+  async unreadGroups(user: AuthUser): Promise<UnreadGroupResponse[]> {
+    const rows = await this.database.db
+      .select({
+        slug: conferences.slug,
+        kind: notifications.kind,
+        n: sql<number>`count(*)::int`,
+      })
+      .from(notifications)
+      .leftJoin(conferences, eq(conferences.id, notifications.conferenceId))
+      .where(
+        and(eq(notifications.userId, user.id), isNull(notifications.readAt)),
+      )
+      .groupBy(conferences.slug, notifications.kind);
+    return rows.map((r) => ({
+      conferenceSlug: r.slug,
+      kind: r.kind,
+      n: r.n,
+    }));
+  }
 
   async list(
     user: AuthUser,
@@ -209,6 +296,12 @@ export class BellService {
         and(
           eq(notifications.userId, user.id),
           query.unread ? isNull(notifications.readAt) : undefined,
+          query.from
+            ? gte(notifications.createdAt, startOfDay(query.from))
+            : undefined,
+          query.to
+            ? lt(notifications.createdAt, dayAfter(query.to))
+            : undefined,
           order.where,
         ),
       )
@@ -325,7 +418,12 @@ export class BellService {
   }
 
   /** The emails sent to my own address (the Emails tab), newest first. Only what was sent. */
-  async emails(user: AuthUser, limit: number): Promise<MyEmailResponse[]> {
+  async emails(
+    user: AuthUser,
+    limit: number,
+    offset = 0,
+    range: { from?: string; to?: string } = {},
+  ): Promise<MyEmailResponse[]> {
     const email = await this.myEmail(user);
     if (!email) {
       return [];
@@ -347,9 +445,18 @@ export class BellService {
       .from(emailLog)
       .leftJoin(conferences, eq(conferences.id, emailLog.conferenceId))
       .leftJoin(submissions, eq(submissions.id, emailLog.submissionId))
-      .where(emailsTo(email))
+      .where(
+        and(
+          emailsTo(email),
+          range.from
+            ? gte(emailLog.createdAt, startOfDay(range.from))
+            : undefined,
+          range.to ? lt(emailLog.createdAt, dayAfter(range.to)) : undefined,
+        ),
+      )
       .orderBy(desc(emailLog.createdAt), desc(emailLog.id))
-      .limit(limit);
+      .limit(limit)
+      .offset(offset);
     return rows.map((r) => ({
       id: r.id,
       createdAt: r.createdAt.toISOString(),
@@ -376,6 +483,16 @@ export class BellService {
 @Controller('me/notifications')
 export class NotificationsController {
   constructor(private readonly bell: BellService) {}
+
+  @Get('unread-groups')
+  @ApiOperation({
+    summary:
+      'My unread notifications counted by conference and kind (the bell inside a conference)',
+  })
+  @ApiOkResponse({ type: [UnreadGroupResponse] })
+  unreadGroups(@CurrentUser() user: AuthUser): Promise<UnreadGroupResponse[]> {
+    return this.bell.unreadGroups(user);
+  }
 
   @Get()
   @ApiOperation({ summary: 'My notifications, newest first' })
@@ -431,7 +548,13 @@ export class MyEmailsController {
     @Query() query: EmailsQuery,
   ): Promise<MyEmailResponse[]> {
     const limit = Number.isInteger(query.limit) ? query.limit! : 100;
-    return this.bell.emails(user, Math.min(Math.max(limit, 1), 200));
+    const offset = Number.isInteger(query.offset) ? query.offset! : 0;
+    return this.bell.emails(
+      user,
+      Math.min(Math.max(limit, 1), 200),
+      Math.max(offset, 0),
+      { from: query.from, to: query.to },
+    );
   }
 
   @Post('read')

@@ -163,7 +163,7 @@ describe('Registration links, receipts, participants and import', () => {
       const log = await as(chair.token)
         .get(`/conferences/${conferenceId}/activity`)
         .expect(200);
-      return (log.body as Activity[]).filter(
+      return (log.body.entries as Activity[]).filter(
         (e) => !module || e.module === module,
       );
     };
@@ -549,6 +549,93 @@ describe('Registration links, receipts, participants and import', () => {
       expect(withReceipt.body.receipt.fileName).toBe('ben.pdf');
       await as(s.chair.token).get(receipt).expect(200);
       await as(s.chair.token).delete(receipt).expect(200);
+    });
+  });
+
+  describe('registration rows', () => {
+    it('pages the accepted papers with their authors, filters them and counts the whole conference', async () => {
+      const s = await setup();
+      const rows = (query = '') =>
+        as(s.chair.token).get(
+          `/conferences/${s.conferenceId}/registration-rows${query}`,
+        );
+      // Ada has paid on paper 1; Ben has no record; paper 3 is not accepted, so it is not listed.
+      await as(s.chair.token)
+        .post(
+          `/conferences/${s.conferenceId}/participants`,
+          adaPaid(s.first, s.author.email),
+        )
+        .expect(201);
+
+      const all = await rows().expect(200);
+      expect(all.body.total).toBe(2);
+      expect(
+        all.body.papers.map((p: { paperId: string }) => p.paperId),
+      ).toEqual(['ICX-1', 'ICX-2']);
+      expect(all.body.papers[0].authors).toHaveLength(2);
+      expect(all.body.papers[0].authors[0]).toMatchObject({
+        name: 'Ada Author',
+        corresponding: true,
+        record: { payment: 'paid', receiptNo: 1 },
+        match: true,
+      });
+      expect(all.body.papers[0].authors[1].record).toBeNull();
+      expect(all.body.facets).toMatchObject({
+        authors: 4,
+        registered: 1,
+        paid: 1,
+        waived: 0,
+        settled: 1,
+        matching: 4,
+        received: [{ currency: 'EUR', total: 250 }],
+      });
+
+      // Paging by paper.
+      const page2 = await rows('?limit=1&offset=1').expect(200);
+      expect(page2.body.total).toBe(2);
+      expect(
+        page2.body.papers.map((p: { paperId: string }) => p.paperId),
+      ).toEqual(['ICX-2']);
+
+      // Payment filter: a missing record counts as Not paid; the whole paper still comes with its authors.
+      const paid = await rows('?payment=paid').expect(200);
+      expect(paid.body.total).toBe(1);
+      expect(paid.body.facets.matching).toBe(1);
+      expect(
+        paid.body.papers[0].authors.map((a: { match: boolean }) => a.match),
+      ).toEqual([true, false]);
+      const notPaid = await rows('?payment=not_paid').expect(200);
+      expect(notPaid.body.total).toBe(2);
+      expect(notPaid.body.facets.matching).toBe(3);
+      const unregistered = await rows('?payment=unregistered').expect(200);
+      expect(unregistered.body.facets.matching).toBe(3);
+
+      // Attendance, date and search.
+      expect(
+        (await rows('?attends=physical').expect(200)).body.facets.matching,
+      ).toBe(1);
+      expect(
+        (await rows('?attends=unknown').expect(200)).body.facets.matching,
+      ).toBe(3);
+      expect((await rows('?q=ben.second').expect(200)).body.total).toBe(2);
+      expect((await rows('?q=protein').expect(200)).body.total).toBe(1);
+      expect((await rows('?q=ICX-2').expect(200)).body.total).toBe(1);
+      expect((await rows('?q=nobody-here').expect(200)).body.total).toBe(0);
+      const today = new Date().toISOString().slice(0, 10);
+      expect(
+        (await rows(`?from=${today}&to=${today}`).expect(200)).body.total,
+      ).toBe(1);
+      expect(
+        (await rows('?from=2001-01-01&to=2001-01-02').expect(200)).body.total,
+      ).toBe(0);
+
+      // Bad input and chairs only.
+      await rows('?limit=0').expect(400);
+      await rows('?payment=maybe').expect(400);
+      await rows('?from=yesterday').expect(400);
+      await as(s.author.token)
+        .get(`/conferences/${s.conferenceId}/registration-rows`)
+        .expect(403);
     });
   });
 

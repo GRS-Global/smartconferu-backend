@@ -167,7 +167,7 @@ describe('Receipts, registration settings and the participation form', () => {
       const log = await as(chair.token)
         .get(`/conferences/${conferenceId}/activity`)
         .expect(200);
-      return log.body as Activity[];
+      return log.body.entries as Activity[];
     };
     return {
       chair,

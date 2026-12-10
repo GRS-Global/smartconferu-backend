@@ -50,16 +50,20 @@ export class DashboardAuthorPaperResponse {
   notifiedOutcome: string | null;
 }
 
-/** A paper of a conference the user chairs (the chair's own, un-notified decision included). */
-export class DashboardChairPaperResponse {
-  @ApiProperty({ format: 'uuid' }) submissionId: string;
+/**
+ * The papers of a conference the user chairs, counted (the chair's own, un-notified decisions included).
+ * Counts, not one line per paper: a big conference has thousands.
+ */
+export class DashboardChairFiguresResponse {
   @ApiProperty({ format: 'uuid' }) conferenceId: string;
-  @ApiProperty({ enum: ['draft', 'submitted', 'withdrawn'] }) status: string;
-  @ApiProperty({
-    description:
-      'upload_pending | no_decision | plagiarism_clear | revise | waitlist | accept | registered | reject',
-  })
-  outcome: string;
+  @ApiProperty({ description: 'Submitted papers, withdrawn ones included.' })
+  received: number;
+  @ApiProperty({ description: 'Accepted or registered, not withdrawn.' })
+  accepted: number;
+  @ApiProperty({ description: 'Rejected, not withdrawn.' }) rejected: number;
+  @ApiProperty() withdrawn: number;
+  @ApiProperty({ description: 'Registered, not withdrawn.' })
+  registered: number;
 }
 
 /** A paper assigned to the user as reviewer. */
@@ -102,8 +106,8 @@ export class DashboardResponse {
   conferences: DashboardConferenceResponse[];
   @ApiProperty({ type: [DashboardAuthorPaperResponse] })
   authorPapers: DashboardAuthorPaperResponse[];
-  @ApiProperty({ type: [DashboardChairPaperResponse] })
-  chairPapers: DashboardChairPaperResponse[];
+  @ApiProperty({ type: [DashboardChairFiguresResponse] })
+  chairFigures: DashboardChairFiguresResponse[];
   @ApiProperty({ type: [DashboardReviewAssignmentResponse] })
   reviewerAssignments: DashboardReviewAssignmentResponse[];
   @ApiProperty({ type: [DashboardInvitationResponse] })

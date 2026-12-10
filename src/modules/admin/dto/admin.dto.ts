@@ -12,7 +12,11 @@ import {
   MinLength,
   Min,
 } from 'class-validator';
+import { DAY, DAY_MESSAGE } from '../../../core/http/date-range.js';
 import { PageQuery } from '../../../core/http/pagination.js';
+import { PAPER_SORTS, PAPER_STAGES } from '../admin-papers.js';
+
+export const USER_SEEN = ['week', 'quiet30', 'quiet90', 'never'] as const;
 
 export class UsersQuery extends PageQuery {
   @ApiPropertyOptional({
@@ -53,6 +57,33 @@ export class UsersQuery extends PageQuery {
   @Min(1)
   @Max(366)
   joinedDays?: number;
+
+  @ApiPropertyOptional({
+    example: '2026-12-01',
+    description:
+      'Only people who joined on or after this day (YYYY-MM-DD, UTC).',
+  })
+  @IsOptional()
+  @Matches(DAY, { message: DAY_MESSAGE })
+  joinedFrom?: string;
+
+  @ApiPropertyOptional({
+    example: '2026-12-31',
+    description:
+      'Only people who joined on or before this day (YYYY-MM-DD, UTC).',
+  })
+  @IsOptional()
+  @Matches(DAY, { message: DAY_MESSAGE })
+  joinedTo?: string;
+
+  @ApiPropertyOptional({
+    enum: USER_SEEN,
+    description:
+      'When they last signed in: week = in the last 7 days; quiet30 / quiet90 = not for 30 / 90 days (or never); never = never signed in.',
+  })
+  @IsOptional()
+  @IsIn(USER_SEEN)
+  lastSeen?: (typeof USER_SEEN)[number];
 }
 
 export class ActivityQuery {
@@ -343,6 +374,100 @@ export class AdminPaperResponse {
   @ApiProperty({ type: [AdminPaperReviewer] }) reviewers: AdminPaperReviewer[];
   @ApiProperty({ format: 'date-time' }) submittedAt: string;
   @ApiProperty({ format: 'date-time' }) updatedAt: string;
+}
+
+/** One page of a conference's papers on the console (the conference page's table). */
+export class AdminPapersQuery {
+  @ApiPropertyOptional({
+    enum: PAPER_STAGES,
+    description: 'Only papers at this review stage.',
+  })
+  @IsOptional()
+  @IsIn(PAPER_STAGES)
+  stage?: (typeof PAPER_STAGES)[number];
+
+  @ApiPropertyOptional({
+    enum: PAPER_SORTS,
+    description: 'Default submitted (newest first).',
+  })
+  @IsOptional()
+  @IsIn(PAPER_SORTS)
+  sort?: (typeof PAPER_SORTS)[number];
+
+  @ApiPropertyOptional({ enum: ['asc', 'desc'] })
+  @IsOptional()
+  @IsIn(['asc', 'desc'])
+  dir?: 'asc' | 'desc';
+
+  @ApiPropertyOptional({ description: 'Default 50, at most 200.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
+
+  @ApiPropertyOptional({ description: 'Rows to skip. Default 0.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  offset?: number;
+}
+
+export class AdminPaperPage {
+  @ApiProperty({ type: [AdminPaperResponse] }) rows: AdminPaperResponse[];
+  @ApiProperty({
+    description: 'Submitted papers matching the stage (all pages).',
+  })
+  total: number;
+}
+
+class AdminStageCounts {
+  @ApiProperty() upload: number;
+  @ApiProperty() screening: number;
+  @ApiProperty() needs_reviewers: number;
+  @ApiProperty() awaiting_response: number;
+  @ApiProperty() in_review: number;
+  @ApiProperty() overdue: number;
+  @ApiProperty() ready: number;
+  @ApiProperty() decided: number;
+}
+
+/** The counts on a conference's page: papers by stage, reviewer coverage, late reviews. Over every paper. */
+export class AdminReviewHealthResponse {
+  @ApiProperty({
+    description:
+      'Submitted papers (drafts and withdrawn left out of the stages).',
+  })
+  papers: number;
+  @ApiProperty() drafts: number;
+  @ApiProperty() withdrawn: number;
+  @ApiProperty({ type: AdminStageCounts }) byStage: AdminStageCounts;
+  @ApiProperty({
+    description: 'Papers in review that have all the reviewers wanted.',
+  })
+  fullyAssigned: number;
+  @ApiProperty({
+    description:
+      'Papers that can have reviewers now (not waiting for upload or the plagiarism check, not decided).',
+  })
+  reviewable: number;
+  @ApiProperty({ description: 'Reviewers wanted per paper.' }) target: number;
+  @ApiProperty() overdueReviews: number;
+  @ApiProperty({
+    description: 'Assignments the reviewer has not accepted yet.',
+  })
+  unanswered: number;
+  @ApiProperty() reviewsIn: number;
+  @ApiProperty() reviewsExpected: number;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    format: 'date',
+    description: 'The earliest due date among reviews still open.',
+  })
+  reviewDue: string | null;
 }
 
 export class AdminSessionResponse {

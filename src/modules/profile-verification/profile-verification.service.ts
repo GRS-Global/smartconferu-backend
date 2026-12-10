@@ -1,5 +1,18 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  ilike,
+  inArray,
+  lt,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
+import { dayAfter, startOfDay } from '../../core/http/date-range.js';
 import { AuditService } from '../../core/audit/audit.service.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
@@ -23,7 +36,9 @@ import type {
   MyVerificationResponse,
   RejectVerificationDto,
   RequestVerificationDto,
+  VerificationPageResponse,
   VerificationResponse,
+  VerificationRowsQuery,
 } from './dto/profile-verification.dto.js';
 
 const record = (v: unknown): Record<string, unknown> =>
@@ -180,8 +195,128 @@ export class ProfileVerificationService {
 
   // Super Admin -----------------------------------------------------------------------------------
 
+  /** One page of the queue: tab, search, sort and counts are worked out in the database. */
+  async page(q: VerificationRowsQuery): Promise<VerificationPageResponse> {
+    const tab = q.tab ?? 'pending';
+    const sortKey = q.sort ?? 'waiting';
+    const sorts: Record<string, SQL | undefined> = {
+      waiting: undefined,
+      name: sql`lower(coalesce(${profiles.firstName}, '') || ' ' || coalesce(${profiles.lastName}, ''))`,
+      affiliation: sql`lower(coalesce(${profiles.affiliation}, ''))`,
+      since: sql`${profileVerifications.createdAt}`,
+    };
+    if (!(sortKey in sorts)) {
+      throw AppException.validation(`Unknown sort "${sortKey}".`);
+    }
+    const pendingOnly = eq(profileVerifications.status, 'pending');
+    const resolvedOnly = inArray(profileVerifications.status, [
+      'approved',
+      'rejected',
+    ]);
+    const needle = (q.search ?? '').replace(/[%_\\]/g, (m) => `\\${m}`);
+    const search = needle
+      ? or(
+          ilike(profiles.firstName, `%${needle}%`),
+          ilike(profiles.lastName, `%${needle}%`),
+          sql`(coalesce(${profiles.firstName}, '') || ' ' || coalesce(${profiles.lastName}, '')) ilike ${`%${needle}%`}`,
+          ilike(users.email, `%${needle}%`),
+          ilike(profiles.affiliation, `%${needle}%`),
+        )
+      : undefined;
+    // The day it was asked (the tab counts ignore the dates, like the search).
+    const asked = and(
+      q.from
+        ? gte(profileVerifications.createdAt, startOfDay(q.from))
+        : undefined,
+      q.to ? lt(profileVerifications.createdAt, dayAfter(q.to)) : undefined,
+    );
+    const tabWhere =
+      tab === 'pending'
+        ? pendingOnly
+        : tab === 'resolved'
+          ? resolvedOnly
+          : or(pendingOnly, resolvedOnly);
+    const countRows = async (where: SQL | undefined) => {
+      const [r] = await this.database.db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(profileVerifications)
+        .innerJoin(users, eq(users.id, profileVerifications.userId))
+        .leftJoin(profiles, eq(profiles.id, profileVerifications.userId))
+        .where(where);
+      return r?.n ?? 0;
+    };
+    const [pending, resolved, total] = await Promise.all([
+      countRows(pendingOnly),
+      countRows(resolvedOnly),
+      countRows(and(tabWhere, search, asked)),
+    ]);
+    const dir = q.dir === 'desc' ? desc : asc;
+    const order =
+      sortKey === 'waiting' && !q.dir
+        ? tab === 'pending'
+          ? [asc(profileVerifications.createdAt)]
+          : tab === 'resolved'
+            ? [desc(profileVerifications.resolvedAt)]
+            : [
+                sql`(${profileVerifications.status} = 'pending') desc`,
+                sql`case when ${profileVerifications.status} = 'pending' then ${profileVerifications.createdAt} end asc`,
+                desc(profileVerifications.resolvedAt),
+              ]
+        : [
+            dir(
+              sortKey === 'waiting'
+                ? sql`coalesce(${profileVerifications.resolvedAt}, ${profileVerifications.createdAt})`
+                : (sorts[sortKey] as SQL),
+            ),
+            asc(profileVerifications.createdAt),
+          ];
+    const rows = await this.selectRows(
+      and(tabWhere, search, asked),
+      order,
+      q.limit ?? 50,
+      q.offset ?? 0,
+    );
+    return {
+      rows,
+      total,
+      counts: { pending, resolved, all: pending + resolved },
+    };
+  }
+
+  /** One request (a Super Admin opening it from a link). */
+  async one(id: string): Promise<VerificationResponse> {
+    const [row] = await this.selectRows(
+      eq(profileVerifications.id, id),
+      [asc(profileVerifications.createdAt)],
+      1,
+      0,
+    );
+    if (!row) throw AppException.notFound('That request');
+    return row;
+  }
+
   async list(status: 'pending' | 'resolved'): Promise<VerificationResponse[]> {
-    const rows = await this.database.db
+    return this.selectRows(
+      status === 'pending'
+        ? eq(profileVerifications.status, 'pending')
+        : inArray(profileVerifications.status, ['approved', 'rejected']),
+      [
+        status === 'pending'
+          ? asc(profileVerifications.createdAt)
+          : desc(profileVerifications.resolvedAt),
+      ],
+      undefined,
+      0,
+    );
+  }
+
+  private async selectRows(
+    where: SQL | undefined,
+    order: SQL[],
+    limit: number | undefined,
+    offset: number,
+  ): Promise<VerificationResponse[]> {
+    const query = this.database.db
       .select({
         v: profileVerifications,
         firstName: profiles.firstName,
@@ -201,16 +336,12 @@ export class ProfileVerificationService {
         profileDetails,
         eq(profileDetails.userId, profileVerifications.userId),
       )
-      .where(
-        status === 'pending'
-          ? eq(profileVerifications.status, 'pending')
-          : inArray(profileVerifications.status, ['approved', 'rejected']),
-      )
-      .orderBy(
-        status === 'pending'
-          ? asc(profileVerifications.createdAt)
-          : desc(profileVerifications.resolvedAt),
-      );
+      .where(where)
+      .orderBy(...order)
+      .$dynamic();
+    const rows = await (limit === undefined
+      ? query
+      : query.limit(limit).offset(offset));
     return rows.map((r) => {
       const details = record(r.details);
       const pro = record(record(details.emails).professional);

@@ -27,8 +27,11 @@ import {
   AdminEmailLogQuery,
   ConferenceTemplatesResponse,
   CustomEmailQueuedResponse,
+  EmailAudiencesQuery,
+  EmailAudiencesResponse,
   EmailLogPage,
   EmailLogQuery,
+  SentEmailGroupResponse,
   PlatformTemplateResponse,
   SendCustomEmailDto,
   TEMPLATE_KEY,
@@ -119,6 +122,33 @@ export class ConferenceEmailsController {
     @Query() query: EmailLogQuery,
   ): Promise<EmailLogPage> {
     return this.comms.conferenceLog(user, conferenceId, query);
+  }
+
+  @Get('email-audiences')
+  @ApiOperation({
+    summary:
+      'People in each Send Email audience, and in the chosen ones together (chairs)',
+  })
+  @ApiOkResponse({ type: EmailAudiencesResponse })
+  audiences(
+    @CurrentUser() user: AuthUser,
+    @ConferenceId() conferenceId: string,
+    @Query() query: EmailAudiencesQuery,
+  ): Promise<EmailAudiencesResponse> {
+    return this.comms.audienceCounts(user, conferenceId, query.audiences ?? []);
+  }
+
+  @Get('email-log/sent')
+  @ApiOperation({
+    summary:
+      'The emails the chair sent from Email Communication, grouped by subject and minute (chairs)',
+  })
+  @ApiOkResponse({ type: [SentEmailGroupResponse] })
+  sent(
+    @CurrentUser() user: AuthUser,
+    @ConferenceId() conferenceId: string,
+  ): Promise<SentEmailGroupResponse[]> {
+    return this.comms.sentGroups(user, conferenceId);
   }
 
   @Post('emails')

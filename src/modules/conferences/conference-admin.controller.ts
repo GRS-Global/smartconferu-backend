@@ -17,18 +17,32 @@ import {
   ApiPropertyOptional,
   ApiTags,
 } from '@nestjs/swagger';
-import { IsIn, IsOptional } from 'class-validator';
+import { Transform } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsIn,
+  IsOptional,
+  IsUUID,
+} from 'class-validator';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { CurrentUser } from '../../core/auth/auth.decorators.js';
 import { Client, type ClientInfo } from '../../core/http/client-info.js';
 import { ConferenceRef } from '../../core/http/conference-ref.pipe.js';
+import { QueueRowsQuery } from '../../core/http/queue-page.js';
 import { StepUp } from '../../core/rbac/step-up.guard.js';
 import { SuperAdminOnly } from '../../core/rbac/super-admin.guard.js';
 import { ConferenceAdminService } from './conference-admin.service.js';
 import { LicenseService } from './license.service.js';
 import {
+  AdminCfpPageResponse,
   AdminCfpResponse,
+  AdminConferenceOverviewResponse,
+  AdminConferencePageQuery,
+  AdminConferencePageResponse,
   AdminConferenceRow,
+  AdminRequestPageResponse,
+  PendingItemsResponse,
   ConferenceStatusQuery,
   AskInfoDto,
   DecisionDto,
@@ -44,6 +58,27 @@ class DeletionRequestQuery {
   @IsOptional()
   @IsIn(DELETION_STATUSES)
   status?: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'Only the requests this person made.',
+  })
+  @IsOptional()
+  @IsUUID()
+  requestedBy?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Comma-separated conference ids (at most 100): only the requests about these conferences.',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.split(',').filter(Boolean) : value,
+  )
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID('all', { each: true })
+  conferenceIds?: string[];
 }
 
 const CFP_STATES = [
@@ -94,6 +129,35 @@ export class ConferenceAdminController {
   @ApiOkResponse({ type: [AdminConferenceRow] })
   list(@Query() query: ConferenceStatusQuery): Promise<AdminConferenceRow[]> {
     return this.admin.list(query.status);
+  }
+
+  @Get('conference-rows')
+  @ApiOperation({
+    summary:
+      'One page of the Conferences list: filters, sort, the counts for the tiles and the countries',
+  })
+  @ApiOkResponse({ type: AdminConferencePageResponse })
+  listPage(
+    @Query() query: AdminConferencePageQuery,
+  ): Promise<AdminConferencePageResponse> {
+    return this.admin.listPage(query);
+  }
+
+  @Get('conference-overview')
+  @ApiOperation({
+    summary:
+      'The dashboard’s conference figures: live, trial, waiting, stages, licenses ending first',
+  })
+  @ApiOkResponse({ type: AdminConferenceOverviewResponse })
+  overview(): Promise<AdminConferenceOverviewResponse> {
+    return this.admin.overview();
+  }
+
+  @Get('conferences/:conferenceId')
+  @ApiOperation({ summary: 'One conference as the console shows it' })
+  @ApiOkResponse({ type: AdminConferenceRow })
+  one(@ConferenceRef() conferenceId: string): Promise<AdminConferenceRow> {
+    return this.admin.getRow(conferenceId);
   }
 
   @Get('decision-emails')
@@ -184,6 +248,38 @@ export class ConferenceAdminController {
     return this.admin.askForInfo(user, conferenceId, dto.message, client);
   }
 
+  @Get('pending-items')
+  @ApiOperation({
+    summary:
+      'What waits for a decision (conference requests, Calls for Papers in review), slim: the 500 oldest of each, oldest first',
+  })
+  @ApiOkResponse({ type: PendingItemsResponse })
+  pendingItems(): Promise<PendingItemsResponse> {
+    return this.admin.pendingItems();
+  }
+
+  @Get('request-rows')
+  @ApiOperation({
+    summary:
+      'One page of Conference Requests: tab (pending / resolved / all), search, sort (conference, by, dates, location, papers, waiting), limit / offset, tab counts',
+  })
+  @ApiOkResponse({ type: AdminRequestPageResponse })
+  requestRows(
+    @Query() query: QueueRowsQuery,
+  ): Promise<AdminRequestPageResponse> {
+    return this.admin.requestPage(query);
+  }
+
+  @Get('cfp-rows')
+  @ApiOperation({
+    summary:
+      'One page of CFP Page Review: tab (pending / resolved / all), search, sort (page, chair, deadline, checks, waiting), limit / offset, tab counts',
+  })
+  @ApiOkResponse({ type: AdminCfpPageResponse })
+  cfpRows(@Query() query: QueueRowsQuery): Promise<AdminCfpPageResponse> {
+    return this.admin.cfpPage(query);
+  }
+
   @Get('cfps')
   @ApiOperation({
     summary:
@@ -234,7 +330,11 @@ export class ConferenceAdminController {
   listDeletionRequests(
     @Query() query: DeletionRequestQuery,
   ): Promise<DeletionRequestResponse[]> {
-    return this.admin.listDeletionRequests(query.status);
+    return this.admin.listDeletionRequests(
+      query.status,
+      query.requestedBy,
+      query.conferenceIds,
+    );
   }
 
   @Post('deletion-requests/:requestId/decision')

@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
@@ -139,6 +139,9 @@ export function wantedFromDetails(details: Json): Wanted[] {
  * one ("Pending review"); the Super Admin approves it into the master data (every member who typed
  * that name gets it linked, and a notification) or rejects it with a reason.
  */
+/** How many answered requests the Answered list shows (the newest). */
+const ANSWERED_LIMIT = 500;
+
 @Injectable()
 export class ProfileRequestsService {
   constructor(
@@ -182,12 +185,15 @@ export class ProfileRequestsService {
     }
   }
 
-  /** The queue: people who typed the same name are one item. */
+  /**
+   * The queue: people who typed the same name are one item. What is waiting is all listed; what was
+   * answered is the newest 500 requests (the history only grows).
+   */
   async list(
     status: 'pending' | 'resolved',
     kind?: Kind,
   ): Promise<ProfileRequestResponse[]> {
-    const rows = await this.database.db
+    const found = await this.database.db
       .select({
         id: profileRequests.id,
         kind: profileRequests.kind,
@@ -216,7 +222,24 @@ export class ProfileRequestsService {
           kind ? eq(profileRequests.kind, kind) : undefined,
         ),
       )
-      .orderBy(asc(profileRequests.createdAt));
+      .orderBy(
+        ...(status === 'pending'
+          ? [asc(profileRequests.createdAt)]
+          : [
+              desc(
+                sql`coalesce(${profileRequests.resolvedAt}, ${profileRequests.createdAt})`,
+              ),
+              desc(profileRequests.createdAt),
+            ]),
+      )
+      .limit(status === 'pending' ? 100_000 : ANSWERED_LIMIT);
+    // Oldest first, as the waiting list is.
+    const rows =
+      status === 'pending'
+        ? found
+        : [...found].sort(
+            (a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
+          );
     const groups = new Map<string, ProfileRequestResponse>();
     const keyOfGroup = new Map<string, string>();
     for (const r of rows) {

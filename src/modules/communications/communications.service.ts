@@ -37,16 +37,19 @@ import { AccessService } from '../../core/rbac/access.service.js';
 import { paperId } from '../submissions/submission.mapper.js';
 import { SubmissionsRepository } from '../submissions/submissions.repository.js';
 import {
+  AUDIENCES,
   type Audience,
   type ConferenceTemplatesResponse,
   CUSTOM_KEY,
   CUSTOM_PREFIX,
   type CustomEmailQueuedResponse,
+  type EmailAudiencesResponse,
   type EmailLogEntry,
   type EmailLogPage,
   type EmailLogQuery,
   type PlatformTemplateResponse,
   type SendCustomEmailDto,
+  type SentEmailGroupResponse,
   type UpdateConferenceTemplateDto,
   type UpdatePlatformTemplateDto,
 } from './dto/communications.dto.js';
@@ -343,6 +346,127 @@ export class CommunicationsService {
   }
 
   // Email Logs ----------------------------------------------------------------------------------
+
+  /**
+   * The people in each Send Email audience (and in the asked ones together): what the Email page shows, worked out here
+   * so the browser does not read every paper. Keep the rules in step with `sendCustom`.
+   */
+  async audienceCounts(
+    user: AuthUser,
+    conferenceId: string,
+    asked: Audience[],
+  ): Promise<EmailAudiencesResponse> {
+    const db = this.database.db;
+    await this.requireChair(user, conferenceId, db);
+    const papers = await db
+      .select({
+        id: submissions.id,
+        notifiedOutcome: submissions.notifiedOutcome,
+      })
+      .from(submissions)
+      .where(
+        and(
+          eq(submissions.conferenceId, conferenceId),
+          eq(submissions.status, 'submitted'),
+        ),
+      );
+    const authors = papers.length
+      ? await db
+          .select({
+            submissionId: submissionAuthors.submissionId,
+            email: submissionAuthors.email,
+            corresponding: submissionAuthors.isCorresponding,
+          })
+          .from(submissionAuthors)
+          .where(
+            inArray(
+              submissionAuthors.submissionId,
+              papers.map((p) => p.id),
+            ),
+          )
+      : [];
+    const told = new Map(papers.map((p) => [p.id, p.notifiedOutcome]));
+    const sets: Record<Audience, Set<string>> = {
+      all_authors: new Set(),
+      corresponding_authors: new Set(),
+      accepted_authors: new Set(),
+      under_review_authors: new Set(),
+      reviewers: new Set(),
+    };
+    for (const a of authors) {
+      const address = a.email?.trim() ?? '';
+      if (!VALID_EMAIL.test(address)) continue;
+      const key = address.toLowerCase();
+      const t = told.get(a.submissionId) ?? null;
+      sets.all_authors.add(key);
+      if (a.corresponding) sets.corresponding_authors.add(key);
+      if (t !== null && TOLD_ACCEPTED.includes(t))
+        sets.accepted_authors.add(key);
+      if (t === null || !TOLD_FINAL.includes(t))
+        sets.under_review_authors.add(key);
+    }
+    const reviewers = await db
+      .select({ userId: conferenceMembers.userId })
+      .from(conferenceMembers)
+      .where(
+        and(
+          eq(conferenceMembers.conferenceId, conferenceId),
+          eq(conferenceMembers.role, 'reviewer'),
+          eq(conferenceMembers.status, 'active'),
+        ),
+      );
+    const found = await this.recipients.people(
+      db,
+      reviewers.flatMap((r) => (r.userId ? [r.userId] : [])),
+    );
+    for (const p of found.values()) {
+      if (VALID_EMAIL.test(p.email.trim())) {
+        sets.reviewers.add(p.email.trim().toLowerCase());
+      }
+    }
+    const together = new Set<string>();
+    for (const key of asked) {
+      for (const e of sets[key]) together.add(e);
+    }
+    return {
+      counts: Object.fromEntries(AUDIENCES.map((key) => [key, sets[key].size])),
+      total: together.size,
+    };
+  }
+
+  /** The emails the chair sent from Email Communication, grouped by subject and the minute they went out, newest first (the 50 latest). */
+  async sentGroups(
+    user: AuthUser,
+    conferenceId: string,
+  ): Promise<SentEmailGroupResponse[]> {
+    await this.requireChair(user, conferenceId, this.database.db);
+    const minute = sql`date_trunc('minute', ${emailLog.createdAt})`;
+    const rows = await this.database.db
+      .select({
+        subject: emailLog.subject,
+        at: sql<Date>`${minute}`.as('at'),
+        people: sql<number>`count(*)::int`,
+        failed: sql<number>`(count(*) filter (where ${emailLog.status} = 'failed'))::int`,
+        template: sql<string>`max(coalesce(${emailLog.templateLabel}, ${emailLog.templateKey}))`,
+      })
+      .from(emailLog)
+      .where(
+        and(
+          eq(emailLog.conferenceId, conferenceId),
+          eq(emailLog.event, 'custom_email'),
+        ),
+      )
+      .groupBy(emailLog.subject, minute)
+      .orderBy(sql`2 desc`)
+      .limit(50);
+    return rows.map((r) => ({
+      subject: r.subject,
+      at: new Date(r.at).toISOString(),
+      people: r.people,
+      failed: r.failed,
+      template: r.template ?? '',
+    }));
+  }
 
   /** The conference's emails, newest first (chairs). */
   async conferenceLog(

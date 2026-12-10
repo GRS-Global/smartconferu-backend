@@ -1392,7 +1392,7 @@ describe('Submissions, screening and the email queue', () => {
           await as(chair.token)
             .get(`/conferences/${conferenceId}/my-activity?role=author`)
             .expect(200)
-        ).body,
+        ).body.entries,
       ).toEqual([]);
 
       // ...but the author's.
@@ -1403,7 +1403,9 @@ describe('Submissions, screening and the email queue', () => {
         .get(`/conferences/${conferenceId}/my-activity?role=author`)
         .expect(200);
       expect(
-        (log.body as { description: string }[]).map((e) => e.description),
+        (log.body.entries as { description: string }[]).map(
+          (e) => e.description,
+        ),
       ).toContain('Submitted ICX-1.');
     });
 

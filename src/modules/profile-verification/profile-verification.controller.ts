@@ -25,7 +25,9 @@ import {
   MyVerificationResponse,
   RejectVerificationDto,
   RequestVerificationDto,
+  VerificationPageResponse,
   VerificationResponse,
+  VerificationRowsQuery,
   VerificationsQuery,
 } from './dto/profile-verification.dto.js';
 import { ProfileVerificationService } from './profile-verification.service.js';
@@ -71,6 +73,25 @@ export class MyProfileVerificationController {
 @Controller('admin/profile-verifications')
 export class AdminProfileVerificationController {
   constructor(private readonly verification: ProfileVerificationService) {}
+
+  @Get('rows')
+  @ApiOperation({
+    summary:
+      'One page of the verification queue (tab, search, sort, counts); sort: waiting|name|affiliation|since',
+  })
+  @ApiOkResponse({ type: VerificationPageResponse })
+  rows(
+    @Query() query: VerificationRowsQuery,
+  ): Promise<VerificationPageResponse> {
+    return this.verification.page(query);
+  }
+
+  @Get(':id')
+  @ApiOperation({ summary: 'One verification request' })
+  @ApiOkResponse({ type: VerificationResponse })
+  one(@Param('id', ParseUUIDPipe) id: string): Promise<VerificationResponse> {
+    return this.verification.one(id);
+  }
 
   @Get()
   @ApiOperation({ summary: 'Profile verification requests' })

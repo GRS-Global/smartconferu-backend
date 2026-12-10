@@ -27,7 +27,10 @@ import {
   ActivityQuery,
   MonthlyActivityResponse,
   YearQuery,
+  AdminPaperPage,
+  AdminPapersQuery,
   AdminPaperResponse,
+  AdminReviewHealthResponse,
   AdminStatsResponse,
   AdminDashboardResponse,
   DashboardQuery,
@@ -169,10 +172,36 @@ export class AdminController {
 
   @Get('conferences/:conferenceId/papers')
   @ApiOperation({
-    summary: "A conference's papers with their review stage and reviewers",
+    summary:
+      "One page of a conference's submitted papers with their review stage and reviewers (stage filter, sort, limit / offset)",
   })
-  @ApiOkResponse({ type: [AdminPaperResponse] })
-  papers(@ConferenceRef() conferenceId: string): Promise<AdminPaperResponse[]> {
-    return this.admin.conferencePapers(conferenceId);
+  @ApiOkResponse({ type: AdminPaperPage })
+  papers(
+    @ConferenceRef() conferenceId: string,
+    @Query() query: AdminPapersQuery,
+  ): Promise<AdminPaperPage> {
+    return this.admin.paperPage(conferenceId, query);
+  }
+
+  @Get('conferences/:conferenceId/paper-health')
+  @ApiOperation({
+    summary:
+      "The counts on a conference's page: papers by stage, reviewer coverage, late reviews",
+  })
+  @ApiOkResponse({ type: AdminReviewHealthResponse })
+  paperHealth(
+    @ConferenceRef() conferenceId: string,
+  ): Promise<AdminReviewHealthResponse> {
+    return this.admin.paperHealth(conferenceId);
+  }
+
+  @Get('conferences/:conferenceId/papers/:submissionId')
+  @ApiOperation({ summary: 'One paper with its authors and reviewers' })
+  @ApiOkResponse({ type: AdminPaperResponse })
+  paper(
+    @ConferenceRef() conferenceId: string,
+    @Param('submissionId', ParseUUIDPipe) submissionId: string,
+  ): Promise<AdminPaperResponse> {
+    return this.admin.onePaper(conferenceId, submissionId);
   }
 }

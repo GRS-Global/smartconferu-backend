@@ -257,6 +257,21 @@ export class ConferencePapersQuery {
   @IsInt()
   @Min(1)
   paperNo?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Only the papers I am an author of (My Submissions). A chair then gets their own papers, not the whole conference; a reviewer does not get the papers given to them.',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    value === true || value === 'true' || value === '1'
+      ? true
+      : value === false || value === 'false' || value === '0'
+        ? false
+        : value,
+  )
+  @IsBoolean()
+  mine?: boolean;
 }
 
 export class DuplicateQuery {

@@ -243,19 +243,27 @@ export class UsersRepository {
       .orderBy(asc(submissions.conferenceId), asc(submissions.paperNo));
   }
 
-  /** All papers of the given conferences (the ones the user chairs). */
-  async dashboardChairPapers(tx: Executor, conferenceIds: string[]) {
+  /** The papers of the given conferences (the ones the user chairs), counted per conference; drafts are not counted. */
+  async dashboardChairFigures(tx: Executor, conferenceIds: string[]) {
     if (conferenceIds.length === 0) return [];
+    const open = sql`${submissions.status} <> 'withdrawn'`;
     return tx
       .select({
-        submissionId: submissions.id,
         conferenceId: submissions.conferenceId,
-        status: submissions.status,
-        outcome: submissions.outcome,
+        received: sql<number>`count(*)::int`,
+        accepted: sql<number>`(count(*) filter (where ${open} and ${submissions.outcome} in ('accept', 'registered')))::int`,
+        rejected: sql<number>`(count(*) filter (where ${open} and ${submissions.outcome} = 'reject'))::int`,
+        withdrawn: sql<number>`(count(*) filter (where ${submissions.status} = 'withdrawn'))::int`,
+        registered: sql<number>`(count(*) filter (where ${open} and ${submissions.outcome} = 'registered'))::int`,
       })
       .from(submissions)
-      .where(inArray(submissions.conferenceId, conferenceIds))
-      .orderBy(asc(submissions.conferenceId), asc(submissions.paperNo));
+      .where(
+        and(
+          inArray(submissions.conferenceId, conferenceIds),
+          ne(submissions.status, 'draft'),
+        ),
+      )
+      .groupBy(submissions.conferenceId);
   }
 
   /** Papers assigned to the user as a reviewer, with whether their review is submitted. */

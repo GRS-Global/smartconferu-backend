@@ -24,10 +24,17 @@ import { Client, type ClientInfo } from '../../core/http/client-info.js';
 import { SuperAdminOnly } from '../../core/rbac/super-admin.guard.js';
 import {
   CreateInstitutionDto,
+  AreaSubareasPageResponse,
+  AreaSubareasQuery,
   CreateResearchAreaDto,
+  PrimaryAreaGroupResponse,
   CreateSocietyDto,
   InstitutionResponse,
   InstitutionsQuery,
+  AdminInstitutionsQuery,
+  AdminSocietiesQuery,
+  SocietyPageResponse,
+  InstitutionPageResponse,
   MergeInstitutionDto,
   ResearchAreaGroupResponse,
   SocietyResponse,
@@ -73,7 +80,7 @@ export class MasterDataController {
   institutions(
     @Query() query: InstitutionsQuery,
   ): Promise<InstitutionResponse[]> {
-    return this.masterData.institutions(true, query.search);
+    return this.masterData.institutions(true, query.search, query);
   }
 
   @Get('research-areas')
@@ -105,6 +112,18 @@ export class AdminMasterDataController {
     return this.masterData.societies(false);
   }
 
+  @Get('society-rows')
+  @ApiOperation({
+    summary:
+      'The societies list a page at a time (search, status tab, sort, counts in the database); sort: society|website|status',
+  })
+  @ApiOkResponse({ type: SocietyPageResponse })
+  societyRows(
+    @Query() query: AdminSocietiesQuery,
+  ): Promise<SocietyPageResponse> {
+    return this.masterData.societyPage(query);
+  }
+
   @Post('societies')
   @ApiOperation({ summary: 'Add a society' })
   @ApiCreatedResponse({ type: SocietyResponse })
@@ -131,13 +150,13 @@ export class AdminMasterDataController {
   @Get('institutions')
   @ApiOperation({
     summary:
-      'Every institution with how many profiles name it, retired ones included',
+      'The institutions list a page at a time, with how many profiles name each one, retired ones included: search, tab (status) and sort are applied in the database',
   })
-  @ApiOkResponse({ type: [InstitutionResponse] })
+  @ApiOkResponse({ type: InstitutionPageResponse })
   institutions(
-    @Query() query: InstitutionsQuery,
-  ): Promise<InstitutionResponse[]> {
-    return this.masterData.institutions(false, query.search);
+    @Query() query: AdminInstitutionsQuery,
+  ): Promise<InstitutionPageResponse> {
+    return this.masterData.institutionPage(query);
   }
 
   @Post('institutions')
@@ -206,6 +225,28 @@ export class AdminMasterDataController {
   @ApiOkResponse({ type: [ResearchAreaGroupResponse] })
   researchAreas(): Promise<ResearchAreaGroupResponse[]> {
     return this.masterData.researchAreas(true);
+  }
+
+  @Get('research-areas/primaries')
+  @ApiOperation({
+    summary:
+      'The primary areas by heading with counts, without their secondary areas',
+  })
+  @ApiOkResponse({ type: [PrimaryAreaGroupResponse] })
+  primaryAreas(): Promise<PrimaryAreaGroupResponse[]> {
+    return this.masterData.primaryAreas();
+  }
+
+  @Get('research-areas/:id/subareas')
+  @ApiOperation({
+    summary: "One primary area's secondary areas, a page at a time",
+  })
+  @ApiOkResponse({ type: AreaSubareasPageResponse })
+  subareas(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: AreaSubareasQuery,
+  ): Promise<AreaSubareasPageResponse> {
+    return this.masterData.subareaPage(id, query);
   }
 
   @Post('research-areas')

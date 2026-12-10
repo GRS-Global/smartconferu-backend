@@ -17,14 +17,32 @@ import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import { NotificationsService } from '../../core/notifications/notifications.service.js';
 import { textToHtml } from '../../core/email/email-render.js';
+import { pageQueue, type QueueRowsQuery } from '../../core/http/queue-page.js';
 import { displayName, toConference } from './conference.mapper.js';
 import { ConferencesRepository } from './conferences.repository.js';
 import { licenseExpiryOf } from './license.service.js';
+import {
+  countConferences,
+  daysLeft,
+  defaultDir,
+  FIGURE_SORTS,
+  filterConferences,
+  sortConferences,
+  stageOf,
+  todayIso,
+  type SortValue,
+} from './admin-conference-list.js';
 import { ConferenceEmailsService } from './conference-emails.service.js';
 import type { CfpStatus } from './dto/cfp.dto.js';
 import type {
+  AdminCfpPageResponse,
   AdminCfpResponse,
+  AdminConferencePageQuery,
+  AdminConferenceOverviewResponse,
+  AdminConferencePageResponse,
   AdminConferenceRow,
+  AdminRequestPageResponse,
+  PendingItemsResponse,
   ConferenceFigures,
   ConferenceStatus,
   DeletionRequestResponse,
@@ -57,6 +75,43 @@ const licenseOf = (row: {
     suspended: row.suspendedAt !== null,
   };
 };
+
+type IndexRow = Awaited<ReturnType<ConferencesRepository['listIndex']>>[number];
+
+/** A conference as the list rules see it, from the slim index (no about, details or settings text). */
+const indexed = (r: IndexRow) => ({
+  id: r.id,
+  slug: r.slug,
+  status: r.status,
+  acronym: r.acronym,
+  title: r.title,
+  city: r.city,
+  country: r.country,
+  startDate: r.startDate,
+  endDate: r.endDate,
+  submissionDeadline: r.submissionDeadline?.toISOString() ?? null,
+  createdAt: r.createdAt.toISOString(),
+  estimated: Number(r.estimated) || 0,
+  payFlag: r.payFlag,
+  cfpStatus: r.cfpStatus,
+  cfpSubmittedAt: r.cfpSubmittedAt?.toISOString() ?? null,
+  cfpPage: r.cfpPage?.trim() ? r.cfpPage.trim() : null,
+  ...licenseOf({
+    details: r.licenseSet ? { licenseExpiry: r.licenseSet } : {},
+    createdAt: r.createdAt,
+    endDate: r.endDate,
+    suspendedAt: r.suspendedAt,
+  }),
+  requester: {
+    id: r.createdBy,
+    name: displayName(
+      r.requesterFirstName,
+      r.requesterLastName,
+      r.requesterEmail ?? 'Unknown',
+    ),
+    affiliation: r.requesterAffiliation,
+  },
+});
 
 /**
  * The super admin's side of the conference lifecycle: approving requests, deciding deletion
@@ -239,6 +294,179 @@ export class ConferenceAdminService {
     }));
   }
 
+  /** The whole records of the conferences of one page (a list reads only a slim index of all of them). */
+  private async pageRows(ids: string[]) {
+    const rows = await this.conferences.listAll(
+      this.database.db,
+      undefined,
+      undefined,
+      undefined,
+      ids,
+    );
+    const byId = new Map(
+      rows.map((row) => [
+        row.id,
+        {
+          ...toConference(row, { myRoles: [], isChair: true }),
+          ...licenseOf(row),
+          requester: {
+            id: row.createdBy,
+            name: displayName(
+              row.requesterFirstName,
+              row.requesterLastName,
+              row.requesterEmail ?? 'Unknown',
+            ),
+            email: row.requesterEmail,
+            affiliation: row.requesterAffiliation,
+          },
+        },
+      ]),
+    );
+    return ids.flatMap((id) => {
+      const row = byId.get(id);
+      return row ? [row] : [];
+    });
+  }
+
+  /** The dashboard's conference figures: counts and the first licenses to end, without reading every conference's figures. */
+  async overview(): Promise<AdminConferenceOverviewResponse> {
+    const today = todayIso();
+    const all = (await this.conferences.listIndex(this.database.db)).map(
+      indexed,
+    );
+    const live = all.filter((c) => c.status === 'active' && !c.suspended);
+    const stages = { setup: 0, open: 0, review: 0, now: 0, over: 0 };
+    for (const c of live) {
+      stages[stageOf(c, today)] += 1;
+    }
+    const byEnd = [...live].sort((a, b) =>
+      a.licenseExpiry.localeCompare(b.licenseExpiry),
+    );
+    const first = byEnd.slice(0, 5);
+    const papers = await this.paperCounts(first.map((c) => c.id));
+    return {
+      live: live.length,
+      onTrial: live.filter((c) => c.onTrial).length,
+      waitingApproval: all.filter((c) => c.status === 'pending_approval')
+        .length,
+      stages,
+      endingThisWeek: live.filter((c) => daysLeft(c.licenseExpiry, today) <= 7)
+        .length,
+      expiring: first.map((c) => ({
+        id: c.id,
+        acronym: c.acronym,
+        title: c.title,
+        papers: papers.get(c.id) ?? 0,
+        onTrial: c.onTrial,
+        licenseExpiry: c.licenseExpiry,
+      })),
+    };
+  }
+
+  /** One conference as the console shows it (the detail page): the list's row, with its figures. */
+  async getRow(conferenceId: string): Promise<AdminConferenceRow> {
+    const [row] = await this.conferences.listAll(
+      this.database.db,
+      undefined,
+      undefined,
+      conferenceId,
+    );
+    if (!row) {
+      throw AppException.notFound('The conference');
+    }
+    const [papers, figures] = await Promise.all([
+      this.paperCounts([row.id]),
+      this.figures([row.id]),
+    ]);
+    return {
+      ...toConference(row, { myRoles: [], isChair: true }),
+      papers: papers.get(row.id) ?? 0,
+      figures: figures.get(row.id)!,
+      ...licenseOf(row),
+      requester: {
+        id: row.createdBy,
+        name: displayName(
+          row.requesterFirstName,
+          row.requesterLastName,
+          row.requesterEmail ?? 'Unknown',
+        ),
+        email: row.requesterEmail,
+        affiliation: row.requesterAffiliation,
+      },
+    };
+  }
+
+  /**
+   * One page of the Conferences list. The conferences themselves are small rows, so the filters,
+   * the tile counts and the sort run over all of them; the heavy part (papers, reviews,
+   * registrations, fees) is only read for the rows of the page (for every match only when the sort
+   * is by one of those figures).
+   */
+  async listPage(
+    query: AdminConferencePageQuery,
+  ): Promise<AdminConferencePageResponse> {
+    const today = todayIso();
+    const all = (await this.conferences.listIndex(this.database.db)).map(
+      indexed,
+    );
+    const matches = filterConferences(all, query, today);
+    const sort = query.sort ?? 'created';
+    const dir = query.dir ?? defaultDir(sort);
+    let papers = new Map<string, number>();
+    let figures = new Map<string, ConferenceFigures>();
+    let ordered: typeof matches;
+    if (FIGURE_SORTS.includes(sort as 'papers')) {
+      const ids = matches.map((c) => c.id);
+      [papers, figures] = await Promise.all([
+        sort === 'papers' ? this.paperCounts(ids) : Promise.resolve(papers),
+        sort === 'papers' ? Promise.resolve(figures) : this.figures(ids),
+      ]);
+      const value = (c: (typeof matches)[number]): SortValue => {
+        if (sort === 'papers') {
+          return papers.get(c.id) ?? 0;
+        }
+        const f = figures.get(c.id);
+        return sort === 'reviews'
+          ? f && f.reviews.total
+            ? f.reviews.done / f.reviews.total
+            : -1
+          : (f?.registrations.total ?? 0);
+      };
+      ordered = sortConferences(matches, value, dir);
+    } else {
+      const value = (c: (typeof matches)[number]): SortValue =>
+        sort === 'conference'
+          ? c.acronym.toLowerCase()
+          : sort === 'dates'
+            ? (c.startDate ?? '')
+            : sort === 'license'
+              ? c.licenseExpiry
+              : c.createdAt;
+      ordered = sortConferences(matches, value, dir);
+    }
+    const offset = query.offset ?? 0;
+    const page = await this.pageRows(
+      ordered.slice(offset, offset + (query.limit ?? 50)).map((c) => c.id),
+    );
+    const ids = page.map((c) => c.id);
+    const [pagePapers, pageFigures] = await Promise.all([
+      this.paperCounts(ids),
+      this.figures(ids),
+    ]);
+    return {
+      rows: page.map((c) => ({
+        ...c,
+        papers: pagePapers.get(c.id) ?? 0,
+        figures: pageFigures.get(c.id)!,
+      })),
+      total: matches.length,
+      counts: countConferences(all, today),
+      countries: [
+        ...new Set(all.map((c) => c.country).filter((x): x is string => !!x)),
+      ].sort(),
+    };
+  }
+
   /**
    * Suspend: the conference becomes read-only for its chairs, team, authors and reviewers
    * (SuspensionGuard) until reactivated. Its chairs are told. Reactivate undoes it.
@@ -357,6 +585,105 @@ export class ConferenceAdminService {
     });
   }
 
+  /**
+   * What waits for a decision in the two big queues, reduced to what the sidebar badges, the bell, Ctrl K and the dashboard show (no whole records):
+   * the 500 oldest conference requests and Calls for Papers sent for review, oldest first.
+   */
+  async pendingItems(): Promise<PendingItemsResponse> {
+    const [requests, cfps] = await Promise.all([
+      this.conferences.listIndex(
+        this.database.db,
+        undefined,
+        'pending_approval',
+      ),
+      this.conferences.listIndex(this.database.db, ['in_review']),
+    ]);
+    const slim = (rows: IndexRow[], since: (r: IndexRow) => Date) =>
+      rows
+        .map((r) => ({
+          id: r.id,
+          acronym: r.acronym,
+          title: r.title,
+          person: displayName(
+            r.requesterFirstName,
+            r.requesterLastName,
+            r.requesterEmail ?? 'Unknown',
+          ),
+          since: since(r).toISOString(),
+        }))
+        .sort((a, b) => a.since.localeCompare(b.since))
+        .slice(0, 500);
+    return {
+      requests: slim(requests, (r) => r.createdAt),
+      cfps: slim(cfps, (r) => r.cfpSubmittedAt ?? r.createdAt),
+    };
+  }
+
+  /** One page of Conference Requests: tabs, search and sort on the server; only the page's rows get their paper count. */
+  async requestPage(query: QueueRowsQuery): Promise<AdminRequestPageResponse> {
+    const all = (await this.conferences.listIndex(this.database.db))
+      .filter((r) => r.status !== 'deleted')
+      .map(indexed);
+    const page = pageQueue(all, query, {
+      isPending: (c) => c.status === 'pending_approval',
+      text: (c) =>
+        `${c.title} ${c.acronym} ${c.requester.name} ${c.country ?? ''}`,
+      since: (c) => c.createdAt,
+      sorts: {
+        conference: (c) => c.acronym.toLowerCase(),
+        by: (c) => c.requester.name.toLowerCase(),
+        dates: (c) => c.startDate ?? '',
+        location: (c) =>
+          (
+            [c.city, c.country].filter(Boolean).join(', ') || 'Online'
+          ).toLowerCase(),
+        papers: (c) => c.estimated,
+      },
+    });
+    const rows = await this.pageRows(page.rows.map((c) => c.id));
+    const papers = await this.paperCounts(rows.map((c) => c.id));
+    return {
+      ...page,
+      rows: rows.map((c) => ({ ...c, papers: papers.get(c.id) ?? 0 })),
+    };
+  }
+
+  /** One page of CFP Page Review (sent for approval, published, sent back). */
+  async cfpPage(query: QueueRowsQuery): Promise<AdminCfpPageResponse> {
+    const index = (
+      await this.conferences.listIndex(this.database.db, [
+        'in_review',
+        'published',
+        'rejected',
+      ])
+    ).map(indexed);
+    const states = ['in_review', 'published', 'rejected'] as const;
+    const all = states.flatMap((s) => index.filter((c) => c.cfpStatus === s));
+    const today = todayIso();
+    const flags = (c: (typeof all)[number]) =>
+      (c.submissionDeadline && c.submissionDeadline.slice(0, 10) < today
+        ? 1
+        : 0) +
+      (c.licenseExpiry < today ? 1 : 0) +
+      (c.payFlag ? 1 : 0);
+    const page = pageQueue(all, query, {
+      isPending: (c) => c.cfpStatus === 'in_review',
+      text: (c) =>
+        `${c.title} ${c.acronym} ${c.id} ${c.slug} ${c.cfpPage ?? ''}`,
+      since: (c) => c.cfpSubmittedAt ?? c.createdAt,
+      sorts: {
+        page: (c) => c.acronym.toLowerCase(),
+        chair: (c) => c.requester.name.toLowerCase(),
+        deadline: (c) => c.submissionDeadline ?? '',
+        checks: flags,
+      },
+    });
+    return {
+      ...page,
+      rows: await this.cfpRows(page.rows.map((c) => c.id)),
+    };
+  }
+
   /** The Calls for Papers waiting for approval (or in another state), newest conference first. */
   async listCfps(cfpState: CfpStatus): Promise<AdminCfpResponse[]> {
     const rows = await this.conferences.listAll(
@@ -364,6 +691,30 @@ export class ConferenceAdminService {
       undefined,
       cfpState,
     );
+    return this.presentCfps(rows);
+  }
+
+  /** The whole CFP records of the conferences of one page of CFP Page Review, in the order given. */
+  private async cfpRows(ids: string[]): Promise<AdminCfpResponse[]> {
+    const rows = await this.conferences.listAll(
+      this.database.db,
+      undefined,
+      undefined,
+      undefined,
+      ids,
+    );
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return this.presentCfps(
+      ids.flatMap((id) => {
+        const row = byId.get(id);
+        return row ? [row] : [];
+      }),
+    );
+  }
+
+  private async presentCfps(
+    rows: Awaited<ReturnType<ConferencesRepository['listAll']>>,
+  ): Promise<AdminCfpResponse[]> {
     const ids = rows.map((r) => r.id);
     const [papers, pages] = await Promise.all([
       this.paperCounts(ids),
@@ -535,12 +886,22 @@ export class ConferenceAdminService {
 
   async listDeletionRequests(
     status?: string,
+    requestedBy?: string,
+    conferenceIds?: string[],
   ): Promise<DeletionRequestResponse[]> {
-    const rows = await this.conferences.listDeletionRequests(
-      this.database.db,
-      status,
-    );
+    const rows =
+      conferenceIds && conferenceIds.length === 0
+        ? []
+        : await this.conferences.listDeletionRequests(
+            this.database.db,
+            status,
+            { requestedBy, conferenceIds },
+          );
+    const papers = await this.paperCounts([
+      ...new Set(rows.map((r) => r.conferenceId)),
+    ]);
     return rows.map((row) => ({
+      papers: papers.get(row.conferenceId) ?? 0,
       id: row.id,
       conferenceId: row.conferenceId,
       acronym: row.acronym,

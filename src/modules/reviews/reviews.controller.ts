@@ -36,6 +36,8 @@ import {
   DecisionTypeResponse,
   DecisionTypesDto,
   MyAssignmentResponse,
+  MyReviewPageResponse,
+  MyReviewRowsQuery,
   NotifyDecisionDto,
   PaperReviewsResponse,
   RespondToAssignmentDto,
@@ -374,6 +376,20 @@ export class ChairReviewsController {
 @Controller('me/review-assignments')
 export class MyReviewsController {
   constructor(private readonly reviews: ReviewsService) {}
+
+  @Get('rows')
+  @ApiOperation({
+    summary:
+      'My Reviews / the reviewer Dashboard in one conference, one page at a time: tab, search, column filters and sort on the server, with the counts of the whole list',
+  })
+  @ApiOkResponse({ type: MyReviewPageResponse })
+  rows(
+    @CurrentUser() user: AuthUser,
+    @Query('conferenceId', ConferenceRefPipe) conferenceId: string,
+    @Query() query: MyReviewRowsQuery,
+  ): Promise<MyReviewPageResponse> {
+    return this.reviews.myAssignmentPage(user, conferenceId, query);
+  }
 
   @Get()
   @ApiQuery({ name: 'conferenceId', required: false, type: String })

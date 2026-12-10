@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
@@ -26,6 +26,9 @@ const nameOf = (
  * The working state of the admin console's approval queues: who is on an item ("Assign to me",
  * "Release", "Take over") and its notes (internal, and the messages sent to the person who asked).
  */
+/** How many of a queue's newest notes its state carries. */
+const QUEUE_NOTES_LIMIT = 2000;
+
 @Injectable()
 export class AdminQueueService {
   constructor(
@@ -33,7 +36,7 @@ export class AdminQueueService {
     private readonly audit: AuditService,
   ) {}
 
-  /** Every claim and note of a queue, for its list and drawers. */
+  /** Every claim and the newest notes of a queue, for its list and drawers. */
   async state(queue: QueueKey): Promise<QueueStateResponse> {
     const db = this.database.db;
     const claims = await db
@@ -88,7 +91,10 @@ export class AdminQueueService {
           itemId ? eq(adminNotes.itemId, itemId) : undefined,
         ),
       )
-      .orderBy(asc(adminNotes.createdAt));
+      // The newest ones (a queue's history only grows); one item's own notes are all read.
+      .orderBy(desc(adminNotes.createdAt))
+      .limit(itemId ? 1000 : QUEUE_NOTES_LIMIT);
+    rows.reverse();
     return rows.map((n) => ({
       id: n.id,
       itemId: n.itemId,

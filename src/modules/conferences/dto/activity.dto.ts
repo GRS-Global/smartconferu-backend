@@ -1,15 +1,23 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, Max, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, Matches, Max, Min } from 'class-validator';
 
 export class ActivityQuery {
-  @ApiPropertyOptional({ default: 500, maximum: 1000 })
+  @ApiPropertyOptional({ default: 50, maximum: 200 })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  @Max(1000)
+  @Max(200)
   limit?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Cursor: the `nextBefore` of the previous page. Entries older than it are returned.',
+  })
+  @IsOptional()
+  @Matches(/^[0-9]{1,18}$/)
+  before?: string;
 }
 
 export class MyActivityQuery extends ActivityQuery {
@@ -43,4 +51,18 @@ export class ActivityEntryResponse {
   reviewerName: string | null;
   @ApiProperty({ nullable: true, type: String }) previousValue: string | null;
   @ApiProperty({ nullable: true, type: String }) newValue: string | null;
+}
+
+/** One page of an Activity Log, newest first. */
+export class ActivityPageResponse {
+  @ApiProperty({ type: [ActivityEntryResponse] })
+  entries: ActivityEntryResponse[];
+
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    description:
+      'Pass it as `before` to read the next (older) page; null when there is nothing older.',
+  })
+  nextBefore: string | null;
 }

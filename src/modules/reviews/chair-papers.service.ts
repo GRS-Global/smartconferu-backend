@@ -64,6 +64,7 @@ import type {
   ChairPapersQuery,
   ChairPapersResponse,
 } from './dto/chair-papers.dto.js';
+import { dashboardOf, type ChairDashboard } from './chair-dashboard.js';
 import { ReviewRoundsRepository } from './review-rounds.repository.js';
 import { ReviewsRepository } from './reviews.repository.js';
 
@@ -111,6 +112,10 @@ export class ChairPapersService {
       plagiarism: screening.settings.plagiarism !== false,
     };
     const acronym = info?.acronym ?? '';
+    // The paper id of every paper ("ICX-12"), for the Previous / Next of a paper's own page.
+    const labelOf = new Map(
+      rows.map((r) => [r.id, paperId(acronym, r.paperNo)]),
+    );
     const offset = query.offset ?? 0;
     const limit = query.limit ?? DEFAULT_LIMIT;
     if (query.list === 'peer') {
@@ -153,6 +158,7 @@ export class ChairPapersService {
       );
       return this.respond(user, conferenceId, stats, {
         ids: matching.map((e) => e.row.id),
+        labelOf,
         all: entries.length,
         offset,
         limit,
@@ -189,6 +195,7 @@ export class ChairPapersService {
       );
       return this.respond(user, conferenceId, stats, {
         ids: matching.map((e) => e.row.id),
+        labelOf,
         all: entries.length,
         offset,
         limit,
@@ -209,6 +216,7 @@ export class ChairPapersService {
       );
       return this.respond(user, conferenceId, stats, {
         ids: matching.map((e) => e.row.id),
+        labelOf,
         all: entries.length,
         offset,
         limit,
@@ -235,6 +243,7 @@ export class ChairPapersService {
     );
     return this.respond(user, conferenceId, stats, {
       ids: matching.map((e) => e.row.id),
+      labelOf,
       all: all.length,
       offset,
       limit,
@@ -243,6 +252,79 @@ export class ChairPapersService {
         ? { facets: facetsOf(all, stage, decisionTypes) }
         : {},
     });
+  }
+
+  /** The chair's Dashboard: figures and short lists over every paper, so the browser reads none of them. */
+  async dashboard(
+    user: AuthUser,
+    conferenceId: string,
+  ): Promise<ChairDashboard> {
+    const db = this.database.db;
+    const access = await this.access.requireConference(user, conferenceId, db);
+    if (!rules.isChair(access)) {
+      throw AppException.forbidden(
+        'Only a chair of this conference can see the dashboard.',
+      );
+    }
+    const [rows, decisionTypes, screening, info, stats] = await Promise.all([
+      this.submissions.chairIndex(db, conferenceId),
+      this.decisions.decisionTypes(user, conferenceId),
+      this.screening.getSettings(user, conferenceId),
+      this.submissions.conferenceInfo(db, conferenceId),
+      this.reviews.paperStats(db, conferenceId),
+    ]);
+    const flags = {
+      initialCheck: screening.settings.initialCheck !== false,
+      plagiarism: screening.settings.plagiarism !== false,
+    };
+    const acronym = info?.acronym ?? '';
+    const none = {
+      reviewersAssigned: 0,
+      reviewsReceived: 0,
+      averageScore: null,
+    };
+    const all = rows.map((row) =>
+      entryOf(row, acronym, stats.get(row.id) ?? none, flags, decisionTypes),
+    );
+    const { entries, target } = await this.buildPeer(db, conferenceId, {
+      rows,
+      acronym,
+      stats,
+      flags,
+      decisionTypes,
+      info,
+    });
+    const figures = dashboardOf(all, entries, target);
+    const people = await this.members.list(db, conferenceId, 'reviewer');
+    const pool = people.map((p) => {
+      const w =
+        figures.workload[
+          p.member.userId !== null ? `u:${p.member.userId}` : `m:${p.member.id}`
+        ];
+      return {
+        name: displayName(
+          p.firstName,
+          p.lastName,
+          p.member.displayName ?? p.email ?? p.member.invitedEmail ?? 'Invited',
+        ),
+        assigned: w?.assigned ?? 0,
+        done: w?.done ?? 0,
+      };
+    });
+    const loads = pool.filter((p) => p.assigned > 0).map((p) => p.assigned);
+    return {
+      ...figures,
+      reviewers: {
+        total: pool.length,
+        top: [...pool]
+          .sort((a, b) => b.assigned - a.assigned || b.done - a.done)
+          .slice(0, 6),
+        withLoad: loads.length,
+        heaviest: loads.length ? Math.max(...loads) : 0,
+        lightest: loads.length ? Math.min(...loads) : 0,
+        loadTotal: loads.reduce((sum, n) => sum + n, 0),
+      },
+    };
   }
 
   /** The conference's papers as the Peer Review pages count them (reviewers, reviews, stage), one entry per submitted paper. */
@@ -432,6 +514,7 @@ export class ChairPapersService {
     stats: Awaited<ReturnType<ReviewsRepository['paperStats']>>,
     o: {
       ids: string[];
+      labelOf: Map<string, string>;
       all: number;
       offset: number;
       limit: number;
@@ -446,6 +529,7 @@ export class ChairPapersService {
         offset: 0,
         papers: [],
         ids: o.ids,
+        labels: o.ids.map((id) => o.labelOf.get(id) ?? ''),
       };
     }
     const pageIds = o.ids.slice(o.offset, o.offset + o.limit);

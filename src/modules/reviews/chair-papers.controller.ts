@@ -8,6 +8,7 @@ import {
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { CurrentUser } from '../../core/auth/auth.decorators.js';
 import { ConferenceRef } from '../../core/http/conference-ref.pipe.js';
+import type { ChairDashboard } from './chair-dashboard.js';
 import { ChairPapersService } from './chair-papers.service.js';
 import {
   ChairPapersQuery,
@@ -38,6 +39,19 @@ export class ChairPapersController {
     @Query() query: ChairPapersQuery,
   ): Promise<ChairPapersResponse> {
     return this.service.page(user, conferenceId, query);
+  }
+
+  @Get('dashboard')
+  @ApiOperation({
+    summary:
+      "The chair's Dashboard figures and short lists (chairs): stage counts, decisions, review progress, score spread, recommendations, borderline papers, recent papers, topics and reviewer workload, worked out on the server",
+  })
+  @ApiOkResponse({ description: 'See ChairDashboard in chair-dashboard.ts' })
+  dashboard(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+  ): Promise<ChairDashboard> {
+    return this.service.dashboard(user, conferenceId);
   }
 
   @Get('review-rows')
