@@ -420,6 +420,26 @@ describe('Paper files, screening settings and AI mode', () => {
       ]);
     });
 
+    it("sends the author's paper with a reminder when the conference switched it on for that reminder", async () => {
+      const { chair, author, conferenceId } = await waitingForCorrection(3);
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/screeningCorrectionReminder`,
+          { attachPaper: true },
+        )
+        .expect(200);
+      await t.runJobs(at());
+      await t.sendQueuedEmails();
+      const mail = t.outbox().find((m) => m.to === author.email)!;
+      expect(mail.attachments?.map((x) => x.filename)).toEqual(['paper.pdf']);
+      // Reminder 2 has its own switch, still off.
+      t.outbox().length = 0;
+      await t.runJobs(at(3));
+      await t.sendQueuedEmails();
+      const last = t.outbox().find((m) => m.to === author.email)!;
+      expect(last.attachments ?? []).toHaveLength(0);
+    });
+
     it('follows the conference settings, and stops once the author uploaded a new version', async () => {
       const { chair, author, conferenceId, submissionId } =
         await waitingForCorrection(5);
@@ -681,6 +701,24 @@ describe('Paper files, screening settings and AI mode', () => {
       await t.db.query('delete from email_log');
       return s;
     }
+
+    it('stops the reminders of version 1 once the author has uploaded version 2', async () => {
+      const { author, submissionId } = await waitingForRevision(3);
+      // Version 1's reminder 1 goes out...
+      expect((await t.runJobs(at())).screeningReminders).toMatchObject({
+        queued: 1,
+      });
+      // ...then the author sends version 2: nothing more is sent for version 1, on its last day either.
+      await t.db.query('delete from email_log');
+      await as(author.token)
+        .upload(submissionId, pdf(), 'paper-v2.pdf')
+        .expect(201);
+      expect((await t.runJobs(at(3))).screeningReminders).toMatchObject({
+        remindersDue: 0,
+        queued: 0,
+      });
+      expect(await keysTo(author.email)).toEqual([]);
+    });
 
     it('sends reminder 1 three days before the due date and reminder 2 on the last day, once each', async () => {
       const { author } = await waitingForRevision(3);
@@ -1095,6 +1133,207 @@ describe('Paper files, screening settings and AI mode', () => {
       expect(off.body.off).toBe(true);
     });
 
+    it('lets the conference add a reason of its own to the Plagiarism Check revision emails: one reason for the four emails, the reminders follow it, and it can be renamed and deleted', async () => {
+      const { chair, author, submissionId, conferenceId } = await waiting(
+        { similarity: 40, ai: 5 },
+        3,
+      );
+      const emails = [
+        'screeningRevision',
+        'screeningRevisionReminder',
+        'screeningRevisionLastChance',
+        'screeningRevisionFinal',
+      ];
+      const url = (email: string) =>
+        `/conferences/${conferenceId}/email-templates/${email}__x_selfpl1`;
+      const templates = async () =>
+        (
+          await as(chair.token)
+            .get(`/conferences/${conferenceId}/email-templates`)
+            .expect(200)
+        ).body;
+      const preview = (kind: string, version?: string) =>
+        as(chair.token).post(
+          `/submissions/${submissionId}/screening/1/preview`,
+          { stage: 'revision', kind, ...(version ? { version } : {}) },
+        );
+
+      // One reason, added from the first email, is a tab of all four emails.
+      await as(chair.token)
+        .put(url('screeningRevision'), {
+          label: 'Self-plagiarism',
+          subject: 'Self-plagiarism found – {{submission_id}}',
+          body: '<p>Dear {{first_name}}, {{paper_title}} reuses your earlier work. Please revise it.</p>',
+        })
+        .expect(200);
+      const listed = await templates();
+      for (const email of emails) {
+        const e = listed.templates.find(
+          (x: { key: string }) => x.key === email,
+        );
+        expect(e.canAddVersions).toBe(true);
+        expect(e.versions).toHaveLength(5);
+        expect(e.versions[4]).toMatchObject({
+          key: `${email}__x_selfpl1`,
+          label: 'Self-plagiarism',
+          custom: true,
+        });
+      }
+      expect(listed.versionTemplates).toHaveLength(4);
+      // The reminders start from their own "Other reason" words, not from the first email's.
+      const reminderRow = listed.versionTemplates.find(
+        (v: { key: string }) =>
+          v.key === 'screeningRevisionReminder__x_selfpl1',
+      );
+      expect(reminderRow.subject).not.toContain('Self-plagiarism found');
+      // The same name cannot be used twice (also from another email of the family).
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/screeningRevisionFinal__x_selfpl2`,
+          {
+            label: 'self-plagiarism',
+            subject: 'S',
+            body: '<p>B</p>',
+          },
+        )
+        .expect(409);
+
+      // Pick it for the first email and send: its words go out; the reminder then follows the same reason.
+      const p = await preview('main', 'x_selfpl1').expect(200);
+      expect(p.body).toMatchObject({
+        version: 'x_selfpl1',
+        templateKey: 'screeningRevision__x_selfpl1',
+      });
+      expect(p.body.versions).toHaveLength(5);
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'revision',
+          kind: 'main',
+          version: 'x_selfpl1',
+        })
+        .expect(200);
+      const first = await t.db.query<{ subject: string }>(
+        'select subject from email_log where to_email = $1 order by created_at desc limit 1',
+        [author.email],
+      );
+      expect(first.rows[0].subject).toMatch(/^Self-plagiarism found – /);
+      const reminder = await preview('reminder').expect(200);
+      expect(reminder.body).toMatchObject({
+        version: 'x_selfpl1',
+        templateKey: 'screeningRevisionReminder__x_selfpl1',
+      });
+
+      // Renamed from one email, renamed in all of them.
+      await as(chair.token)
+        .put(url('screeningRevisionFinal'), { label: 'Reused work' })
+        .expect(200);
+      const renamed = await templates();
+      expect(
+        renamed.versionTemplates.map((v: { name: string }) => v.name),
+      ).toEqual(['Reused work', 'Reused work', 'Reused work', 'Reused work']);
+
+      // Deleted from one email, gone from all of them; a reminder that followed it goes back to the version that fits.
+      await http()
+        .delete(api(url('screeningRevisionReminder')))
+        .set('Authorization', `Bearer ${chair.token}`)
+        .expect(200);
+      expect((await templates()).versionTemplates).toEqual([]);
+      const after = await preview('reminder').expect(200);
+      expect(after.body.version).not.toBe('x_selfpl1');
+      expect(after.body.versions).toHaveLength(4);
+      await preview('main', 'x_selfpl1').expect(400);
+    });
+
+    it("sends the author's latest paper with a Plagiarism Check email when the conference switched it on, reasons and reminders included", async () => {
+      const { chair, author, submissionId, conferenceId } = await waiting(
+        { similarity: 40, ai: 5 },
+        3,
+      );
+      const templates = async () =>
+        (
+          await as(chair.token)
+            .get(`/conferences/${conferenceId}/email-templates`)
+            .expect(200)
+        ).body;
+      const flag = async (email: string) =>
+        (await templates()).templates.find(
+          (x: { key: string }) => x.key === email,
+        ).attachPaper;
+      const names = async (kind: string, version?: string) =>
+        (
+          await as(chair.token)
+            .post(`/submissions/${submissionId}/screening/1/preview`, {
+              stage: 'revision',
+              kind,
+              ...(version ? { version } : {}),
+            })
+            .expect(200)
+        ).body.attachments as string[];
+      const putAttach = (email: string, on: boolean) =>
+        as(chair.token).put(
+          `/conferences/${conferenceId}/email-templates/${email}`,
+          { attachPaper: on },
+        );
+
+      // Off by default; only the screening emails can have it.
+      expect(await flag('screeningRevision')).toBe(false);
+      expect((await names('main')).some((n) => n === 'paper.pdf')).toBe(false);
+      await putAttach('submissionReceived', true).expect(400);
+
+      // On for the first email only: it goes with the report and the paper; the reminders stay as they were.
+      await putAttach('screeningRevision', true).expect(200);
+      expect(await flag('screeningRevision')).toBe(true);
+      expect(await flag('screeningRevisionReminder')).toBe(false);
+      // Only the switch was sent: no copy of the email was made for the conference.
+      expect(
+        (await templates()).templates.find(
+          (x: { key: string }) => x.key === 'screeningRevision',
+        ).customized,
+      ).toBe(false);
+      expect(await names('main')).toContain('paper.pdf');
+      expect(await names('reminder')).not.toContain('paper.pdf');
+
+      // A reason of the conference's own goes with it too (the switch belongs to the email, not to a reason).
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/screeningRevision__x_withpap`,
+          {
+            label: 'With paper',
+            subject: 'Please revise – {{submission_id}}',
+            body: '<p>Dear {{first_name}}, please revise {{paper_title}}.</p>',
+          },
+        )
+        .expect(200);
+      expect(await names('main', 'x_withpap')).toContain('paper.pdf');
+      await putAttach('screeningRevisionReminder', true).expect(200);
+      expect(await names('reminder', 'x_withpap')).toContain('paper.pdf');
+
+      // Sent: the email the author receives carries the paper (and the report).
+      await t.sendQueuedEmails();
+      t.outbox().length = 0;
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'revision',
+          kind: 'main',
+        })
+        .expect(200);
+      await t.sendQueuedEmails();
+      const mail = t.outbox().find((m) => m.to === author.email)!;
+      expect(mail.attachments?.map((a) => a.filename)).toContain('paper.pdf');
+      const logged = await t.db.query<{ attachments: { fileName: string }[] }>(
+        'select attachments from email_log where to_email = $1 order by created_at desc limit 1',
+        [author.email],
+      );
+      expect(logged.rows[0].attachments.map((a) => a.fileName)).toContain(
+        'paper.pdf',
+      );
+
+      // Off again: the paper stays out.
+      await putAttach('screeningRevision', false).expect(200);
+      expect(await flag('screeningRevision')).toBe(false);
+      expect(await names('main')).not.toContain('paper.pdf');
+    });
+
     it('the preview is for chairs of the conference only', async () => {
       const { author, submissionId } = await waiting(
         { similarity: 40, ai: 5 },
@@ -1420,6 +1659,11 @@ describe('Paper files, screening settings and AI mode', () => {
           kind: 'last',
           id: submissionId,
         },
+        screeningCorrectionFinal: {
+          stage: 'correction',
+          kind: 'final',
+          id: submissionId,
+        },
         screeningRevision: {
           stage: 'revision',
           kind: 'main',
@@ -1441,18 +1685,13 @@ describe('Paper files, screening settings and AI mode', () => {
           id: submissionId,
         },
         deskRejection: { stage: 'reject', kind: 'main', id: submissionId },
-        screeningCoAuthor: {
-          stage: 'revision',
-          kind: 'reminder',
-          id: second.body.id as string,
-          co: true,
-        },
       };
       // Every screening email is checked below.
       for (const key of Object.keys(TEMPLATE_FIELDS).filter(
         (k) =>
           /^(screening|deskRejection)/.test(k) &&
           k !== 'screeningPassed' && // not sent by the system yet: its fields are listed for when it is
+          k !== 'screeningCoAuthor' && // no longer sent: a co-author gets the same email as the corresponding author
           !k.includes('__') && // versions: see "the Plagiarism Check revision emails"
           TEMPLATE_FIELDS[k].length > 0,
       )) {
@@ -1865,6 +2104,385 @@ describe('Paper files, screening settings and AI mode', () => {
           version: 'pages',
         })
         .expect(400);
+    });
+
+    it('lets the conference add a reason of its own to the Initial Check correction email, shows it as a choice, sends it, and drops it again', async () => {
+      const { chair, author, submissionId, conferenceId } = await setup();
+      await as(author.token)
+        .upload(submissionId, pdf(), 'paper.pdf')
+        .expect(201);
+      await as(chair.token)
+        .put(`/submissions/${submissionId}/screening/1`, {
+          record: {
+            check: {
+              decision: 'revision',
+              editable: true,
+              english: true,
+              column: 'single',
+              pages: '6',
+            },
+            correction: { reasons: [], deadline: '2026-12-20' },
+          },
+        })
+        .expect(200);
+      const templates = () =>
+        as(chair.token)
+          .get(`/conferences/${conferenceId}/email-templates`)
+          .expect(200);
+      const reasonUrl = `/conferences/${conferenceId}/email-templates/screeningCorrection__x_abc123`;
+      const preview = (version?: string) =>
+        as(chair.token).post(
+          `/submissions/${submissionId}/screening/1/preview`,
+          {
+            stage: 'correction',
+            kind: 'main',
+            ...(version ? { version } : {}),
+          },
+        );
+
+      const before = (await templates()).body;
+      const email = before.templates.find(
+        (t: { key: string }) => t.key === 'screeningCorrection',
+      );
+      expect(email.canAddVersions).toBe(true);
+      expect(email.versions).toHaveLength(7);
+      expect(before.versionTemplates).toEqual([]);
+
+      // Add a reason (its words are the conference's own; the merge fields are the email's).
+      await as(chair.token)
+        .put(reasonUrl, {
+          label: 'Missing references',
+          subject: 'Please add references – {{submission_id}}',
+          body: '<p>Dear {{first_name}}, {{paper_title}} needs a references list. Upload it by {{correction_deadline}}: {{upload_link}}</p>',
+        })
+        .expect(200);
+      const after = (await templates()).body;
+      const shown = after.templates.find(
+        (t: { key: string }) => t.key === 'screeningCorrection',
+      );
+      expect(shown.versions).toHaveLength(8);
+      expect(shown.versions[7]).toMatchObject({
+        key: 'screeningCorrection__x_abc123',
+        label: 'Missing references',
+        custom: true,
+      });
+      expect(after.versionTemplates).toHaveLength(4);
+      expect(after.versionTemplates[0]).toMatchObject({
+        id: 'x_abc123',
+        name: 'Missing references',
+      });
+      // It is not one of the conference's custom emails.
+      expect(after.customEmails).toEqual([]);
+
+      // What is refused: no name, the name of a reason that exists (any case), a field the email does not fill,
+      // an email that cannot have reasons.
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/screeningCorrection__x_nonamex`,
+          {
+            subject: 'S',
+            body: '<p>B</p>',
+          },
+        )
+        .expect(400);
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/screeningCorrection__x_second`,
+          {
+            label: 'missing REFERENCES',
+            subject: 'S',
+            body: '<p>B</p>',
+          },
+        )
+        .expect(409);
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/screeningCorrection__x_second`,
+          {
+            label: 'Page count',
+            subject: 'S',
+            body: '<p>B</p>',
+          },
+        )
+        .expect(409);
+      await as(chair.token)
+        .put(reasonUrl, { body: '<p>{{not_a_field}}</p>' })
+        .expect(400);
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/submissionReceived__x_abcdef`,
+          {
+            label: 'Mine',
+            subject: 'S',
+            body: '<p>B</p>',
+          },
+        )
+        .expect(400);
+
+      // The dialog's choices list it after the fixed ones; picking it previews its words, and sending uses them.
+      const p = await preview('x_abc123').expect(200);
+      expect(p.body).toMatchObject({
+        version: 'x_abc123',
+        templateKey: 'screeningCorrection__x_abc123',
+        suggestedVersion: 'pages',
+      });
+      expect(p.body.subject).toMatch(/^Please add references – /);
+      // The heading of the email may use merge fields too.
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/screeningCorrection`,
+          {
+            label: 'Action required – {{conference_name}}',
+          },
+        )
+        .expect(200);
+      const headed = await preview('x_abc123').expect(200);
+      expect(headed.body.html).toContain(
+        'Action required – International Conference X 2027',
+      );
+      expect(headed.body.html).not.toContain('{{');
+      expect(p.body.text).toContain('needs a references list');
+      const ids = (p.body.versions as { id: string; label: string }[]).map(
+        (v) => v.id,
+      );
+      expect(ids).toHaveLength(8);
+      expect(ids[7]).toBe('x_abc123');
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'correction',
+          kind: 'main',
+          version: 'x_abc123',
+        })
+        .expect(200);
+      const sent = await t.db.query<{ subject: string; body: string }>(
+        'select subject, body from email_log where to_email = $1 order by created_at desc limit 1',
+        [author.email],
+      );
+      expect(sent.rows[0].subject).toMatch(/^Please add references – /);
+      expect(sent.rows[0].body).toContain('needs a references list');
+      // The reminders follow the reason the first email went out in (the check says "too short", the reason says references).
+      const reminderKey = (k: string) =>
+        `/conferences/${conferenceId}/email-templates/${k}__x_abc123`;
+      const rows = (await templates()).body.versionTemplates as {
+        key: string;
+      }[];
+      expect(rows.map((r) => r.key).sort()).toEqual(
+        [
+          'screeningCorrection__x_abc123',
+          'screeningCorrectionFinal__x_abc123',
+          'screeningCorrectionLastChance__x_abc123',
+          'screeningCorrectionReminder__x_abc123',
+        ].sort(),
+      );
+      await as(chair.token)
+        .put(reminderKey('screeningCorrectionReminder'), {
+          subject: 'Still missing: references – {{submission_id}}',
+        })
+        .expect(200);
+      for (const email of ['reminder', 'last', 'final'] as const) {
+        const r = await as(chair.token)
+          .post(`/submissions/${submissionId}/screening/1/preview`, {
+            stage: 'correction',
+            kind: email,
+          })
+          .expect(200);
+        // Each step is its own email: Reminder 1, Reminder 2 (the last day), and the chair's Last chance.
+        expect(r.body.templateKey).toBe(
+          {
+            reminder: 'screeningCorrectionReminder__x_abc123',
+            last: 'screeningCorrectionLastChance__x_abc123',
+            final: 'screeningCorrectionFinal__x_abc123',
+          }[email],
+        );
+        expect(r.body.text).not.toContain('too short');
+      }
+      // Picked on the reminder's tab before anything is sent, the same.
+      const picked = await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/preview`, {
+          stage: 'correction',
+          kind: 'reminder',
+          version: 'x_abc123',
+        })
+        .expect((r) => {
+          if (r.status !== 200) throw new Error(JSON.stringify(r.body));
+        });
+      expect(picked.body.subject).toMatch(/^Still missing: references/);
+      // A reason that does not exist answers 400.
+      await preview('x_nothere1').expect(400);
+
+      // Edit its words, then delete it: gone from the choices, and no longer accepted.
+      await as(chair.token)
+        .put(reasonUrl, { subject: 'References please – {{submission_id}}' })
+        .expect(200);
+      expect((await preview('x_abc123')).body.subject).toMatch(
+        /^References please – /,
+      );
+      await http()
+        .delete(api(reasonUrl))
+        .set('Authorization', `Bearer ${chair.token}`)
+        .expect(200);
+      const gone = (await templates()).body;
+      expect(gone.versionTemplates).toEqual([]);
+      expect(
+        gone.templates.find(
+          (x: { key: string }) => x.key === 'screeningCorrection',
+        ).versions,
+      ).toHaveLength(7);
+      await preview('x_abc123').expect(400);
+    });
+
+    it("sends the author's latest paper with an Initial Check email when the conference switched it on, and the latest one after a new upload", async () => {
+      const { chair, author, submissionId, conferenceId } = await setup();
+      await as(author.token)
+        .upload(submissionId, pdf(), 'paper.pdf')
+        .expect(201);
+      await as(chair.token)
+        .put(`/submissions/${submissionId}/screening/1`, {
+          record: {
+            check: {
+              decision: 'revision',
+              editable: true,
+              english: true,
+              column: 'single',
+              pages: '6',
+            },
+            correction: { reasons: [], deadline: '2026-12-20' },
+          },
+        })
+        .expect(200);
+      const url = `/conferences/${conferenceId}/email-templates/screeningCorrection`;
+      const names = async (kind = 'main') =>
+        (
+          await as(chair.token)
+            .post(`/submissions/${submissionId}/screening/1/preview`, {
+              stage: 'correction',
+              kind,
+            })
+            .expect(200)
+        ).body.attachments as string[];
+      expect(await names()).toEqual([]);
+      await as(chair.token).put(url, { attachPaper: true }).expect(200);
+      expect(await names()).toEqual(['paper.pdf']);
+      // The reminders are their own emails: the switch is not on for them.
+      expect(await names('reminder')).toEqual([]);
+      await as(chair.token)
+        .put(`${url}Reminder`, { attachPaper: true })
+        .expect(200);
+      expect(await names('reminder')).toEqual(['paper.pdf']);
+
+      await t.sendQueuedEmails();
+      t.outbox().length = 0;
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'correction',
+          kind: 'main',
+        })
+        .expect(200);
+      await t.sendQueuedEmails();
+      const mail = t.outbox().find((m) => m.to === author.email)!;
+      expect(mail.attachments?.map((a) => a.filename)).toEqual(['paper.pdf']);
+      expect(mail.attachments?.[0].content.length).toBeGreaterThan(0);
+
+      // A newer file of the paper: that one goes.
+      await as(author.token)
+        .upload(submissionId, pdf(), 'paper-v2.pdf')
+        .expect(201);
+      expect(await names()).toEqual(['paper-v2.pdf']);
+
+      // Too big for an email: no attachment, a link to the author's submission page instead (in the preview and in the sent email).
+      await t.db.query(
+        "update submission_files set size_bytes = 30 * 1024 * 1024 where file_name = 'paper-v2.pdf'",
+      );
+      expect(await names()).toEqual([]);
+      const big = await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/preview`, {
+          stage: 'correction',
+          kind: 'main',
+        })
+        .expect(200);
+      expect(big.body.text).toContain('too large to attach');
+      expect(big.body.text).toContain('paper-v2.pdf, 30 MB');
+      expect(big.body.html).toMatch(/href="[^"]*\/author\//);
+      t.outbox().length = 0;
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'correction',
+          kind: 'main',
+        })
+        .expect(200);
+      await t.sendQueuedEmails();
+      const bigMail = t.outbox().find((m) => m.to === author.email)!;
+      expect(bigMail.attachments ?? []).toHaveLength(0);
+      expect(bigMail.text).toContain('too large to attach');
+    });
+
+    it("sends the paper to a co-author's copy as well when the email's switch is on, and a link when it is too big", async () => {
+      const { chair, author, conferenceId } = await setup();
+      const coEmail = 'coauthor@example.test';
+      const paper = await as(author.token)
+        .post(`/conferences/${conferenceId}/submissions`, {
+          title: 'A paper with a co-author',
+          abstract: 'Abstract.',
+          keywords: ['test'],
+          authors: [
+            {
+              affiliation: 'Test University',
+              city: 'Pune',
+              country: 'India',
+              name: 'Ada Author',
+              email: author.email,
+              corresponding: true,
+            },
+            {
+              affiliation: 'Other University',
+              city: 'Delhi',
+              country: 'India',
+              name: 'Bo Coauthor',
+              email: coEmail,
+              corresponding: false,
+            },
+          ],
+        })
+        .expect(201);
+      const id = paper.body.id as string;
+      await as(author.token).upload(id, pdf(), 'co-paper.pdf').expect(201);
+      await as(chair.token)
+        .put(`/submissions/${id}/screening/1`, {
+          record: {
+            check: { decision: 'revision', pages: '6' },
+            correction: { reasons: [], deadline: '2026-12-20' },
+          },
+        })
+        .expect(200);
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/screeningCorrection`,
+          { attachPaper: true },
+        )
+        .expect(200);
+      const send = async () => {
+        await t.sendQueuedEmails();
+        t.outbox().length = 0;
+        await as(chair.token)
+          .post(`/submissions/${id}/screening/1/notify`, {
+            stage: 'correction',
+            kind: 'main',
+            coAuthors: true,
+          })
+          .expect(200);
+        await t.sendQueuedEmails();
+        return t.outbox().find((m) => m.to === coEmail)!;
+      };
+      const mail = await send();
+      expect(mail.attachments?.map((x) => x.filename)).toEqual([
+        'co-paper.pdf',
+      ]);
+      await t.db.query(
+        "update submission_files set size_bytes = 30 * 1024 * 1024 where file_name = 'co-paper.pdf'",
+      );
+      const big = await send();
+      expect(big.attachments ?? []).toHaveLength(0);
+      expect(big.text).toContain('too large to attach');
     });
 
     it('greets an author without an account by the full name on the paper, and an account by its first name', async () => {

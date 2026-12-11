@@ -72,6 +72,14 @@ export class UpdateConferenceTemplateDto {
   @IsString()
   @MaxLength(200)
   label?: string;
+
+  @ApiPropertyOptional({
+    description:
+      "Initial Check / Plagiarism Check emails: send the author's latest paper (PDF) with this email. One switch for the email and all its reasons.",
+  })
+  @IsOptional()
+  @IsBoolean()
+  attachPaper?: boolean;
 }
 
 export class UpdatePlatformTemplateDto {
@@ -203,6 +211,11 @@ export class AdminEmailLogQuery extends EmailLogQuery {
 // Responses ---------------------------------------------------------------------------------
 
 export class TemplateVersionResponse {
+  @ApiPropertyOptional({
+    description:
+      'true: a reason this conference added (it can be renamed and deleted).',
+  })
+  custom?: boolean;
   @ApiProperty({ example: 'screeningRevision__ai' }) key: string;
   @ApiProperty({ example: 'AI content too high' }) label: string;
   @ApiProperty({
@@ -241,6 +254,16 @@ export class PlatformTemplateResponse {
       'When the wording depends on the case: the versions of this email, each its own template (key "<email>__<id>"; the first is this one). The system sends the one that fits; the editor shows them as tabs. Empty for most emails.',
   })
   versions: TemplateVersionResponse[];
+  @ApiPropertyOptional({
+    description:
+      'The Initial Check correction email: a conference can add reasons (versions) of its own to it.',
+  })
+  canAddVersions?: boolean;
+  @ApiPropertyOptional({
+    description:
+      "Initial Check / Plagiarism Check emails: the conference sends the author's latest paper (PDF) with this email (default false).",
+  })
+  attachPaper?: boolean;
   @ApiProperty({ nullable: true, type: String, format: 'date-time' })
   updatedAt: string | null;
 }
@@ -268,9 +291,25 @@ export class CustomEmailResponse {
   @ApiProperty({ format: 'date-time' }) updatedAt: string;
 }
 
+export class VersionTemplateResponse {
+  @ApiProperty({ example: 'screeningCorrection__x_k3j2a9' }) key: string;
+  @ApiProperty({ example: 'x_k3j2a9' }) id: string;
+  @ApiProperty({ description: "The reason's name." }) name: string;
+  @ApiProperty() enabled: boolean;
+  @ApiProperty() subject: string;
+  @ApiProperty() body: string;
+  @ApiProperty({ format: 'date-time' }) updatedAt: string;
+}
+
 export class ConferenceTemplatesResponse {
   @ApiProperty({ type: [ConferenceTemplateResponse] })
   templates: ConferenceTemplateResponse[];
+  @ApiProperty({
+    type: [VersionTemplateResponse],
+    description:
+      'The reasons this conference added to emails that allow it (key "<email>__x_<id>"): each its own text.',
+  })
+  versionTemplates: VersionTemplateResponse[];
   @ApiProperty({ type: [CustomEmailResponse] })
   customEmails: CustomEmailResponse[];
 }

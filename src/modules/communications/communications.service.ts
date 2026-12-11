@@ -7,6 +7,7 @@ import type { Executor } from '../../core/database/database.types.js';
 import {
   conferenceEmailTemplates,
   conferenceMembers,
+  conferences,
   emailLog,
   emailTemplates,
   profiles,
@@ -23,7 +24,15 @@ import {
   VALID_EMAIL,
 } from '../../core/email/email-render.js';
 import { EMAIL_SAMPLE_VALUES } from '../../core/email/email-samples.js';
+import { emailAttachesPaper } from '../../core/policy/conference-policy.js';
 import {
+  CUSTOM_VERSION_EMAILS,
+  emailOfKey,
+  CUSTOM_VERSION_KEY,
+  fieldsKeyOf,
+  reasonBaseKey,
+  isCustomVersionKey,
+  reasonFamilyOf,
   TEMPLATE_ALSO_FILLED,
   TEMPLATE_FIELDS,
   TEMPLATE_VERSIONS,
@@ -118,8 +127,46 @@ export class CommunicationsService {
     user: AuthUser,
     conferenceId: string,
   ): Promise<ConferenceTemplatesResponse> {
-    await this.requireChair(user, conferenceId, this.database.db);
-    return this.readConferenceTemplates(this.database.db, conferenceId);
+    return this.database.transaction(async (tx) => {
+      await this.requireChair(user, conferenceId, tx);
+      await this.completeReasonFamilies(tx, conferenceId, user.id);
+      return this.readConferenceTemplates(tx, conferenceId);
+    });
+  }
+
+  /**
+   * A reason has one row per email of its family. Reasons saved before an email joined the family (the Initial Check
+   * reminders) get their missing rows here, so the reminders follow them.
+   */
+  private async completeReasonFamilies(
+    tx: Executor,
+    conferenceId: string,
+    userId: string,
+  ): Promise<void> {
+    const rows = await tx
+      .select({
+        key: conferenceEmailTemplates.key,
+        label: conferenceEmailTemplates.label,
+      })
+      .from(conferenceEmailTemplates)
+      .where(eq(conferenceEmailTemplates.conferenceId, conferenceId));
+    const keys = new Set(rows.map((r) => r.key));
+    for (const r of rows) {
+      const m = CUSTOM_VERSION_KEY.exec(r.key);
+      if (!m || !isCustomVersionKey(r.key)) continue;
+      const missing = reasonFamilyOf(m[1]).some(
+        (email) => !keys.has(`${email}__${m[2]}`),
+      );
+      if (missing) {
+        await this.syncReasonSiblings(
+          tx,
+          conferenceId,
+          r.key,
+          r.label ?? 'New reason',
+          userId,
+        );
+      }
+    }
   }
 
   /**
@@ -141,13 +188,25 @@ export class CommunicationsService {
           'A custom email key is "custom:" and up to 64 letters, digits, "-" or "_".',
         );
       }
+      // A reason the conference adds to an email ("screeningCorrection__x_k3j2"): worded like the email's "Other reason" version.
+      const extra = isCustomVersionKey(key);
+      if (CUSTOM_VERSION_KEY.test(key) && !extra) {
+        throw AppException.validation(
+          'This email cannot have reasons of its own.',
+        );
+      }
       const base = custom
         ? undefined
         : (
             await tx
               .select()
               .from(emailTemplates)
-              .where(eq(emailTemplates.key, key))
+              .where(
+                eq(
+                  emailTemplates.key,
+                  extra ? reasonBaseKey(CUSTOM_VERSION_KEY.exec(key)![1]) : key,
+                ),
+              )
           )[0];
       if (!custom && !base) {
         throw AppException.notFound('The email template');
@@ -156,6 +215,19 @@ export class CommunicationsService {
         throw AppException.businessRule(
           'Account emails are the same for every conference; a Super Admin changes them.',
         );
+      }
+      // Only the "send the paper with it" switch: no copy of the email is made for it.
+      if (
+        dto.attachPaper !== undefined &&
+        !custom &&
+        !extra &&
+        dto.subject === undefined &&
+        dto.body === undefined &&
+        dto.enabled === undefined &&
+        dto.label === undefined
+      ) {
+        await this.setAttachPaper(tx, conferenceId, key, dto.attachPaper);
+        return this.readConferenceTemplates(tx, conferenceId);
       }
       const [current] = await tx
         .select()
@@ -166,6 +238,15 @@ export class CommunicationsService {
             eq(conferenceEmailTemplates.key, key),
           ),
         );
+      if (extra) {
+        await this.checkReasonName(
+          tx,
+          conferenceId,
+          key,
+          current === undefined,
+          dto.label,
+        );
+      }
       if (!custom) {
         this.refuseUnknownFields(
           key,
@@ -183,8 +264,11 @@ export class CommunicationsService {
         label: custom
           ? (dto.label ?? current?.label ?? 'Untitled Email') ||
             'Untitled Email'
-          : // A platform email's label is the heading inside it: the chair can word it for this conference.
-            dto.label?.trim() || current?.label || base?.label || null,
+          : extra
+            ? // A reason's label is its name (the choice the chair sees when sending).
+              dto.label?.trim() || current?.label || 'New reason'
+            : // A platform email's label is the heading inside it: the chair can word it for this conference.
+              dto.label?.trim() || current?.label || base?.label || null,
         isCustom: custom,
         updatedBy: user.id,
       };
@@ -198,6 +282,18 @@ export class CommunicationsService {
           ],
           set: { ...values, updatedAt: new Date() },
         });
+      if (extra) {
+        await this.syncReasonSiblings(
+          tx,
+          conferenceId,
+          key,
+          values.label ?? 'New reason',
+          user.id,
+        );
+      }
+      if (dto.attachPaper !== undefined) {
+        await this.setAttachPaper(tx, conferenceId, key, dto.attachPaper);
+      }
       await this.audit.record(
         {
           action: 'conference.email_template_updated',
@@ -213,6 +309,142 @@ export class CommunicationsService {
     });
   }
 
+  /** The chair's switch "send the author's latest paper with this email" (conferences.settings.emailAttachPaper). */
+  private async setAttachPaper(
+    tx: Executor,
+    conferenceId: string,
+    key: string,
+    on: boolean,
+  ): Promise<void> {
+    const email = emailOfKey(key);
+    if (!CUSTOM_VERSION_EMAILS.includes(email)) {
+      throw AppException.validation(
+        'Only the Initial Check and Plagiarism Check emails can go with the paper.',
+      );
+    }
+    await tx
+      .update(conferences)
+      .set({
+        settings: sql`jsonb_set(coalesce(${conferences.settings}, '{}'::jsonb), '{emailAttachPaper}', coalesce(${conferences.settings} -> 'emailAttachPaper', '{}'::jsonb) || ${JSON.stringify({ [email]: on })}::jsonb)`,
+      })
+      .where(eq(conferences.id, conferenceId));
+  }
+
+  /**
+   * A reason is one row per email of its family (Plagiarism Check: the first email, its reminder, last chance and final
+   * email): after one is saved, the others get a row with the same name (a new one starts from that email's "Other
+   * reason" words), so a reminder can follow the reason the first email went out in.
+   */
+  private async syncReasonSiblings(
+    tx: Executor,
+    conferenceId: string,
+    key: string,
+    label: string,
+    userId: string,
+  ): Promise<void> {
+    const m = CUSTOM_VERSION_KEY.exec(key)!;
+    for (const email of reasonFamilyOf(m[1]).filter((e) => e !== m[1])) {
+      const siblingKey = `${email}__${m[2]}`;
+      const [row] = await tx
+        .select()
+        .from(conferenceEmailTemplates)
+        .where(
+          and(
+            eq(conferenceEmailTemplates.conferenceId, conferenceId),
+            eq(conferenceEmailTemplates.key, siblingKey),
+          ),
+        );
+      if (row) {
+        if (row.label !== label) {
+          await tx
+            .update(conferenceEmailTemplates)
+            .set({ label, updatedBy: userId, updatedAt: new Date() })
+            .where(
+              and(
+                eq(conferenceEmailTemplates.conferenceId, conferenceId),
+                eq(conferenceEmailTemplates.key, siblingKey),
+              ),
+            );
+        }
+        continue;
+      }
+      const otherKey = reasonBaseKey(email);
+      const [platform] = await tx
+        .select()
+        .from(emailTemplates)
+        .where(eq(emailTemplates.key, otherKey));
+      const [mine] = await tx
+        .select()
+        .from(conferenceEmailTemplates)
+        .where(
+          and(
+            eq(conferenceEmailTemplates.conferenceId, conferenceId),
+            eq(conferenceEmailTemplates.key, otherKey),
+          ),
+        );
+      await tx.insert(conferenceEmailTemplates).values({
+        conferenceId,
+        key: siblingKey,
+        label,
+        enabled: true,
+        subject: mine?.subject.trim()
+          ? mine.subject
+          : (platform?.subject ?? ''),
+        // A reminder's own wording lists the failed checks ({{problem_list}}); a reason of the chair's names its own problem.
+        body: (mine?.body.trim() ? mine.body : (platform?.body ?? '')).replace(
+          '{{problem_list}}',
+          '',
+        ),
+        isCustom: false,
+        updatedBy: userId,
+      });
+    }
+  }
+
+  /**
+   * A reason a conference adds to an email: its name is wanted, differs from the email's own reasons and the conference's other
+   * ones, and there are at most 20.
+   */
+  private async checkReasonName(
+    tx: Executor,
+    conferenceId: string,
+    key: string,
+    creating: boolean,
+    label: string | undefined,
+  ): Promise<void> {
+    const email = CUSTOM_VERSION_KEY.exec(key)![1];
+    if (creating && !label?.trim()) {
+      throw AppException.validation('Give the reason a name.');
+    }
+    if (!label?.trim()) return;
+    const name = label.trim().toLowerCase();
+    const taken = [
+      ...(TEMPLATE_VERSIONS[email] ?? []).map((v) => v.label),
+      ...(
+        await tx
+          .select({
+            key: conferenceEmailTemplates.key,
+            label: conferenceEmailTemplates.label,
+          })
+          .from(conferenceEmailTemplates)
+          .where(eq(conferenceEmailTemplates.conferenceId, conferenceId))
+      )
+        .filter((r) => r.key !== key && r.key.startsWith(`${email}__x_`))
+        .map((r) => r.label ?? ''),
+    ];
+    if (taken.some((t) => t.trim().toLowerCase() === name)) {
+      throw AppException.conflict('There is already a reason with this name.');
+    }
+    if (
+      creating &&
+      taken.length - (TEMPLATE_VERSIONS[email] ?? []).length >= 20
+    ) {
+      throw AppException.businessRule(
+        'A conference can have at most 20 reasons of its own.',
+      );
+    }
+  }
+
   /**
    * A merge field the email does not fill would go out empty, so a chair cannot save one. A field that is
    * already in the saved text is left alone (an older copy still saves); emails without a list are not checked.
@@ -222,9 +454,12 @@ export class CommunicationsService {
     edited: { subject?: string; body?: string },
     saved: { subject: string; body: string },
   ): void {
-    const known = TEMPLATE_FIELDS[key];
+    const known = TEMPLATE_FIELDS[fieldsKeyOf(key)];
     if (!known) return;
-    const allowed = new Set([...known, ...(TEMPLATE_ALSO_FILLED[key] ?? [])]);
+    const allowed = new Set([
+      ...known,
+      ...(TEMPLATE_ALSO_FILLED[fieldsKeyOf(key)] ?? []),
+    ]);
     const used = (text: string) =>
       [...text.matchAll(/{{\s*(\w+)\s*}}/g)].map((m) => m[1]);
     const already = new Set([...used(saved.subject), ...used(saved.body)]);
@@ -257,10 +492,21 @@ export class CommunicationsService {
         eq(conferenceEmailTemplates.conferenceId, conferenceId),
         eq(conferenceEmailTemplates.key, key),
       );
-      if (key.startsWith(CUSTOM_PREFIX)) {
+      if (key.startsWith(CUSTOM_PREFIX) || isCustomVersionKey(key)) {
+        // A reason is one row per email of its family (the first email and its reminders): all go.
+        const reason = CUSTOM_VERSION_KEY.exec(key);
+        const keys =
+          reason && isCustomVersionKey(key)
+            ? reasonFamilyOf(reason[1]).map((e) => `${e}__${reason[2]}`)
+            : [key];
         const gone = await tx
           .delete(conferenceEmailTemplates)
-          .where(where)
+          .where(
+            and(
+              eq(conferenceEmailTemplates.conferenceId, conferenceId),
+              inArray(conferenceEmailTemplates.key, keys),
+            ),
+          )
           .returning({ key: conferenceEmailTemplates.key });
         if (gone.length === 0) {
           throw AppException.notFound('The email');
@@ -314,6 +560,17 @@ export class CommunicationsService {
       .where(eq(conferenceEmailTemplates.conferenceId, conferenceId))
       .orderBy(asc(conferenceEmailTemplates.updatedAt));
     const copies = new Map(own.map((c) => [c.key, c]));
+    const [conference] = await executor
+      .select({ settings: conferences.settings })
+      .from(conferences)
+      .where(eq(conferences.id, conferenceId));
+    const settings = conference?.settings;
+    // The reasons the conference added to an email, by email.
+    const extraOf = (email: string) =>
+      own.filter((c) => {
+        const m = CUSTOM_VERSION_KEY.exec(c.key);
+        return m !== null && m[1] === email && isCustomVersionKey(c.key);
+      });
     return {
       templates: platform
         .filter((t) => t.module !== 'account')
@@ -321,7 +578,21 @@ export class CommunicationsService {
           const copy = copies.get(t.key);
           const subject = copy?.subject.trim() ? copy.subject : t.subject;
           const body = copy?.body.trim() ? copy.body : t.body;
-          return Object.assign(toPlatform(t), {
+          const shown = toPlatform(t);
+          if (CUSTOM_VERSION_EMAILS.includes(t.key)) {
+            shown.canAddVersions = true;
+            shown.attachPaper = emailAttachesPaper(settings, t.key);
+            shown.versions = [
+              ...shown.versions,
+              ...extraOf(t.key).map((c) => ({
+                key: c.key,
+                label: c.label ?? 'New reason',
+                hint: 'A reason you added: sent when you pick it.',
+                custom: true,
+              })),
+            ];
+          }
+          return Object.assign(shown, {
             subject,
             body,
             updatedAt: (copy?.updatedAt ?? t.updatedAt).toISOString(),
@@ -331,8 +602,23 @@ export class CommunicationsService {
             defaultBody: t.body,
           });
         }),
+      versionTemplates: own
+        .filter((c) => isCustomVersionKey(c.key))
+        .map((c) => ({
+          key: c.key,
+          id: c.key.split('__')[1],
+          name: c.label ?? '',
+          enabled: c.enabled,
+          subject: c.subject,
+          body: c.body,
+          updatedAt: c.updatedAt.toISOString(),
+        })),
       customEmails: own
-        .filter((c) => c.isCustom || c.key.startsWith(CUSTOM_PREFIX))
+        .filter(
+          (c) =>
+            !isCustomVersionKey(c.key) &&
+            (c.isCustom || c.key.startsWith(CUSTOM_PREFIX)),
+        )
         .map((c) => ({
           key: c.key,
           id: c.key.slice(CUSTOM_PREFIX.length),

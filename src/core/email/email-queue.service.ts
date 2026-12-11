@@ -19,7 +19,7 @@ import {
   type TemplateValues,
   VALID_EMAIL,
 } from './email-render.js';
-import { versionKey } from './template-fields.js';
+import { isCustomVersionKey, versionKey } from './template-fields.js';
 
 /** The conference an email is about: its templates are used, its name fills the frame. */
 export interface EmailConference {
@@ -48,6 +48,8 @@ export interface TemplateEmail extends EmailBase {
    */
   version?: string;
   values?: TemplateValues;
+  /** Trusted HTML added after the template's text (e.g. "the paper is too big to attach: download it here"). */
+  afterBodyHtml?: string;
 }
 
 /** An email whose subject and HTML body are written by the caller (a chair's own message). */
@@ -204,8 +206,11 @@ export class EmailQueueService {
           ...recipientNames(email, names.get(address.toLowerCase())),
         };
         subject = renderTemplate(template.subject, values, { html: false });
-        body = renderTemplate(template.body, values, { html: true });
-        label = template.label;
+        body =
+          renderTemplate(template.body, values, { html: true }) +
+          (email.afterBodyHtml ?? '');
+        // The heading can use merge fields too ("Action required – {{conference_name}}").
+        label = renderTemplate(template.label, values, { html: false });
       } else {
         subject = email.subject;
         body = email.body;
@@ -284,11 +289,13 @@ export class EmailQueueService {
       ...email.values,
       ...recipientNames(email, names.get(email.to.email.trim().toLowerCase())),
     };
-    const body = renderTemplate(template.body, values, { html: true });
+    const body =
+      renderTemplate(template.body, values, { html: true }) +
+      (email.afterBodyHtml ?? '');
     return {
       subject: renderTemplate(template.subject, values, { html: false }),
       html: frameEmail(body, {
-        title: template.label,
+        title: renderTemplate(template.label, values, { html: false }),
         conferenceName: email.conference?.title,
         conferenceAcronym: email.conference?.acronym,
       }),
@@ -425,6 +432,18 @@ export class EmailQueueService {
           return null;
         }
         const vKey = versionKey(key, version);
+        // A reason the conference added has no platform row: its words are the conference's own row.
+        const reason =
+          !platform.has(vKey) && isCustomVersionKey(vKey)
+            ? copyOf(vKey)
+            : undefined;
+        if (reason) {
+          return {
+            label: copy?.label?.trim() || base.label,
+            subject: reason.subject.trim() ? reason.subject : base.subject,
+            body: reason.body.trim() ? reason.body : base.body,
+          };
+        }
         const words = platform.get(vKey) ?? base;
         const wordsCopy = platform.has(vKey) ? copyOf(vKey) : copy;
         return {
