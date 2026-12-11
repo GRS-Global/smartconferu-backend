@@ -1,4 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import { and, desc, eq, inArray } from 'drizzle-orm';
+import {
+  conferences,
+  submissionFiles,
+} from '../../core/database/schema/index.js';
+import { emailAttachesPaper } from '../../core/policy/conference-policy.js';
 import type { Executor } from '../../core/database/database.types.js';
 import {
   emailDate,
@@ -34,6 +40,9 @@ import {
   plagiarismWording,
 } from './screening/plagiarism-notice.js';
 import { deadlineDay } from './screening/screening-reminders.js';
+
+/** A paper bigger than this goes as a link, not an attachment (the email worker sends at most 20 MB in all, reports included). */
+const PAPER_ATTACH_MAX_BYTES = 15 * 1024 * 1024;
 
 /** Everything the paper emails are built from. */
 export interface PaperContext {
@@ -462,6 +471,53 @@ export class SubmissionEmailsService {
   }
 
   /**
+   * The author's latest paper file as an email attachment, when the conference switched "send the paper with this email" on for the email
+   * (null otherwise, or when the paper has no file yet). `already` = paths that go anyway.
+   */
+  private async latestPaperFor(
+    executor: Executor,
+    ctx: PaperContext,
+    template: string,
+    already: readonly string[],
+  ): Promise<{
+    file: { path: string; fileName: string } | null;
+    tooBig: { fileName: string; sizeBytes: number } | null;
+  }> {
+    const none = { file: null, tooBig: null };
+    const [conference] = await executor
+      .select({ settings: conferences.settings })
+      .from(conferences)
+      .where(eq(conferences.id, ctx.conference.id));
+    if (!emailAttachesPaper(conference?.settings, template)) return none;
+    const [file] = await executor
+      .select({
+        path: submissionFiles.storagePath,
+        fileName: submissionFiles.fileName,
+        sizeBytes: submissionFiles.sizeBytes,
+      })
+      .from(submissionFiles)
+      .where(
+        and(
+          eq(submissionFiles.submissionId, ctx.submission.id),
+          inArray(submissionFiles.kind, ['paper', 'revision', 'camera_ready']),
+        ),
+      )
+      .orderBy(desc(submissionFiles.version), desc(submissionFiles.uploadedAt))
+      .limit(1);
+    if (!file || already.includes(file.path) || file.path.includes('..')) {
+      return none;
+    }
+    // A mail carries at most ~20 MB: a bigger paper goes as a link to the author's submission page instead.
+    if ((file.sizeBytes ?? 0) > PAPER_ATTACH_MAX_BYTES) {
+      return {
+        file: null,
+        tooBig: { fileName: file.fileName, sizeBytes: file.sizeBytes ?? 0 },
+      };
+    }
+    return { file: { path: file.path, fileName: file.fileName }, tooBig: null };
+  }
+
+  /**
    * A screening decision on version n: correction (Initial Check), revision (Plagiarism Check) or
    * a rejection. Uses what the chair saved on that version. Co-authors only when asked.
    */
@@ -495,8 +551,8 @@ export class SubmissionEmailsService {
             {
               reminder: 'Reminder',
               last: 'LastChance',
-              // The chair's Last chance after the deadline: its own plagiarism email; the Initial Check has just the one last-chance email.
-              final: stage === 'revision' ? 'Final' : 'LastChance',
+              // The chair's Last chance after the deadline: its own email (Reminder 2, the last day, is "LastChance").
+              final: 'Final',
               main: '',
             } as const
           )[kind];
@@ -543,16 +599,30 @@ export class SubmissionEmailsService {
       : all.updates;
     const coAuthors = only ? [] : all.coAuthors;
     // A Plagiarism Check revision or rejection carries the report(s) the chair added to that version.
-    const attachments =
+    const reportFiles =
       stage === 'correction'
         ? []
         : screeningReportFiles(record, notice.skipFiles);
+    // The conference can send the author's latest paper (PDF) with an Initial Check / Plagiarism Check email (Email Templates).
+    const { file: paper, tooBig } =
+      stage === 'reject'
+        ? { file: null, tooBig: null }
+        : await this.latestPaperFor(
+            executor,
+            ctx,
+            template,
+            reportFiles.map((f) => f.path),
+          );
+    const attachments = paper ? [...reportFiles, paper] : reportFiles;
+    const afterBodyHtml = tooBig
+      ? `<p>Your paper (${escapeHtml(tooBig.fileName)}, ${Math.round(tooBig.sizeBytes / 1048576)} MB) is too large to attach to an email. You can download it from your submission page: <a href="${escapeHtml(this.link(appPaths.authorPaper(ctx.conference.slug, pid)))}">${escapeHtml(this.link(appPaths.authorPaper(ctx.conference.slug, pid)))}</a></p>`
+      : undefined;
     // The version that fits: a Plagiarism Check revision by the report (similarity, AI, both, other), an
     // Initial Check correction's first email by the checks that failed. Such an email always names its
     // version ('' = its own text), so the dialog can offer the others.
     const hasVersions =
       (stage === 'revision' && Boolean(notice.plagiarism)) ||
-      (stage === 'correction' && kind === 'main' && Boolean(notice.correction));
+      (stage === 'correction' && Boolean(notice.correction));
     const version =
       stage === 'revision' && notice.plagiarism
         ? chosenVersion(
@@ -562,49 +632,34 @@ export class SubmissionEmailsService {
             () =>
               plagiarismVersion(plagiarismFigures(record, notice.plagiarism!)),
           )
-        : stage === 'correction' && kind === 'main' && notice.correction
+        : stage === 'correction' && notice.correction
           ? chosenVersion(
               template,
               record.correction?.emailVersion,
               notice.version,
-              () => correctionVersion(notice.correction!),
+              // The reminders have no fixed versions: only a reason of the conference's own changes them.
+              () =>
+                kind === 'main' ? correctionVersion(notice.correction!) : '',
             )
           : '';
-    const out: OutgoingEmail[] = updates.map((a): TemplateEmail => ({
+    // Every author who gets this notice gets the same email, the conference's own wording for it (same version, reason,
+    // deadline, report and paper), each greeted by their own first name.
+    const mailTo = (a: Recipient): TemplateEmail => ({
       ...this.base(ctx),
       template,
       ...(hasVersions ? { version } : {}),
+      ...(afterBodyHtml ? { afterBodyHtml } : {}),
       recipientType: 'Author',
       to: a,
       values: { ...values, first_name: firstName(a.name, a.email) },
       ...(attachments.length ? { attachments } : {}),
-    }));
+    });
+    const out: OutgoingEmail[] = updates.map(mailTo);
     if (notice.coAuthors && stage !== 'reject') {
       const already = new Set(updates.map((a) => key(a.email)));
-      const corresponding =
-        (updates.find((a) => a.corresponding) ?? updates[0])?.name ??
-        'the corresponding author';
-      for (const a of coAuthors.filter((c) => !already.has(key(c.email)))) {
-        out.push({
-          ...this.base(ctx),
-          template: 'screeningCoAuthor',
-          recipientType: 'Author',
-          to: a,
-          values: {
-            first_name: firstName(a.name, a.email),
-            paper_title: ctx.submission.title,
-            submission_id: String(ctx.submission.paperNo),
-            corresponding_name: corresponding,
-            kind_note: {
-              reminder: 'Reminder: ',
-              last: 'Final reminder: ',
-              final: 'Last chance: ',
-              main: '',
-            }[kind],
-            deadline: reasons.deadline || 'the date on the submission page',
-          },
-        });
-      }
+      out.push(
+        ...coAuthors.filter((c) => !already.has(key(c.email))).map(mailTo),
+      );
     }
     return out;
   }

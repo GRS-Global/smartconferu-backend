@@ -1,4 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import { and, asc, eq, like } from 'drizzle-orm';
+import {
+  conferenceEmailTemplates,
+  conferences,
+} from '../../core/database/schema/index.js';
+import { emailAttachesPaper } from '../../core/policy/conference-policy.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import type { Tx } from '../../core/database/database.types.js';
 import { EmailQueueService } from '../../core/email/email-queue.service.js';
@@ -24,6 +30,10 @@ import {
 } from './screening/plagiarism-notice.js';
 import {
   choiceOf,
+  CUSTOM_VERSION_EMAILS,
+  CUSTOM_VERSION_ID,
+  isCustomVersionKey,
+  reasonFamilyOf,
   TEMPLATE_VERSIONS,
 } from '../../core/email/template-fields.js';
 import {
@@ -110,6 +120,79 @@ export class ScreeningNoticeService {
   }
 
   /**
+   * The reasons the conference added to an email in its Email Templates ("<email>__x_<id>"): id and name, in the order they were added
+   * (the id starts from the time).
+   */
+  private async reasonsOf(tx: Tx, conferenceId: string, email: string) {
+    const rows = await tx
+      .select({
+        key: conferenceEmailTemplates.key,
+        label: conferenceEmailTemplates.label,
+      })
+      .from(conferenceEmailTemplates)
+      .where(
+        and(
+          eq(conferenceEmailTemplates.conferenceId, conferenceId),
+          like(conferenceEmailTemplates.key, `${email}\\_\\_x\\_%`),
+        ),
+      )
+      .orderBy(asc(conferenceEmailTemplates.key));
+    return rows
+      .filter((r) => isCustomVersionKey(r.key))
+      .map((r) => ({
+        id: r.key.split('__')[1],
+        label: r.label ?? 'New reason',
+      }));
+  }
+
+  /**
+   * The record without a reason that has been deleted since: the reason an earlier email went out in is kept in the record so the
+   * reminders follow it, but a reminder must not fall back to the email's own words when that reason is gone (the fitting one is used).
+   */
+  private async withoutGoneReason(
+    tx: Tx,
+    conferenceId: string,
+    record: ScreeningRecord,
+    stage: ScreeningNotice['stage'],
+  ): Promise<ScreeningRecord> {
+    const family =
+      stage === 'revision'
+        ? 'screeningRevision'
+        : stage === 'correction'
+          ? 'screeningCorrection'
+          : null;
+    const saved =
+      stage === 'revision'
+        ? record.outcome?.emailVersion
+        : record.correction?.emailVersion;
+    if (!family || !saved || !CUSTOM_VERSION_ID.test(saved)) return record;
+    const live = await this.reasonsOf(tx, conferenceId, family);
+    if (live.some((r) => r.id === saved)) return record;
+    return stage === 'revision'
+      ? { ...record, outcome: { ...record.outcome, emailVersion: undefined } }
+      : {
+          ...record,
+          correction: { ...record.correction, emailVersion: undefined },
+        };
+  }
+
+  /** A reason the chair picked must still be on the conference's list (it can be deleted in Email Templates meanwhile). */
+  private async requireReason(
+    tx: Tx,
+    conferenceId: string,
+    email: string,
+    choice: string | undefined,
+  ) {
+    if (!choice || !CUSTOM_VERSION_ID.test(choice)) return;
+    const reasons = await this.reasonsOf(tx, conferenceId, email);
+    if (!reasons.some((r) => r.id === choice)) {
+      throw AppException.validation(
+        'This reason was removed from Email Templates. Pick another one.',
+      );
+    }
+  }
+
+  /**
    * The email a screening notice would send to the corresponding author, rendered from the template as it is
    * now (the conference's copy wins), without sending anything. `deadline` (ISO day) stands in for the due
    * date the chair is choosing in the dialog and has not saved yet.
@@ -130,9 +213,15 @@ export class ScreeningNoticeService {
         'Save the screening decision before previewing the email.',
       );
     }
-    const record: ScreeningRecord = deadline
+    const dated: ScreeningRecord = deadline
       ? { ...saved, outcome: { ...saved.outcome, deadline } }
       : saved;
+    const record = await this.withoutGoneReason(
+      tx,
+      submission.conferenceId,
+      dated,
+      notice.stage,
+    );
     const info = (await this.submissions.conferenceInfo(
       tx,
       submission.conferenceId,
@@ -162,7 +251,29 @@ export class ScreeningNoticeService {
         'No author of this paper has an email address on file.',
       );
     }
-    const email = await this.emails.preview(tx, first);
+    // The reasons are shared by the emails of a family (the first email and its reminders): the first one names them.
+    const familyEmail = reasonFamilyOf(first.template)[0] ?? first.template;
+    await this.requireReason(
+      tx,
+      submission.conferenceId,
+      familyEmail,
+      notice.version,
+    );
+    // The files that go with it (the paper, when the conference sends it): the dialog names them.
+    const email = {
+      ...(await this.emails.preview(tx, first)),
+      attachments: (first.attachments ?? []).map((a) => a.fileName),
+      // Whether the conference sends the paper with this email at all (its switch in Email Templates).
+      attachPaper: emailAttachesPaper(
+        (
+          await tx
+            .select({ settings: conferences.settings })
+            .from(conferences)
+            .where(eq(conferences.id, submission.conferenceId))
+        )[0]?.settings,
+        first.template,
+      ),
+    };
     const versions =
       first.version !== undefined
         ? TEMPLATE_VERSIONS[first.template]
@@ -170,6 +281,10 @@ export class ScreeningNoticeService {
     if (!versions) {
       return email;
     }
+    // The reasons this conference added to the email come after the fixed ones.
+    const reasons = CUSTOM_VERSION_EMAILS.includes(first.template)
+      ? await this.reasonsOf(tx, submission.conferenceId, familyEmail)
+      : [];
     // The versions the chair can pick, the one shown, and the one that fits (and why).
     const shownId = email.templateKey.includes('__')
       ? email.templateKey.split('__')[1]
@@ -179,11 +294,18 @@ export class ScreeningNoticeService {
       : correctionVersion(correction!);
     return {
       ...email,
-      versions: versions.map((v) => ({
-        id: v.choice,
-        label: v.label,
-        hint: v.hint,
-      })),
+      versions: [
+        ...versions.map((v) => ({
+          id: v.choice,
+          label: v.label,
+          hint: v.hint,
+        })),
+        ...reasons.map((r) => ({
+          id: r.id,
+          label: r.label,
+          hint: 'A reason you added in Email Templates.',
+        })),
+      ],
       version: choiceOf(first.template, shownId),
       suggestedVersion: choiceOf(first.template, fits),
       ...(plagiarism
@@ -240,14 +362,20 @@ export class ScreeningNoticeService {
     notice: ScreeningNotice,
     by: AuthUser | null,
   ) {
-    const record = (
+    const saved = (
       submission.screening as Record<string, ScreeningRecord | undefined>
     )[String(version)];
-    if (!record) {
+    if (!saved) {
       throw AppException.businessRule(
         'Save the screening decision before emailing the authors.',
       );
     }
+    const record = await this.withoutGoneReason(
+      tx,
+      submission.conferenceId,
+      saved,
+      notice.stage,
+    );
     const info = (await this.submissions.conferenceInfo(
       tx,
       submission.conferenceId,
@@ -278,6 +406,16 @@ export class ScreeningNoticeService {
           link: appPaths.authorPaper(info.slug, pid),
         },
       );
+    if (notice.stage === 'correction' || notice.stage === 'revision') {
+      await this.requireReason(
+        tx,
+        submission.conferenceId,
+        notice.stage === 'revision'
+          ? 'screeningRevision'
+          : 'screeningCorrection',
+        notice.version,
+      );
+    }
     const { plagiarism, correction } = await this.contextsFor(
       tx,
       submission,

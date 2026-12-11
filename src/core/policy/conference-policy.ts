@@ -143,3 +143,11 @@ export function paperPolicyOf(
     editAfterAccept: s.editAfterAccept,
   };
 }
+
+/**
+ * Whether an Initial Check / Plagiarism Check email goes with the author's latest paper (PDF): the chair's switch in Email Templates,
+ * kept in `conferences.settings.emailAttachPaper` as { <email key>: true } (default off). One switch per email, for all its reasons.
+ */
+export function emailAttachesPaper(settings: unknown, email: string): boolean {
+  return obj(obj(settings).emailAttachPaper)[email] === true;
+}

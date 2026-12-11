@@ -148,6 +148,7 @@ const LISTED: Readonly<Record<string, readonly string[]>> = {
   screeningCorrection: CORRECTION,
   screeningCorrectionReminder: CORRECTION,
   screeningCorrectionLastChance: CORRECTION,
+  screeningCorrectionFinal: CORRECTION,
   screeningRevision: REVISION,
   screeningRevisionReminder: REVISION,
   screeningRevisionLastChance: REVISION,
@@ -403,6 +404,16 @@ const CORRECTION_VERSIONS: readonly TemplateVersion[] = [
   },
 ];
 
+/** The Initial Check reminders: their own words, plus the reasons of the conference (they follow the reason of the first email). */
+const REMINDER_VERSIONS: readonly TemplateVersion[] = [
+  {
+    id: '',
+    choice: 'standard',
+    label: 'Standard',
+    hint: 'Sent when the first email went out with one of the fixed reasons: it lists what is still open.',
+  },
+];
+
 export const TEMPLATE_VERSIONS: Readonly<
   Record<string, readonly TemplateVersion[]>
 > = {
@@ -411,7 +422,58 @@ export const TEMPLATE_VERSIONS: Readonly<
   screeningRevisionLastChance: PLAGIARISM_VERSIONS,
   screeningRevisionFinal: PLAGIARISM_VERSIONS,
   screeningCorrection: CORRECTION_VERSIONS,
+  // The correction reminders have one text of their own; a reason the conference added to the first email adds its own.
+  screeningCorrectionReminder: REMINDER_VERSIONS,
+  screeningCorrectionLastChance: REMINDER_VERSIONS,
+  screeningCorrectionFinal: REMINDER_VERSIONS,
 };
+
+/**
+ * Emails whose chair can add versions of their own ("reasons"): the Initial Check's first correction email, and the four
+ * Plagiarism Check revision emails (first email, reminder, last chance, final). A reason a conference added is a row of its
+ * own in conference_email_templates, key "<email>__x_<id>", and is worded like the email's "Other reason" version (same
+ * merge fields). The emails of one family share their reasons: one name and id, one row per email (the reminders follow
+ * the reason the first email went out in).
+ */
+export const REASON_FAMILIES: readonly (readonly string[])[] = [
+  [
+    'screeningCorrection',
+    'screeningCorrectionReminder',
+    'screeningCorrectionLastChance',
+    'screeningCorrectionFinal',
+  ],
+  [
+    'screeningRevision',
+    'screeningRevisionReminder',
+    'screeningRevisionLastChance',
+    'screeningRevisionFinal',
+  ],
+];
+export const CUSTOM_VERSION_EMAILS: readonly string[] = REASON_FAMILIES.flat();
+/** The emails that share their reasons with this one (itself included), or [] when it takes none. */
+export const reasonFamilyOf = (email: string): readonly string[] =>
+  REASON_FAMILIES.find((family) => family.includes(email)) ?? [];
+/** The id of a version a conference added ("x_" + letters and digits): its choice name is the same. */
+export const CUSTOM_VERSION_ID = /^x_[a-z0-9]{3,16}$/;
+/** A version key a conference added: "screeningCorrection__x_k3j2a9" (1: the email, 2: the id). */
+export const CUSTOM_VERSION_KEY = /^([A-Za-z0-9]+)__(x_[a-z0-9]{3,16})$/;
+/** How a version name sent to the API looks (the fixed ones, and the ones a conference added). */
+export const VERSION_CHOICE_FORMAT = /^[a-z][a-z0-9_]{0,24}$/;
+/** Whether this key is a version a conference added to an email that allows it. */
+export const isCustomVersionKey = (key: string): boolean => {
+  const m = CUSTOM_VERSION_KEY.exec(key);
+  return m !== null && CUSTOM_VERSION_EMAILS.includes(m[1]);
+};
+/** The template whose merge fields a key uses: a version a conference added uses its email's "Other reason" fields. */
+export const fieldsKeyOf = (key: string): string => {
+  const m = CUSTOM_VERSION_KEY.exec(key);
+  return m && CUSTOM_VERSION_EMAILS.includes(m[1]) ? reasonBaseKey(m[1]) : key;
+};
+/** The template a reason of this email starts from and takes its merge fields from: its "Other reason" version, else the email itself. */
+export const reasonBaseKey = (email: string): string =>
+  TEMPLATE_VERSIONS[email]?.some((v) => v.id === 'other')
+    ? `${email}__other`
+    : email;
 
 /** Every version name the API accepts (each email accepts only its own: versionIdOf). */
 export const VERSION_CHOICES: readonly string[] = [
@@ -426,7 +488,11 @@ export const versionIdOf = (
   email: string,
   choice: string,
 ): string | undefined =>
-  TEMPLATE_VERSIONS[email]?.find((v) => v.choice === choice)?.id;
+  TEMPLATE_VERSIONS[email]?.find((v) => v.choice === choice)?.id ??
+  // A reason the conference added: its choice is its id (the conference is checked where the email is made).
+  (CUSTOM_VERSION_EMAILS.includes(email) && CUSTOM_VERSION_ID.test(choice)
+    ? choice
+    : undefined);
 /** A version id's name for this email. */
 export const choiceOf = (email: string, id: string): string =>
   TEMPLATE_VERSIONS[email]?.find((v) => v.id === id)?.choice ?? id;
@@ -515,6 +581,11 @@ export const TEMPLATE_ALSO_FILLED: Readonly<Record<string, readonly string[]>> =
       'reason',
     ],
     screeningCorrectionLastChance: [
+      ...FROM_REVISION,
+      'correction_reasons',
+      'reason',
+    ],
+    screeningCorrectionFinal: [
       ...FROM_REVISION,
       'correction_reasons',
       'reason',
