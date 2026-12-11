@@ -1232,13 +1232,13 @@ describe('Payments and receipts: QA pass', () => {
         'bob@x.example',
       ]);
       const mailA = mails.find((m) => m.to === 'ann@x.example')!;
-      expect(mailA.subject).toBe('Your payment receipt: QA 2027 receipt no. 1');
+      expect(mailA.subject).toBe('Your payment receipt: QA 2027 receipt 0001');
       expect(mailA.html).toContain(
         'Ann &lt;b&gt;Bold&lt;/b&gt; &amp; &quot;Co&quot;',
       );
       expect(mailA.html).not.toContain('<b>Bold</b>');
       expect(mails.find((m) => m.to === 'bob@x.example')!.subject).toBe(
-        'Your payment receipt: QA 2027 receipt no. 2',
+        'Your payment receipt: QA 2027 receipt 0002',
       );
       // Nobody else gets anything (not the chair who recorded them).
       expect(
@@ -1368,8 +1368,8 @@ describe('Payments and receipts: QA pass', () => {
           (m) => m.to === s.author.email && /payment receipt/i.test(m.subject),
         );
       expect(mails.map((m) => m.subject).sort()).toEqual([
-        'Your payment receipt: QA 2027 receipt no. 1',
-        'Your payment receipt: QA 2027 receipt no. 2',
+        'Your payment receipt: QA 2027 receipt 0001',
+        'Your payment receipt: QA 2027 receipt 0002',
       ]);
     });
 

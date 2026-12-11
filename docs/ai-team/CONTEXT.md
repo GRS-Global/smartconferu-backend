@@ -37,12 +37,29 @@ Most features touch both: the API first (with Swagger types), then the screen th
   at 8:00 in *their* zone (device zone → profile country → affiliation → conference), see
   `core/time/time-zones.ts`.
 - **Emails:** one change = one transaction: rows, bells, queued emails and the audit entry together.
-  On the server, `EMAIL_ONLY_TO_ROLES` keeps emails to authors **off** (logged as "Not sent") until the
-  Team Lead says otherwise. Never turn it on.
+  Two test switches on the server: `EMAIL_ONLY_TO_ROLES` (only these recipient types get emails) and
+  `EMAIL_AUTHOR_ONLY_TEMPLATES` (an author gets only emails whose template key starts with one of
+  these, e.g. `screening`). The rest are logged as "Not sent: test mode". Never change them; only the
+  Team Lead does. Templates: every sentence is editable, merge fields are only the ones the email really
+  fills, and cases are separate plain versions (no `{{#if}}` shown to chairs).
 - **AI:** everything goes through `modules/ai/ai-core.service.ts` (usage + cost in `ai_usage`).
   Embeddings are `voyage-4`; never mix vectors of two embedding models. Tests use `test/support/fake-ai.ts`.
 - **Database:** edit `src/core/database/schema/*.ts`, then `npm run db:generate -- --name=<what>`;
-  never hand-write a migration.
+  never hand-write a migration. The latest is `0049_updating-screen`; when merging branches that both
+  add one, renumber yours after master's. Migrations run on container start (Dockerfile) and must be
+  safe to run twice.
+- **Lists are paged on the server:** chair, reviewer, author and Super Admin lists take
+  `?limit&cursor` (and filters, sort, date ranges) and return `{ data, nextCursor }`; chair paper lists
+  come from `GET conferences/:id/chair-papers` (50 per page, max 100). Never load a whole list into the
+  browser to filter it there.
+- **Uploads:** up to `MAX_UPLOAD_MB` (100 MB).
+- **Receipt numbers** print as `0001` (`receiptNumber()` in `modules/submissions/payment.ts`); paper
+  numbers come from `conferences.next_paper_no`.
+- **Public pages** need no sign-in and are marked `@Public()`: e.g. `GET public/profiles/:slug` (the
+  author profile, frontend route `(public)/author/[slug]`; 404 when private). Never leak private fields.
+- **System update notice:** Super Admin can post a banner (Information / Warning / Urgent) and switch on
+  the "System is updating" screen (15/30/60 min, turns off by itself). Changes reach every open page
+  through the live `system-notice` event. The app must never refresh the page by itself.
 - **Frontend design:** match the prototype and the design system exactly; reuse
   `src/components/ui/*`; never invent fields, labels or layouts. If there is no design for it, stop and ask.
 - **No new dependencies** without the Team Lead's approval. Never edit `.env*` files.
