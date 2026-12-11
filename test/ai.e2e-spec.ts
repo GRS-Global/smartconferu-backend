@@ -217,6 +217,68 @@ describe('AI features (against a fake Claude and Voyage)', () => {
     await as(user.token).post('/ai/summary', {}).expect(400);
   });
 
+  it('writes and improves a conference email with only the merge fields that email fills, for its chair', async () => {
+    const { chair, author, conferenceId } = await paperWithPdf();
+    fake.answer = () => ({
+      subject: '[{{conference_acronym}}] Invitation to review {{made_up}}',
+      body: '<p>Dear {{first_name}},</p><script>x()</script><p onclick="a()">Please review {{paper_title}} on <a href="javascript:x()">this page</a> {{unknown_field}}.</p>',
+    });
+    // A new email of the chair's own: the fields of a custom email.
+    const made = await as(chair.token)
+      .post('/ai/email-template', {
+        conferenceId,
+        instruction: 'Invite a reviewer to review a paper',
+        tone: 'friendly',
+      })
+      .expect(200);
+    expect(made.body.subject).toBe(
+      '[{{conference_acronym}}] Invitation to review',
+    );
+    expect(made.body.body).toBe(
+      '<p>Dear {{first_name}},</p><p>Please review {{paper_title}} on <a>this page</a> .</p>',
+    );
+    expect(made.body.removedFields.sort()).toEqual([
+      'made_up',
+      'unknown_field',
+    ]);
+    const prompt = JSON.stringify(fake.calls.at(-1)?.body);
+    expect(prompt).toContain('{{paper_title}}');
+    expect(prompt).toContain('Write a new email.');
+    expect(prompt).not.toContain('{{decision}}');
+    // Improving an existing email sends it along; a platform email offers its own fields.
+    await as(chair.token)
+      .post('/ai/email-template', {
+        conferenceId,
+        emailKey: 'screeningCorrection',
+        currentSubject: 'Hello',
+        currentBody: '<p>Dear Author</p>',
+      })
+      .expect(200);
+    const improving = JSON.stringify(fake.calls.at(-1)?.body);
+    expect(improving).toContain('Improve this email.');
+    expect(improving).toContain('{{problem_list}}');
+    expect(await usage('email_template')).toHaveLength(2);
+    // The page knows the conference by its slug.
+    const slug = (await as(chair.token).get(`/conferences/${conferenceId}`))
+      .body.slug as string;
+    await as(chair.token)
+      .post('/ai/email-template', { conferenceId: slug, instruction: 'Hello' })
+      .expect(200);
+    await as(chair.token)
+      .post('/ai/email-template', {
+        conferenceId: 'no-such-one',
+        instruction: 'Hello',
+      })
+      .expect(404);
+    // Nothing to go on, and not a chair.
+    await as(chair.token)
+      .post('/ai/email-template', { conferenceId })
+      .expect(400);
+    await as(author.token)
+      .post('/ai/email-template', { conferenceId, instruction: 'Hi' })
+      .expect(403);
+  });
+
   it('polishes a review into three versions', async () => {
     const user = await person();
     fake.answer = () => ({

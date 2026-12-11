@@ -1,12 +1,26 @@
 import { Injectable } from '@nestjs/common';
 import type Anthropic from '@anthropic-ai/sdk';
 import type { AuthUser } from '../../core/auth/auth-user.js';
+import { eq } from 'drizzle-orm';
 import { DatabaseService } from '../../core/database/database.service.js';
+import { conferences } from '../../core/database/schema/index.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import * as rules from '../../core/rbac/access-rules.js';
 import { AccessService } from '../../core/rbac/access.service.js';
 import { AiCoreService, costOf, textOf, usageOf } from './ai-core.service.js';
+import {
+  fieldsKeyOf,
+  TEMPLATE_FIELDS,
+} from '../../core/email/template-fields.js';
+import {
+  CUSTOM_EMAIL_FIELDS,
+  EMAIL_SCHEMA,
+  EMAIL_SYSTEM,
+  cleanEmail,
+  emailPrompt,
+} from './email-template-ai.js';
 import type {
+  EmailTemplateAiDto,
   PaperMetadataDto,
   ReviewEnhanceDto,
   ScreeningAiDto,
@@ -536,6 +550,98 @@ export class AiToolsService {
       throw this.ai.failure(feature, new SyntaxError('no summary'));
     }
     return { summary };
+  }
+
+  /**
+   * Smart Assist for Email Templates: writes (or improves) one email with the merge fields that email really
+   * fills (nothing is saved; the chair reviews it in the editor).
+   */
+  async emailTemplate(user: AuthUser, dto: EmailTemplateAiDto) {
+    const feature = 'Smart Assist';
+    // The page knows the conference by its slug; the id works too.
+    const ref = dto.conferenceId.trim().toLowerCase();
+    let conferenceId = ref;
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+        ref,
+      )
+    ) {
+      const [bySlug] = await this.database.db
+        .select({ id: conferences.id })
+        .from(conferences)
+        .where(eq(conferences.slug, ref))
+        .limit(1);
+      if (!bySlug) throw AppException.notFound('The conference');
+      conferenceId = bySlug.id;
+    }
+    const access = await this.access.requireConference(
+      user,
+      conferenceId,
+      this.database.db,
+    );
+    if (!rules.canManageEmailTemplates(access)) {
+      throw AppException.forbidden(
+        'Only a chair of this conference can write its emails with Smart Assist.',
+      );
+    }
+    const [conference] = await this.database.db
+      .select({ title: conferences.title, acronym: conferences.acronym })
+      .from(conferences)
+      .where(eq(conferences.id, conferenceId));
+    const instruction = clip(dto.instruction, 2000);
+    const currentBody = clip(dto.currentBody, 20000);
+    if (!instruction && !currentBody) {
+      throw AppException.validation(
+        'Say what the email is for, so there is something to write.',
+      );
+    }
+    const key = (dto.emailKey ?? '').trim();
+    const isCustom = !key || key === 'custom' || key.startsWith('custom:');
+    const fields = isCustom
+      ? CUSTOM_EMAIL_FIELDS
+      : (TEMPLATE_FIELDS[fieldsKeyOf(key)] ?? CUSTOM_EMAIL_FIELDS);
+    const message = await this.create(
+      feature,
+      {
+        userId: user.id,
+        feature: 'email_template',
+        conferenceId,
+      },
+      {
+        model: TOPICS_AI_MODEL,
+        max_tokens: 2500,
+        system: EMAIL_SYSTEM,
+        output_config: { effort: 'medium', ...jsonFormat(EMAIL_SCHEMA) },
+        messages: [
+          {
+            role: 'user',
+            content: emailPrompt({
+              label: clip(dto.label, 150),
+              about: clip(dto.about, 600),
+              instruction,
+              tone: dto.tone ?? null,
+              fields,
+              currentSubject: clip(dto.currentSubject, 300),
+              currentBody,
+              conferenceName: conference?.title ?? '',
+              conferenceAcronym: conference?.acronym ?? '',
+            }),
+          },
+        ],
+      },
+    );
+    if (message.stop_reason === 'refusal') {
+      throw this.ai.declined('Smart Assist declined to write this email.');
+    }
+    const parsed = this.parse<{ subject?: unknown; body?: unknown }>(
+      feature,
+      message,
+    );
+    const email = cleanEmail(parsed, fields);
+    if (!email.subject || !email.body) {
+      throw this.ai.failure(feature, new SyntaxError('no email'));
+    }
+    return email;
   }
 
   /** Call-for-papers topics for a conference (nothing is saved). */
