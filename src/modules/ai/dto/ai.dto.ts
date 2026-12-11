@@ -18,6 +18,8 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+import { TONES, type Tone } from '../email-template-ai.js';
+
 export class PaperMetadataDto {
   @ApiProperty({
     description:
@@ -336,10 +338,10 @@ export class EmailTemplateAiDto {
   @MaxLength(2000)
   instruction?: string;
 
-  @ApiPropertyOptional({ enum: ['formal', 'friendly', 'short'] })
+  @ApiPropertyOptional({ enum: TONES })
   @IsOptional()
-  @IsIn(['formal', 'friendly', 'short'])
-  tone?: 'formal' | 'friendly' | 'short';
+  @IsIn(TONES)
+  tone?: Tone;
 
   @ApiPropertyOptional({
     maxLength: 300,

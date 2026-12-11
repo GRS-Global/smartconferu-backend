@@ -46,7 +46,16 @@ const MEANING: Readonly<Record<string, string>> = {
   problem_list: 'a ready-made bulleted list of problems found',
 };
 
-export const TONES = ['formal', 'friendly', 'short'] as const;
+export const TONES = [
+  'formal',
+  'friendly',
+  'short',
+  'polite',
+  'urgent',
+  'encouraging',
+  'appreciative',
+  'apologetic',
+] as const;
 export type Tone = (typeof TONES)[number];
 
 const TONE_TEXT: Record<Tone, string> = {
@@ -56,6 +65,16 @@ const TONE_TEXT: Record<Tone, string> = {
     'Warm and friendly but still professional; short sentences, no slang.',
   short:
     'Very brief: a greeting, two to four short sentences or a few bullets, a closing line.',
+  polite:
+    'Extra courteous and gentle: soft requests ("we would be grateful if you could"), thanks for their time, never demanding.',
+  urgent:
+    'Clear that time is short: say the deadline or what is at stake in the first lines and make the action obvious, firm but never rude or alarming.',
+  encouraging:
+    "Positive and motivating: recognise the reader's effort, make the next step feel easy, end on confidence.",
+  appreciative:
+    'Warm and grateful: thank the reader sincerely for something specific they did, without exaggeration.',
+  apologetic:
+    'Sincere and calm: acknowledge the problem or inconvenience plainly, apologise once, say what is being done and what the reader can do.',
 };
 
 export interface EmailAiInput {
