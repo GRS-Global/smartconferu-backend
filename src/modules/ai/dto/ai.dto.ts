@@ -18,6 +18,8 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+import { TONES, type Tone } from '../email-template-ai.js';
+
 export class PaperMetadataDto {
   @ApiProperty({
     description:
@@ -290,4 +292,72 @@ export class SummaryDto {
   @IsString({ each: true })
   @MaxLength(200, { each: true })
   topics?: string[];
+}
+
+export class EmailTemplateAiDto {
+  @ApiProperty({ description: 'The conference id (UUID) or its slug.' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  conferenceId: string;
+
+  @ApiPropertyOptional({
+    maxLength: 120,
+    description:
+      'The email being written (its key in Email Templates). Absent or "custom…" = a new email of the chair’s own.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  emailKey?: string;
+
+  @ApiPropertyOptional({
+    maxLength: 150,
+    description: 'The email’s name, or the title of the new email.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  label?: string;
+
+  @ApiPropertyOptional({
+    maxLength: 600,
+    description: 'When and to whom it is sent (the platform’s description).',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(600)
+  about?: string;
+
+  @ApiPropertyOptional({
+    maxLength: 2000,
+    description: 'What the chair wants. Needed for a new email.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  instruction?: string;
+
+  @ApiPropertyOptional({ enum: TONES })
+  @IsOptional()
+  @IsIn(TONES)
+  tone?: Tone;
+
+  @ApiPropertyOptional({
+    maxLength: 300,
+    description: 'The current subject (to improve it).',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  currentSubject?: string;
+
+  @ApiPropertyOptional({
+    maxLength: 20000,
+    description: 'The current body (to improve it).',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(20000)
+  currentBody?: string;
 }

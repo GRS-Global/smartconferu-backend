@@ -20,6 +20,7 @@ import { CurrentUser } from '../../core/auth/auth.decorators.js';
 import { AiToolsService } from './ai-tools.service.js';
 import {
   ConferenceWebsiteDto,
+  EmailTemplateAiDto,
   IngestDto,
   PaperChatDto,
   PaperMetadataDto,
@@ -88,6 +89,20 @@ export class AiController {
   @ApiOkResponse(anyObject)
   summary(@CurrentUser() user: AuthUser, @Body() dto: SummaryDto) {
     return this.tools.summary(user, dto);
+  }
+
+  @Post('email-template')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Write or improve a conference email (subject + body with merge fields); nothing is saved',
+  })
+  @ApiOkResponse(anyObject)
+  emailTemplate(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: EmailTemplateAiDto,
+  ) {
+    return this.tools.emailTemplate(user, dto);
   }
 
   @Post('review-enhance')
