@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import request from 'supertest';
+import { MIGRATIONS_DIR } from './db/local-db.js';
 import {
   createTestApp,
   type TestApp,
@@ -8,7 +11,6 @@ import {
 /**
  * QA pass on recording a participant's payment and the payment-receipt settings (registration
  * module). Complements participants / receipts / registration e2e specs; it does not repeat them.
- * Tests marked `it.fails` describe behaviour the code gets wrong today (see the QA report).
  */
 
 interface Participant {
@@ -575,17 +577,12 @@ describe('Payments and receipts: QA pass', () => {
       expect(await s.count()).toBe(0);
     });
 
-    it.fails(
-      'answers 400, not a server error, to an amount written in exponent form (1e-7)',
-      async () => {
-        // BUG (low): class-validator's maxDecimalPlaces throws on 1e-7 (no "." in its text), so the
-        // request ends in a 500 instead of "at most 2 decimals". Same for PUT and the settings forms.
-        const s = await setup();
-        const res = await s.record({ amount: 1e-7 });
-        expect(res.status).toBe(400);
-        expect(await s.count()).toBe(0);
-      },
-    );
+    it('answers 400, not a server error, to an amount written in exponent form (1e-7)', async () => {
+      const s = await setup();
+      const res = await s.record({ amount: 1e-7 });
+      expect(res.status).toBe(400);
+      expect(await s.count()).toBe(0);
+    });
 
     it('refuses a body that is not an object', async () => {
       const s = await setup();
@@ -1022,20 +1019,15 @@ describe('Payments and receipts: QA pass', () => {
       expect(list.find((p) => p.id === b.id)!.receiptNo).toBe(2);
     });
 
-    it.fails(
-      'never hands a number out twice, not even after the last receipt was deleted',
-      async () => {
-        // BUG: the next number is max(receipt_no) + 1, so deleting the newest paid record makes the
-        // next payment reuse its number, though that receipt may already have been emailed.
-        const s = await setup();
-        await s.record().expect(201);
-        const b = (await s.record().expect(201)).body as Participant;
-        expect(b.receiptNo).toBe(2);
-        await as(s.chair.token).delete(`${s.records}/${b.id}`).expect(204);
-        const c = (await s.record().expect(201)).body as Participant;
-        expect(c.receiptNo).toBe(3);
-      },
-    );
+    it('never hands a number out twice, not even after the last receipt was deleted', async () => {
+      const s = await setup();
+      await s.record().expect(201);
+      const b = (await s.record().expect(201)).body as Participant;
+      expect(b.receiptNo).toBe(2);
+      await as(s.chair.token).delete(`${s.records}/${b.id}`).expect(204);
+      const c = (await s.record().expect(201)).body as Participant;
+      expect(c.receiptNo).toBe(3);
+    });
   });
 
   // ---------------------------------------------------------------------------------------------
@@ -1095,19 +1087,15 @@ describe('Payments and receipts: QA pass', () => {
       });
     });
 
-    it.fails(
-      'writes an amount under one unit without a leading "Zero"',
-      async () => {
-        // BUG (cosmetic): 0.50 USD prints "Zero And Fifty Cents" on the receipt.
-        const s = await setup();
-        const p = (await s.record({ amount: 0.5 }).expect(201))
-          .body as Participant;
-        const r = await as(s.chair.token)
-          .get(`${s.records}/${p.id}/receipt-data`)
-          .expect(200);
-        expect(r.body.amountInWords).toBe('Fifty Cents');
-      },
-    );
+    it('writes an amount under one unit without a leading "Zero"', async () => {
+      const s = await setup();
+      const p = (await s.record({ amount: 0.5 }).expect(201))
+        .body as Participant;
+      const r = await as(s.chair.token)
+        .get(`${s.records}/${p.id}/receipt-data`)
+        .expect(200);
+      expect(r.body.amountInWords).toBe('Fifty Cents');
+    });
 
     it('shows an author their own receipt only, and nothing to a reviewer, another author or a stranger', async () => {
       const s = await setup();
@@ -1784,23 +1772,18 @@ describe('Payments and receipts: QA pass', () => {
       expect(over.status).toBe(400);
     });
 
-    it.fails(
-      'answers 404 to a stranger who posts a broken design (permission before validation)',
-      async () => {
-        // LOW: the design document is checked before the caller's role, so a stranger learns it is
-        // a validation problem (400) instead of "no such conference" (404).
-        const s = await setup();
-        const res = await as(s.outsider.token).post(
-          `/conferences/${s.conferenceId}/receipt-designs`,
-          {
-            name: 'x',
-            templateKey: 'classic',
-            design: { nope: true },
-          },
-        );
-        expect(res.status).toBe(404);
-      },
-    );
+    it('answers 404 to a stranger who posts a broken design (permission before validation)', async () => {
+      const s = await setup();
+      const res = await as(s.outsider.token).post(
+        `/conferences/${s.conferenceId}/receipt-designs`,
+        {
+          name: 'x',
+          templateKey: 'classic',
+          design: { nope: true },
+        },
+      );
+      expect(res.status).toBe(404);
+    });
   });
 
   // ---------------------------------------------------------------------------------------------
@@ -2054,6 +2037,531 @@ describe('Payments and receipts: QA pass', () => {
         expect([403, 404]).toContain(res.status);
       }
       await http().get(api(own)).expect(401);
+    });
+  });
+
+  // ---------------------------------------------------------------------------------------------
+  describe('fixes: decimals, receipt counter, designs (2026-12-11)', () => {
+    const counter = async (conferenceId: string) =>
+      Number(
+        (
+          await t.db.query<{ n: number }>(
+            'select next_receipt_no n from conferences where id = $1',
+            [conferenceId],
+          )
+        ).rows[0].n,
+      );
+    const importAs = (s: S, rows: object[], token = s.chair.token) =>
+      as(token).post(`/conferences/${s.conferenceId}/registrations/import`, {
+        kind: 'participants',
+        rows,
+        apply: true,
+      });
+    const importRow = (n: number, over: object = {}) => ({
+      row: n + 1,
+      category: 'Standard',
+      name: `Importee ${n}`,
+      email: `importee${n}@delegates.example`,
+      payment: 'Paid',
+      amount: '50',
+      currency: 'USD',
+      method: 'Online',
+      paidOn: '2026-11-20',
+      ...over,
+    });
+
+    it.each([1e-7, 1e-10, 1e21, 10.123])(
+      'refuses a PUT with amount %s (400, "at most 2 decimals" for tiny values) and leaves the record unchanged',
+      async (amount) => {
+        const s = await setup();
+        const p = (await s.record().expect(201)).body as Participant;
+        const before = await s.dbRow(p.id);
+        const res = await as(s.chair.token).put(
+          `${s.records}/${p.id}`,
+          s.body({ email: p.email, name: p.name, amount }),
+        );
+        expect(res.status, JSON.stringify(res.body)).toBe(400);
+        if (amount === 1e-7)
+          expect(JSON.stringify(res.body)).toContain('at most 2 decimals');
+        expect(await s.dbRow(p.id)).toEqual(before);
+      },
+    );
+
+    it('says "at most 2 decimals" for a POST of 1e-7 and still takes 0.01, 10.1, 1e3 and 999999999.99', async () => {
+      const s = await setup();
+      const res = await s.record({ amount: 1e-7 });
+      expect(res.status).toBe(400);
+      expect(JSON.stringify(res.body)).toContain('at most 2 decimals');
+      expect(await s.count()).toBe(0);
+      for (const amount of [0.01, 10.1, 1e3, 999_999_999.99, 0.29, 1.1]) {
+        const ok = await s.record({ amount });
+        expect(ok.status, String(amount)).toBe(201);
+        expect(ok.body.amount).toBe(amount);
+      }
+    });
+
+    it.each([1e-7, 1e-10, 0.0001, 1.2345])(
+      'refuses a tax rate of %s with 400 "at most 3 decimals" and saves nothing',
+      async (rate) => {
+        const s = await setup();
+        const res = await s.record({ taxes: [{ name: 'GST', rate }] });
+        expect(res.status, JSON.stringify(res.body)).toBe(400);
+        expect(JSON.stringify(res.body)).toContain('at most 3 decimals');
+        expect(await s.count()).toBe(0);
+        // Same on a change of an existing record.
+        const p = (await s.record().expect(201)).body as Participant;
+        const before = await s.dbRow(p.id);
+        const put = await as(s.chair.token).put(
+          `${s.records}/${p.id}`,
+          s.body({
+            email: p.email,
+            name: p.name,
+            taxes: [{ name: 'GST', rate }],
+          }),
+        );
+        expect(put.status).toBe(400);
+        expect(await s.dbRow(p.id)).toEqual(before);
+      },
+    );
+
+    it('accepts a tax rate with 3 decimals and in exponent form that is a clean number (1e1)', async () => {
+      const s = await setup();
+      await s.record({ taxes: [{ name: 'GST', rate: 12.345 }] }).expect(201);
+      await s.record({ taxes: [{ name: 'GST', rate: 1e1 }] }).expect(201);
+    });
+
+    it('gives a stranger, a reviewer and an author a 404 / 403 (never a 500) for amount 1e-7, and saves nothing', async () => {
+      const s = await setup();
+      for (const [who, status] of [
+        [s.outsider, 404],
+        [s.reviewer, 403],
+        [s.author, 403],
+        [s.otherChair, 404],
+      ] as const) {
+        const res = await s.record({ amount: 1e-7 }, who.token);
+        expect([status, 400], `${res.status}`).toContain(res.status);
+      }
+      expect(await s.count()).toBe(0);
+    });
+
+    it('gives the next number after a paid record goes away with its paper (cascade)', async () => {
+      const s = await setup();
+      const mine = (
+        await s
+          .record({
+            category: 'author',
+            submissionId: s.paper,
+            email: s.author.email,
+            name: 'Ada Author',
+          })
+          .expect(201)
+      ).body as Participant;
+      expect(mine.receiptNo).toBe(1);
+      const two = (await s.record().expect(201)).body as Participant;
+      expect(two.receiptNo).toBe(2);
+      // The newest paid record belongs to the paper: delete the paper, the record goes with it.
+      const last = (
+        await t.db.query<{ id: string }>(
+          'select id from conference_participants where receipt_no = 1',
+        )
+      ).rows[0];
+      expect(last.id).toBe(mine.id);
+      await t.db.query('delete from submissions where id = $1', [s.paper]);
+      expect(await s.count()).toBe(1);
+      // Now delete the highest (2) too, via its paper-less record, and pay again.
+      await as(s.chair.token).delete(`${s.records}/${two.id}`).expect(204);
+      expect(await s.count()).toBe(0);
+      const next = (await s.record().expect(201)).body as Participant;
+      expect(next.receiptNo).toBe(3);
+    });
+
+    it('does not reuse the number of a record that went with its paper when it was the newest', async () => {
+      const s = await setup();
+      await s.record().expect(201); // 1
+      await s
+        .record({
+          category: 'author',
+          submissionId: s.paper,
+          email: s.author.email,
+          name: 'Ada Author',
+        })
+        .expect(201); // 2
+      await t.db.query('delete from submissions where id = $1', [s.paper]);
+      expect(await s.count()).toBe(1);
+      const next = (await s.record().expect(201)).body as Participant;
+      expect(next.receiptNo).toBe(3);
+    });
+
+    it('continues the counter in an import after a delete', async () => {
+      const s = await setup();
+      await s.record().expect(201); // 1
+      const b = (await s.record().expect(201)).body as Participant; // 2
+      await as(s.chair.token).delete(`${s.records}/${b.id}`).expect(204);
+      const res = await importAs(s, [importRow(1), importRow(2)]);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const nos = (await s.list())
+        .map((p) => p.receiptNo)
+        .sort((x, y) => x! - y!);
+      expect(nos).toEqual([1, 3, 4]);
+      expect(await counter(s.conferenceId)).toBe(5);
+      // A manual record carries on from the same counter.
+      expect(
+        ((await s.record().expect(201)).body as Participant).receiptNo,
+      ).toBe(5);
+    });
+
+    it('does not move the counter for an import preview, a refused row or a not-paid row', async () => {
+      const s = await setup();
+      await as(s.chair.token)
+        .post(`/conferences/${s.conferenceId}/registrations/import`, {
+          kind: 'participants',
+          rows: [importRow(1)],
+          apply: false,
+        })
+        .expect(200);
+      expect(await counter(s.conferenceId)).toBe(1);
+      await importAs(s, [
+        importRow(2, {
+          payment: 'Not paid',
+          amount: '',
+          currency: '',
+          method: '',
+          paidOn: '',
+        }),
+      ]);
+      expect(await counter(s.conferenceId)).toBe(1);
+      await importAs(s, [importRow(3, { amount: '-4' })]);
+      expect(await counter(s.conferenceId)).toBe(1);
+      expect(await s.count()).toBe(1);
+    });
+
+    it('keeps a separate counter per conference, and a stranger or refused request moves none', async () => {
+      const s = await setup();
+      const there = `/conferences/${s.otherId}/participants`;
+      await s.record().expect(201);
+      await s.record().expect(201);
+      const first = await s.record({}, s.otherChair.token, there).expect(201);
+      expect(first.body.receiptNo).toBe(1);
+      expect(await counter(s.conferenceId)).toBe(3);
+      expect(await counter(s.otherId)).toBe(2);
+      // Strangers, a reviewer and a bad body move nothing.
+      await s.record({}, s.chair.token, there).expect(404);
+      await s.record({}, s.outsider.token).expect(404);
+      await s.record({}, s.reviewer.token).expect(403);
+      await s.record({ amount: -1 }).expect(400);
+      await s.record({ amount: 1e-7 }).expect(400);
+      expect(await counter(s.conferenceId)).toBe(3);
+      expect(await counter(s.otherId)).toBe(2);
+      // Deleting in one conference leaves the other alone.
+      const mine = (await s.list())[0];
+      await as(s.chair.token).delete(`${s.records}/${mine.id}`).expect(204);
+      expect(await counter(s.conferenceId)).toBe(3);
+      expect(await counter(s.otherId)).toBe(2);
+    });
+
+    it('does not use up a number when a record is refused (duplicate email, bad body)', async () => {
+      const s = await setup();
+      await s.record({ email: 'same@x.example' }).expect(201);
+      await s.record({ email: 'same@x.example' }).expect(409);
+      await s.record({ amount: 10.123 }).expect(400);
+      expect(
+        ((await s.record().expect(201)).body as Participant).receiptNo,
+      ).toBe(2);
+      expect(await counter(s.conferenceId)).toBe(3);
+    });
+
+    it('gives two paid records created at the same moment different numbers, also with a delete in between', async () => {
+      const s = await setup();
+      const first = (await s.record().expect(201)).body as Participant;
+      const [a, b, c] = await Promise.all([
+        s.record(),
+        s.record(),
+        as(s.chair.token).delete(`${s.records}/${first.id}`),
+      ]);
+      expect([a.status, b.status, c.status]).toEqual([201, 201, 204]);
+      const nos = [a.body.receiptNo, b.body.receiptNo].sort((x, y) => x - y);
+      expect(nos).toEqual([2, 3]);
+      expect(await counter(s.conferenceId)).toBe(4);
+    });
+
+    it('does not give a new number when a not-paid record is saved again, and re-paying keeps the number (paid → unpaid → paid)', async () => {
+      const s = await setup();
+      const p = (await s.record().expect(201)).body as Participant;
+      const q = (await s.record().expect(201)).body as Participant;
+      const put = (who: Participant, over: object) =>
+        as(s.chair.token).put(
+          `${s.records}/${who.id}`,
+          s.body({ email: who.email, name: who.name, ...over }),
+        );
+      const unpaid = await put(p, s.unpaid).expect(200);
+      expect(unpaid.body.receiptNo).toBe(1);
+      await put(p, s.unpaid).expect(200);
+      expect(await counter(s.conferenceId)).toBe(3);
+      const repaid = await put(p, { amount: 70 }).expect(200);
+      expect(repaid.body.receiptNo).toBe(1);
+      await put(p, { amount: 71 }).expect(200);
+      expect(await counter(s.conferenceId)).toBe(3);
+      expect((await s.list()).find((x) => x.id === q.id)!.receiptNo).toBe(2);
+      // A record that was never paid takes the next number the first time only.
+      const n = (await s.record(s.unpaid).expect(201)).body as Participant;
+      expect(n.receiptNo).toBeNull();
+      const paid1 = await put(n, { amount: 5 }).expect(200);
+      expect(paid1.body.receiptNo).toBe(3);
+      await put(n, s.unpaid).expect(200);
+      expect((await put(n, { amount: 6 }).expect(200)).body.receiptNo).toBe(3);
+      expect(await counter(s.conferenceId)).toBe(4);
+    });
+
+    it('lets a stranger / reviewer / author get 404 or 403 and a chair 400 for a broken design on POST, whatever the shape', async () => {
+      const s = await setup();
+      const path = `/conferences/${s.conferenceId}/receipt-designs`;
+      const huge = { elements: [], pad: 'x'.repeat(2 * 1024 * 1024 + 10) };
+      for (const bad of [{ nope: true }, huge]) {
+        for (const [who, status] of [
+          [s.outsider, 404],
+          [s.otherChair, 404],
+          [s.author, 403],
+          [s.reviewer, 403],
+        ] as const) {
+          const res = await as(who.token).post(path, {
+            name: 'x',
+            templateKey: 'classic',
+            design: bad,
+          });
+          expect(
+            res.status,
+            `${who === s.outsider ? 'stranger' : 'other'}`,
+          ).toBe(status);
+        }
+        const mine = await as(s.chair.token).post(path, {
+          name: 'x',
+          templateKey: 'classic',
+          design: bad,
+        });
+        expect(mine.status).toBe(400);
+      }
+      expect((await as(s.chair.token).get(path).expect(200)).body).toEqual([]);
+    });
+
+    it('gives a stranger 404 and a chair 400 for a PATCH with a broken design; the design stays as it was', async () => {
+      const s = await setup();
+      const path = `/conferences/${s.conferenceId}/receipt-designs`;
+      const created = (
+        await as(s.chair.token)
+          .post(path, {
+            name: 'Keep',
+            templateKey: 'classic',
+            design: design('ok'),
+          })
+          .expect(201)
+      ).body;
+      const url = `${path}/${created.id}`;
+      const huge = { elements: [], pad: 'x'.repeat(2 * 1024 * 1024 + 10) };
+      for (const bad of [{ nope: true }, huge]) {
+        for (const [who, status] of [
+          [s.outsider, 404],
+          [s.otherChair, 404],
+          [s.author, 403],
+          [s.reviewer, 403],
+        ] as const) {
+          const res = await as(who.token).patch(url, { design: bad });
+          expect(res.status).toBe(status);
+        }
+        const mine = await as(s.chair.token).patch(url, { design: bad });
+        expect(mine.status).toBe(400);
+      }
+      const list = (await as(s.chair.token).get(path).expect(200)).body;
+      expect(list).toHaveLength(1);
+      expect(list[0]).toMatchObject({ name: 'Keep' });
+      expect(list[0].design.elements[0].name).toBe('ok');
+      // A good document by the chair still saves.
+      const ok = await as(s.chair.token)
+        .patch(url, { design: design('new') })
+        .expect(200);
+      expect(ok.body.design.elements[0].name).toBe('new');
+    });
+
+    it('answers 404 for a PATCH with a broken design on an id that does not exist, or that belongs to another conference', async () => {
+      const s = await setup();
+      const mine = `/conferences/${s.conferenceId}/receipt-designs`;
+      const theirs = `/conferences/${s.otherId}/receipt-designs`;
+      const foreign = (
+        await as(s.otherChair.token)
+          .post(theirs, {
+            name: 'T',
+            templateKey: 'classic',
+            design: design('t'),
+          })
+          .expect(201)
+      ).body;
+      for (const id of [ZERO_UUID, foreign.id]) {
+        const res = await as(s.chair.token).patch(`${mine}/${id}`, {
+          design: { nope: true },
+        });
+        expect(res.status, id).toBe(404);
+      }
+      // A stranger on a non-existent design is 404 too.
+      await as(s.outsider.token)
+        .patch(`${mine}/${ZERO_UUID}`, { design: { nope: true } })
+        .expect(404);
+      expect(
+        (await as(s.otherChair.token).get(theirs).expect(200)).body[0].design
+          .elements[0].name,
+      ).toBe('t');
+    });
+
+    it('writes amounts under one unit without "Zero", and keeps other wording', async () => {
+      const s = await setup();
+      const words = async (amount: number, currency: string) => {
+        const p = (await s.record({ amount, currency }).expect(201))
+          .body as Participant;
+        return (
+          await as(s.chair.token)
+            .get(`${s.records}/${p.id}/receipt-data`)
+            .expect(200)
+        ).body.amountInWords as string;
+      };
+      expect(await words(0.01, 'EUR')).toBe('One Cents');
+      expect(await words(0.99, 'GBP')).toBe('Ninety Nine Pence');
+      expect(await words(0.25, 'INR')).toBe('Twenty Five Paise');
+      expect(await words(1, 'USD')).toBe('One');
+      expect(await words(1.01, 'USD')).toBe('One And One Cents');
+      expect(await words(1005, 'USD')).toBe('One Thousand And Five');
+    });
+
+    it('accepts 582705858.95 and 0.1 + 0.2, refuses 10.000000001', async () => {
+      const s = await setup();
+      for (const amount of [582705858.95, 0.1 + 0.2]) {
+        const ok = await s.record({ amount });
+        expect(ok.status, String(amount) + JSON.stringify(ok.body)).toBe(201);
+      }
+      const bad = await s.record({ amount: 10.000000001 });
+      expect(bad.status).toBe(400);
+      expect(await s.count()).toBe(2);
+    });
+
+    it('lists each validation message once for a text amount', async () => {
+      const s = await setup();
+      const res = await s.record({ amount: 'abc' });
+      expect(res.status).toBe(400);
+      const text = JSON.stringify(res.body);
+      const found =
+        text.match(/amount must be a number with at most 2 decimals/g) ?? [];
+      expect(found.length).toBeLessThanOrEqual(1);
+      const walk = (v: unknown): void => {
+        if (Array.isArray(v)) {
+          const strings = v.filter((x) => typeof x === 'string');
+          expect(new Set(strings).size).toBe(strings.length);
+          v.forEach(walk);
+        } else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+      };
+      walk(res.body);
+    });
+
+    // The counter backfill of migration 0050, run on a database that has the column already.
+    describe('migration 0050 backfill', () => {
+      const sql = readFileSync(
+        join(MIGRATIONS_DIR, '0050_receipt-counter.sql'),
+        'utf8',
+      ).replace(/^ALTER TABLE[^\n]*\n/, '');
+      const log = (
+        s: S,
+        action: string,
+        data: object,
+        conferenceId = s.conferenceId,
+      ) =>
+        t.db.query(
+          `insert into audit_log (action, entity_type, entity_id, data) values ($1, 'conference_participant', $2, $3::jsonb)`,
+          [action, ZERO_UUID, JSON.stringify({ conferenceId, ...data })],
+        );
+      const run = async () => {
+        // The file has statements separated by blank breakpoints; PGlite runs them in one go.
+        await t.db.exec(sql);
+      };
+
+      it('starts the counter after the highest of the rows in use and the activity log, safe to run twice', async () => {
+        const s = await setup();
+        await s.record().expect(201);
+        await s.record().expect(201);
+        // Pretend the migration has not run yet: counter at its default, receipt 7 deleted earlier.
+        await t.db.query('update conferences set next_receipt_no = 1');
+        await log(s, 'participant.deleted', { receiptNo: 7 });
+        await log(s, 'participant.updated', {
+          receiptNo: 3,
+          before: { receiptNo: 9 },
+        });
+        // Odd values must not break it.
+        await log(s, 'participant.created', { receiptNo: null });
+        await log(s, 'participant.created', { receiptNo: 'seven' });
+        await log(s, 'participant.updated', {
+          receiptNo: 4,
+          before: { receiptNo: 'x' },
+        });
+        await log(s, 'participant.updated', { receiptNo: 4, before: null });
+        // Another conference's log and an unrelated action must not leak in.
+        await log(s, 'participant.deleted', { receiptNo: 50 }, s.otherId);
+        await log(s, 'something.else', { receiptNo: 400 });
+        await t.db.query(
+          `insert into audit_log (action, entity_type, data) values ('participant.created', 'conference_participant', '{}'::jsonb)`,
+        );
+        await run();
+        expect(await counter(s.conferenceId)).toBe(10); // before.receiptNo 9 + 1
+        expect(await counter(s.otherId)).toBe(51);
+        await run();
+        expect(await counter(s.conferenceId)).toBe(10);
+        expect(await counter(s.otherId)).toBe(51);
+        // New receipts carry on from there.
+        expect(
+          ((await s.record().expect(201)).body as Participant).receiptNo,
+        ).toBe(10);
+      });
+
+      const sent = (s: S, receiptNos: unknown, id = s.conferenceId) =>
+        t.db.query(
+          `insert into audit_log (action, entity_type, entity_id, data) values ('participant.receipts_sent', 'conference', $1, $2::jsonb)`,
+          [id, JSON.stringify({ count: 1, receiptNos })],
+        );
+
+      it('reads the receipts-sent log entries ([3, 11, null] gives 12), ignores a scalar, and a second run changes nothing', async () => {
+        const s = await setup();
+        await sent(s, [3, 11, null, 'x']);
+        await sent(s, 500); // scalar: ignored
+        await sent(s, { a: 400 }); // object: ignored
+        await sent(s, [2], s.otherId);
+        await run();
+        expect(await counter(s.conferenceId)).toBe(12);
+        expect(await counter(s.otherId)).toBe(3);
+        await run();
+        expect(await counter(s.conferenceId)).toBe(12);
+        expect(await counter(s.otherId)).toBe(3);
+      });
+
+      it('does not touch a counter that is already high enough', async () => {
+        const s = await setup();
+        await sent(s, [4]);
+        await t.db.query(
+          'update conferences set next_receipt_no = 20 where id = $1',
+          [s.conferenceId],
+        );
+        await run();
+        expect(await counter(s.conferenceId)).toBe(20);
+      });
+
+      it('uses the rows when the log is lower, gives 1 to a conference with neither, and never lowers a counter', async () => {
+        const s = await setup();
+        for (let i = 0; i < 5; i += 1) await s.record().expect(201);
+        await t.db.query('update conferences set next_receipt_no = 1');
+        await log(s, 'participant.deleted', { receiptNo: 3 });
+        await run();
+        expect(await counter(s.conferenceId)).toBe(6);
+        expect(await counter(s.otherId)).toBe(1);
+        await t.db.query(
+          'update conferences set next_receipt_no = 99 where id = $1',
+          [s.conferenceId],
+        );
+        await run();
+        expect(await counter(s.conferenceId)).toBe(99);
+      });
     });
   });
 });

@@ -45,7 +45,7 @@ Most features touch both: the API first (with Swagger types), then the screen th
 - **AI:** everything goes through `modules/ai/ai-core.service.ts` (usage + cost in `ai_usage`).
   Embeddings are `voyage-4`; never mix vectors of two embedding models. Tests use `test/support/fake-ai.ts`.
 - **Database:** edit `src/core/database/schema/*.ts`, then `npm run db:generate -- --name=<what>`;
-  never hand-write a migration. The latest is `0049_updating-screen`; when merging branches that both
+  never hand-write a migration. The latest is `0050_receipt-counter`; when merging branches that both
   add one, renumber yours after master's. Migrations run on container start (Dockerfile) and must be
   safe to run twice.
 - **Lists are paged on the server:** chair, reviewer, author and Super Admin lists take
@@ -53,8 +53,9 @@ Most features touch both: the API first (with Swagger types), then the screen th
   come from `GET conferences/:id/chair-papers` (50 per page, max 100). Never load a whole list into the
   browser to filter it there.
 - **Uploads:** up to `MAX_UPLOAD_MB` (100 MB).
-- **Receipt numbers** print as `0001` (`receiptNumber()` in `modules/submissions/payment.ts`); paper
-  numbers come from `conferences.next_paper_no`.
+- **Receipt numbers** print as `0001` (`receiptNumber()` in `modules/submissions/payment.ts`) and come
+  from `conferences.next_receipt_no` (never reused; a delete leaves a gap); paper numbers come from
+  `conferences.next_paper_no`.
 - **Public pages** need no sign-in and are marked `@Public()`: e.g. `GET public/profiles/:slug` (the
   author profile, frontend route `(public)/author/[slug]`; 404 when private). Never leak private fields.
 - **System update notice:** Super Admin can post a banner (Information / Warning / Urgent) and switch on
