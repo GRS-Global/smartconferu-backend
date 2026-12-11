@@ -35,3 +35,47 @@ export function IsJsonObjectOfSize(
     });
   };
 }
+
+/**
+ * True when `value` is a finite number with at most `places` decimals. Works on the number itself,
+ * never on its text, so exponent forms such as `1e-7` or `1e+21` are answered (false) instead of
+ * crashing the way class-validator's `maxDecimalPlaces` does.
+ */
+export function hasMaxDecimals(value: unknown, places: number): boolean {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+  const factor = 10 ** places;
+  const scaled = value * factor;
+  // Too large to tell its decimals apart (e.g. 1e+21): not a sum anyone types.
+  if (Math.abs(scaled) > Number.MAX_SAFE_INTEGER) return false;
+  // Round trip: the value with its extra decimals dropped must be the same number. A difference of
+  // the order of one floating-point step is noise (0.1 + 0.2, or 0.29 as 28.999999999999996 cents);
+  // anything more (1e-7, 10.000000001) is a real extra decimal.
+  const back = Math.round(scaled) / factor;
+  return (
+    Math.abs(back - value) <= Number.EPSILON * Math.max(1, Math.abs(value))
+  );
+}
+
+/** The value is a finite number with at most `places` decimals (see `hasMaxDecimals`). */
+export function MaxDecimals(
+  places: number,
+  options?: ValidationOptions,
+): PropertyDecorator {
+  return (target, propertyName) => {
+    registerDecorator({
+      name: 'maxDecimals',
+      target: target.constructor,
+      propertyName: propertyName as string,
+      constraints: [places],
+      options: {
+        message: `$property must be a number with at most ${places} decimals`,
+        ...options,
+      },
+      validator: {
+        validate(value: unknown): boolean {
+          return hasMaxDecimals(value, places);
+        },
+      },
+    });
+  };
+}

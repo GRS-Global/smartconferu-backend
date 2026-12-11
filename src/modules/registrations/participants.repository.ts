@@ -1,7 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Executor, Tx } from '../../core/database/database.types.js';
+import { AppException } from '../../core/errors/app.exception.js';
 import {
+  conferences,
   receiptSignatures,
   conferenceParticipants,
   participationForms,
@@ -184,21 +186,21 @@ export class ParticipantsRepository {
   }
 
   /**
-   * The next receipt number of the conference (1, 2, 3…: how many fees were recorded as Paid).
-   * Holds a lock on the conference's numbering until the transaction ends, so two fees recorded
-   * at once never get the same number.
+   * The next receipt number of the conference (1, 2, 3…), from its counter
+   * `conferences.next_receipt_no`. The counter only goes up, so a number is never given out twice,
+   * even after its record is deleted (that leaves a gap). The row lock on the conference holds until
+   * the transaction ends, so two fees recorded at once never get the same number.
    */
   async nextReceiptNo(tx: Tx, conferenceId: string): Promise<number> {
-    await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${'receipt-no:' + conferenceId}, 0))`,
-    );
     const [row] = await tx
-      .select({
-        last: sql<number | null>`max(${conferenceParticipants.receiptNo})`,
-      })
-      .from(conferenceParticipants)
-      .where(eq(conferenceParticipants.conferenceId, conferenceId));
-    return Number(row?.last ?? 0) + 1;
+      .update(conferences)
+      .set({ nextReceiptNo: sql`${conferences.nextReceiptNo} + 1` })
+      .where(eq(conferences.id, conferenceId))
+      .returning({
+        receiptNo: sql<number>`${conferences.nextReceiptNo} - 1`,
+      });
+    if (!row) throw AppException.notFound('The conference');
+    return Number(row.receiptNo);
   }
 
   /** The recorded registrations of these papers. */
