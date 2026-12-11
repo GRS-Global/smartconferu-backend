@@ -45,7 +45,7 @@ Most features touch both: the API first (with Swagger types), then the screen th
 - **AI:** everything goes through `modules/ai/ai-core.service.ts` (usage + cost in `ai_usage`).
   Embeddings are `voyage-4`; never mix vectors of two embedding models. Tests use `test/support/fake-ai.ts`.
 - **Database:** edit `src/core/database/schema/*.ts`, then `npm run db:generate -- --name=<what>`;
-  never hand-write a migration. The latest is `0050_receipt-counter`; when merging branches that both
+  never hand-write a migration. The latest is `0051_receipt-counter`; when merging branches that both
   add one, renumber yours after master's. Migrations run on container start (Dockerfile) and must be
   safe to run twice.
 - **Lists are paged on the server:** chair, reviewer, author and Super Admin lists take

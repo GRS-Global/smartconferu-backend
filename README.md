@@ -443,7 +443,7 @@ private note.
   conference's next number (1, 2, 3…, `receiptNo`) from its counter `conferences.next_receipt_no`; the
   row lock on the conference keeps two at once from clashing. It never changes, even if the fee stops
   being Paid and is paid again. The counter only goes up, so a number is never given out twice: a
-  deleted record (by hand, or with its paper or conference) leaves a gap. Migration 0050 started each
+  deleted record (by hand, or with its paper or conference) leaves a gap. Migration 0051 started each
   counter after the highest number in use or recorded in the conference's Activity Logs.
 - An amount or tax rate in exponent form (`1e-7`) is checked as a number: 400 "at most 2 decimals"
   (3 for a tax rate), never a 500.

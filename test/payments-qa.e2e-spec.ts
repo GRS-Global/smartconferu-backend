@@ -2458,10 +2458,10 @@ describe('Payments and receipts: QA pass', () => {
       walk(res.body);
     });
 
-    // The counter backfill of migration 0050, run on a database that has the column already.
-    describe('migration 0050 backfill', () => {
+    // The counter backfill of migration 0051, run on a database that has the column already.
+    describe('migration 0051 backfill', () => {
       const sql = readFileSync(
-        join(MIGRATIONS_DIR, '0050_receipt-counter.sql'),
+        join(MIGRATIONS_DIR, '0051_receipt-counter.sql'),
         'utf8',
       ).replace(/^ALTER TABLE[^\n]*\n/, '');
       const log = (

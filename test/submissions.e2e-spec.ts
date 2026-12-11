@@ -1183,9 +1183,19 @@ describe('Submissions, screening and the email queue', () => {
       const toAuthor = t.outbox().find((m) => m.to === author.email)!;
       expect(toAuthor.text).toContain('Wrong template');
       expect(toAuthor.text).toContain('1 Apr 2027');
+      // A co-author gets the very same email as the corresponding author (the conference's wording, the reasons, the date).
       expect((await templatesTo(coAuthor.email)).at(-1)?.template_key).toBe(
-        'screeningCoAuthor',
+        'screeningCorrection',
       );
+      const toCo = (
+        await t.db.query<{ subject: string; body: string }>(
+          `select subject, body from email_log where lower(to_email) = lower($1) and template_key = 'screeningCorrection'`,
+          [coAuthor.email],
+        )
+      ).rows[0];
+      expect(toCo.body).toContain('Wrong template');
+      expect(toCo.body).toContain('1 Apr 2027');
+      expect(toCo.subject).toBe(toAuthor.subject);
       expect(await bell(author.id)).toContain('screening');
 
       // The author sees the screening record; the automatic check is the chair's.

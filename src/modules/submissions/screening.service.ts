@@ -4,7 +4,10 @@ import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
 import type { Executor, Tx } from '../../core/database/database.types.js';
 import { AppException } from '../../core/errors/app.exception.js';
-import { versionIdOf } from '../../core/email/template-fields.js';
+import {
+  CUSTOM_VERSION_ID,
+  versionIdOf,
+} from '../../core/email/template-fields.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import { PlanService } from '../../core/plan/plan.service.js';
 import * as rules from '../../core/rbac/access-rules.js';
@@ -41,7 +44,7 @@ import { storagePaths } from '../../core/storage/storage-paths.js';
  */
 /**
  * A version is only for the email that has it: a Plagiarism Check revision (similarity / ai / both / other)
- * or the first Initial Check correction email (several / editable / english / scope / layout / pages / other).
+ * or the Initial Check correction email (several / editable / english / scope / layout / pages / other; its reminders only follow a reason of the conference's own).
  */
 function checkEmailVersion(dto: {
   stage: string;
@@ -52,10 +55,16 @@ function checkEmailVersion(dto: {
   const email =
     dto.stage === 'revision'
       ? 'screeningRevision'
-      : dto.stage === 'correction' && (dto.kind ?? 'main') === 'main'
+      : dto.stage === 'correction'
         ? 'screeningCorrection'
         : null;
-  if (!email || versionIdOf(email, dto.version) === undefined) {
+  // A reminder has no fixed versions of its own: only the conference's own reasons (and its standard text) are for it.
+  const reminder =
+    dto.stage === 'correction' && (dto.kind ?? 'main') !== 'main';
+  const known = reminder
+    ? dto.version === 'standard' || CUSTOM_VERSION_ID.test(dto.version)
+    : email !== null && versionIdOf(email, dto.version) !== undefined;
+  if (!known) {
     throw AppException.validation(
       `This email has no version "${dto.version}".`,
     );

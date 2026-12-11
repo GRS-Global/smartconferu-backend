@@ -289,6 +289,22 @@ const CORRECTION_TEMPLATES: Record<string, DefaultTemplate> = {
         'Best regards,<br>The {{conference_name}} Team',
       ),
   },
+  // The chair's Last chance after the deadline (Reminder 2, the last day, is screeningCorrectionLastChance).
+  screeningCorrectionFinal: {
+    subject: 'Last chance: Next step for your paper – {{submission_id}}',
+    body:
+      p(
+        'Dear {{first_name}},',
+        'Paper ID: {{submission_id}}<br>Title: {{paper_title}}',
+        'The deadline for the updated version has passed, but we really hope to keep your paper with us, so we are giving you one more chance. These points are still open:',
+      ) +
+      '{{problem_list}}{{chair_note}}' +
+      p(
+        'If you can upload the updated version by <b>{{correction_deadline}}</b>, your paper can continue on its way: {{upload_link}}',
+        'If you have any questions, please write to us at {{contact_email}}.',
+        'Best regards,<br>The {{conference_name}} Team',
+      ),
+  },
   screeningCorrectionLastChance: {
     subject: 'Final reminder: Next step for your paper – {{submission_id}}',
     body:

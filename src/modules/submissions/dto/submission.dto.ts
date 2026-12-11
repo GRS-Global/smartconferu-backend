@@ -30,7 +30,10 @@ import {
   PAYMENT_METHODS,
   type PaymentMethod,
 } from '../payment.js';
-import { VERSION_CHOICES } from '../../../core/email/template-fields.js';
+import {
+  VERSION_CHOICE_FORMAT,
+  VERSION_CHOICES,
+} from '../../../core/email/template-fields.js';
 
 export { PAYMENT_METHODS, type PaymentMethod };
 
@@ -355,12 +358,11 @@ export class ScreeningNoticeDto {
   skipFiles?: string[];
 
   @ApiPropertyOptional({
-    enum: VERSION_CHOICES,
     description:
-      'An email with versions (Plagiarism Check revision: similarity / ai / both / other; Initial Check correction: several / editable / english / scope / layout / pages / other): the version to send. Without it, the version the paper was last sent, else the one that fits. A version the email does not have answers 400.',
+      'An email with versions (Plagiarism Check revision: similarity / ai / both / other; Initial Check correction: several / editable / english / scope / layout / pages / other, or "x_<id>" of a reason the conference added): the version to send. Without it, the version the paper was last sent, else the one that fits. A version the email does not have answers 400.',
   })
   @IsOptional()
-  @IsIn(VERSION_CHOICES)
+  @Matches(VERSION_CHOICE_FORMAT)
   version?: string;
 }
 
@@ -383,12 +385,11 @@ export class ScreeningPreviewDto {
   deadline?: string;
 
   @ApiPropertyOptional({
-    enum: VERSION_CHOICES,
     description:
-      'An email with versions (Plagiarism Check revision: similarity / ai / both / other; Initial Check correction: several / editable / english / scope / layout / pages / other): the version to send. Without it, the version the paper was last sent, else the one that fits. A version the email does not have answers 400.',
+      'An email with versions (Plagiarism Check revision: similarity / ai / both / other; Initial Check correction: several / editable / english / scope / layout / pages / other, or "x_<id>" of a reason the conference added): the version to send. Without it, the version the paper was last sent, else the one that fits. A version the email does not have answers 400.',
   })
   @IsOptional()
-  @IsIn(VERSION_CHOICES)
+  @Matches(VERSION_CHOICE_FORMAT)
   version?: string;
 }
 
@@ -450,6 +451,17 @@ export class ScreeningPreviewResponse {
       'Why that version is suggested, in a line (Initial Check: which checks failed).',
   })
   suggestionNote?: string;
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      "Names of the files that go with this email (the author's latest paper, when the conference sends it with the email).",
+  })
+  attachments?: string[];
+  @ApiPropertyOptional({
+    description:
+      'Whether the conference sends the author\'s paper with this email (its "Attach the paper" switch in Email Templates).',
+  })
+  attachPaper?: boolean;
   @ApiPropertyOptional({ type: () => ScreeningReportFigures })
   figures?: ScreeningReportFigures;
 
