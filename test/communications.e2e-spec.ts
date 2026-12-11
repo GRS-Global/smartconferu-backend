@@ -134,6 +134,30 @@ describe('Notifications, email templates, Email Logs and custom emails', () => {
         .get('/me/notifications?unread=true')
         .expect(200);
       expect(unread.body.data).toHaveLength(4);
+      // A date range (the Notifications page): today keeps them, a day long ago none.
+      const todayDay = new Date().toISOString().slice(0, 10);
+      const todays = await as(me.token)
+        .get(`/me/notifications?from=${todayDay}&to=${todayDay}`)
+        .expect(200);
+      expect(todays.body.data.length).toBeGreaterThanOrEqual(4);
+      const longAgo = await as(me.token)
+        .get('/me/notifications?to=2020-01-01')
+        .expect(200);
+      expect(longAgo.body.data).toEqual([]);
+      expect(longAgo.body.unread).toBeGreaterThanOrEqual(4);
+      await as(me.token).get('/me/notifications?from=today').expect(400);
+      // The bell inside a conference reads the unread ones counted by conference and kind, not the notifications.
+      const groups = await as(me.token)
+        .get('/me/notifications/unread-groups')
+        .expect(200);
+      expect(
+        groups.body.reduce((sum: number, g: { n: number }) => sum + g.n, 0),
+      ).toBe(4);
+      expect(groups.body[0]).toEqual({
+        conferenceSlug: expect.toBeOneOf([null, expect.any(String)]),
+        kind: expect.any(String),
+        n: expect.any(Number),
+      });
       await as(me.token)
         .post('/me/notifications/read')
         .expect(200)
@@ -229,6 +253,28 @@ describe('Notifications, email templates, Email Logs and custom emails', () => {
       });
       expect(mine.body[0].subject).toEqual(expect.any(String));
       expect(mine.body[0].body).toContain('<');
+      const todayMail = new Date().toISOString().slice(0, 10);
+      const mailToday = await as(author.token)
+        .get(`/me/emails?from=${todayMail}&to=${todayMail}`)
+        .expect(200);
+      expect(mailToday.body).toHaveLength(mine.body.length);
+      await as(author.token)
+        .get('/me/emails?to=2020-01-01')
+        .expect(200)
+        .expect((r) => expect(r.body).toEqual([]));
+      await as(author.token).get('/me/emails?to=soon').expect(400);
+      // Older emails are read a page at a time (offset).
+      const first = await as(author.token)
+        .get('/me/emails?limit=1')
+        .expect(200);
+      expect(first.body).toHaveLength(1);
+      expect(first.body[0].id).toBe(mine.body[0].id);
+      if (mine.body.length > 1) {
+        const second = await as(author.token)
+          .get('/me/emails?limit=1&offset=1')
+          .expect(200);
+        expect(second.body[0].id).toBe(mine.body[1].id);
+      }
       // the chair's own list holds the chair's emails, not the author's
       const chairs = await as(chair.token).get('/me/emails').expect(200);
       expect(
@@ -291,6 +337,27 @@ describe('Notifications, email templates, Email Logs and custom emails', () => {
       await as(outsider.token)
         .get(`/conferences/${conferenceId}/email-templates`)
         .expect(404);
+    });
+
+    it('refuses a merge field the email does not fill', async () => {
+      const { chair, conferenceId } = await conference();
+      const put = (body: object) =>
+        as(chair.token).put(
+          `/conferences/${conferenceId}/email-templates/acceptance`,
+          body,
+        );
+      const refused = await put({ subject: 'Hello {{bogus_field}}' }).expect(
+        400,
+      );
+      expect(refused.body.message).toMatch(/does not fill {{bogus_field}}/);
+      await put({
+        body: '<p>{{first_name}} {{nope}} {{paper_title}}</p>',
+      }).expect(400);
+      // Real fields (spaces inside the braces are fine) save.
+      await put({
+        subject: 'Great news about {{ paper_title }}',
+        body: '<p>Dear {{first_name}}, {{contact_email}}</p>',
+      }).expect(200);
     });
 
     it('creates and deletes custom emails', async () => {
@@ -394,6 +461,39 @@ describe('Notifications, email templates, Email Logs and custom emails', () => {
       expect(next.body.data).toHaveLength(1);
       expect(next.body.data[0].id).not.toBe(log.body.data[0].id);
 
+      // Who each audience holds (worked out here, not by the browser), and what the chair sent, grouped.
+      const audiences = await as(chair.token)
+        .get(
+          `/conferences/${conferenceId}/email-audiences?audiences=corresponding_authors,all_authors`,
+        )
+        .expect(200);
+      expect(audiences.body.counts).toMatchObject({
+        all_authors: 2,
+        corresponding_authors: 1,
+        reviewers: 0,
+      });
+      expect(audiences.body.total).toBe(2);
+      await as(chair.token)
+        .get(`/conferences/${conferenceId}/email-audiences?audiences=everyone`)
+        .expect(400);
+      await as(author.token)
+        .get(`/conferences/${conferenceId}/email-audiences`)
+        .expect(403);
+      const groups = await as(chair.token)
+        .get(`/conferences/${conferenceId}/email-log/sent`)
+        .expect(200);
+      // The subject is stored as each person got it ("Hello Ada", "Hello Bo"), so a personalised subject makes one group per person.
+      expect(
+        groups.body.map((g: { subject: string }) => g.subject).sort(),
+      ).toEqual(['Hello Ada', 'Hello Bo']);
+      expect(groups.body[0]).toMatchObject({
+        people: 1,
+        failed: 0,
+        template: 'Programme update',
+      });
+      await as(author.token)
+        .get(`/conferences/${conferenceId}/email-log/sent`)
+        .expect(403);
       await as(author.token)
         .get(`/conferences/${conferenceId}/email-log`)
         .expect(403);

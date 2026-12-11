@@ -8,10 +8,18 @@ import { DatabaseService } from '../../core/database/database.service.js';
 import type { Executor } from '../../core/database/database.types.js';
 import { EmailQueueService } from '../../core/email/email-queue.service.js';
 import { escapeHtml } from '../../core/email/email-render.js';
+import { paperIdFormatOf } from '../../core/policy/conference-policy.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import { SignedLinks } from '../../core/storage/signed-links.js';
-import { amountInWords } from '../submissions/payment.js';
+import {
+  amountInWords,
+  receiptNumber,
+  taxLines,
+  totalOf,
+} from '../submissions/payment.js';
+
+const cents = (n: number) => Math.round(n * 100) / 100;
 import { hasReceipt, paperId } from '../submissions/submission.mapper.js';
 import type { ParticipantRow } from '../submissions/submissions.repository.js';
 import { SubmissionsService } from '../submissions/submissions.service.js';
@@ -41,19 +49,6 @@ const METHOD_LABELS: Record<NonNullable<ParticipantRow['method']>, string> = {
   other: 'Other',
 };
 
-/**
- * How the conference writes its paper ids (Conference Settings › Submissions › Submission Identifier Format): "prefixed" (ICTIS-5) or
- * "numeric" (#5, the default).
- */
-export function paperIdFormatOf(settings: unknown): 'numeric' | 'prefixed' {
-  const policy =
-    settings && typeof settings === 'object'
-      ? (settings as { submissionPolicy?: { idFormat?: unknown } })
-          .submissionPolicy
-      : undefined;
-  return policy?.idFormat === 'prefixed' ? 'prefixed' : 'numeric';
-}
-
 /** The settings as the chair sees them (the defaults until the first save). */
 export function settingsOf(
   row: RegistrationSettingsRow | undefined,
@@ -63,6 +58,7 @@ export function settingsOf(
     organiserLogoId: row?.organiserLogoId ?? null,
     activeDesignId: row?.activeDesignId ?? null,
     participationFormOpen: row?.participationFormOpen ?? false,
+    taxRegistrationNo: row?.taxRegistrationNo ?? null,
     updatedAt: row?.updatedAt.toISOString() ?? null,
   };
 }
@@ -126,6 +122,10 @@ export class ReceiptsService {
         organiserName: dto.organiserName ?? null,
         organiserLogoId: dto.organiserLogoId ?? null,
         participationFormOpen: dto.participationFormOpen,
+        taxRegistrationNo:
+          dto.taxRegistrationNo === undefined
+            ? before.taxRegistrationNo
+            : dto.taxRegistrationNo,
         updatedBy: user.id,
       });
       const after = settingsOf(row);
@@ -133,6 +133,7 @@ export class ReceiptsService {
         organiserName: v.organiserName,
         organiserLogoId: v.organiserLogoId,
         participationFormOpen: v.participationFormOpen,
+        taxRegistrationNo: v.taxRegistrationNo,
       });
       await this.audit.record(
         {
@@ -233,7 +234,7 @@ export class ReceiptsService {
         }
         const token = row.receiptToken ?? randomBytes(24).toString('base64url');
         const url = `${this.appUrl}/receipt/${token}`;
-        const label = `${conference.acronym} receipt no. ${row.receiptNo}`;
+        const label = `${conference.acronym} receipt ${receiptNumber(row.receiptNo!)}`;
         // One call per email: two receipts to the same address (two papers) are both sent.
         const queued = await this.emails.enqueue(
           tx,
@@ -252,7 +253,7 @@ export class ReceiptsService {
             subject: `Your payment receipt: ${label}`,
             body:
               `<p>Dear ${escapeHtml(row.name)},</p>` +
-              `<p>Thank you for your payment to ${escapeHtml(conference.title)}. Your receipt (no. ${row.receiptNo}) is ready: open it to view, download or print it.</p>` +
+              `<p>Thank you for your payment to ${escapeHtml(conference.title)}. Your receipt (${receiptNumber(row.receiptNo!)}) is ready: open it to view, download or print it.</p>` +
               `<p><a href="${url}">View your receipt</a></p>` +
               `<p>Best regards,<br>The ${escapeHtml(conference.acronym)} Team</p>`,
           },
@@ -313,6 +314,8 @@ export class ReceiptsService {
       this.receipts.form(executor, row.id),
     ]);
     const shown = settingsOf(settings);
+    const taxes = taxLines(row.amount, row.taxes);
+    const total = totalOf(row.amount, row.taxes);
     const design = shown.activeDesignId
       ? await this.receipts.design(
           executor,
@@ -333,10 +336,15 @@ export class ReceiptsService {
       category: CATEGORY_LABELS[row.category],
       attendance: row.attendance,
       receiptNo: row.receiptNo!,
+      receiptNumber: receiptNumber(row.receiptNo!),
       date: row.paidOn ?? row.updatedAt.toISOString().slice(0, 10),
-      amount: row.amount,
+      amount: total,
+      fee: row.amount,
+      taxes,
+      taxTotal: cents(total - row.amount),
+      taxRegistrationNo: taxes.length > 0 ? shown.taxRegistrationNo : null,
       currency,
-      amountInWords: amountInWords(row.amount, currency),
+      amountInWords: amountInWords(total, currency),
       method: row.method,
       methodLabel: row.method ? METHOD_LABELS[row.method] : null,
       reference: row.transactionRef,

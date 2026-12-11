@@ -1,8 +1,11 @@
+import { MembersRepository } from '../conferences/members.repository.js';
 import { Module } from '@nestjs/common';
 import { AiModule } from '../ai/ai.module.js';
 import { SubmissionsModule } from '../submissions/submissions.module.js';
 import { ChairOverviewController } from './chair-overview.controller.js';
 import { ChairOverviewService } from './chair-overview.service.js';
+import { ChairPapersController } from './chair-papers.controller.js';
+import { ChairPapersService } from './chair-papers.service.js';
 import { DecisionsService } from './decisions.service.js';
 import { ReviewRemindersService } from './reminders/review-reminders.service.js';
 import { ReviewNoticesService } from './reminders/review-notices.service.js';
@@ -34,6 +37,7 @@ import { ReviewsService } from './reviews.service.js';
     ChairReviewsController,
     DecisionTypesController,
     ChairOverviewController,
+    ChairPapersController,
     ReviewBoardController,
   ],
   providers: [
@@ -46,6 +50,8 @@ import { ReviewsService } from './reviews.service.js';
     ReviewRemindersService,
     ReviewNoticesService,
     ChairOverviewService,
+    ChairPapersService,
+    MembersRepository,
   ],
   exports: [ReviewsRepository, ReviewRemindersService, ReviewNoticesService],
 })

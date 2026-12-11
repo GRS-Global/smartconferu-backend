@@ -48,6 +48,7 @@ export interface ConferenceInfo {
   registrationDeadline: string | null;
   currency: string | null;
   reviewMode: (typeof conferences.$inferSelect)['reviewMode'];
+  reviewDeadline: Date | null;
   cfpStatus: (typeof cfps.$inferSelect)['status'];
 }
 
@@ -82,6 +83,73 @@ export interface PaperBundle {
   policy: PaperPolicy;
 }
 
+/** One version's screening record cut down to what the stage logic reads (see `chairIndex`). */
+export interface ChairIndexVersion {
+  decision: string | null;
+  passed: boolean;
+  correction: boolean;
+  kind: string | null;
+  report: boolean;
+  ithenticate: boolean;
+  /** What the chair recorded on the version's check (absent: not recorded; the Initial Check list reads them). */
+  editable?: boolean;
+  english?: boolean;
+  scope?: boolean;
+  column?: string;
+  pages?: string | number;
+  emailedAt?: string;
+  correctionEmailedAt?: string;
+  deadline?: string;
+  /** The plagiarism step: the iThenticate figures, how many report files, and the outcome's email / deadline. */
+  similarity?: number;
+  ai?: number;
+  reportFiles?: number;
+  outcomeEmailedAt?: string;
+  outcomeDeadline?: string;
+}
+export type ChairIndexScreening = Record<string, ChairIndexVersion>;
+
+/** A paper as the chair's paged lists see it: just what they filter, sort and count by. */
+export interface ChairIndexRow {
+  id: string;
+  paperNo: number;
+  title: string;
+  keywords: string[];
+  track: string | null;
+  presentationType: string | null;
+  status: SubmissionRow['status'];
+  outcome: SubmissionRow['outcome'];
+  decisionTypeId: string | null;
+  notifiedOutcome: SubmissionRow['outcome'] | null;
+  roundPending: boolean;
+  submittedAt: Date;
+  updatedAt: Date;
+  screening: ChairIndexScreening;
+  authors: Array<{
+    name: string;
+    email: string | null;
+    corresponding: boolean;
+  }>;
+  /** Paper versions uploaded (files that are not supplementary). */
+  versions: number;
+  /** Those paper files, oldest version first, with what the automatic check found (for the Initial Check list). */
+  paperFiles: Array<{
+    uploadedAt: Date;
+    auto: {
+      status?: string;
+      pages?: number;
+      editable?: boolean;
+      english?: boolean;
+      column?: string;
+    } | null;
+  }>;
+  attendance: 'physical' | 'virtual' | null;
+  presenterEmail: string | null;
+  /** Authors' records marked Paid / Waived. */
+  paid: number;
+  waived: number;
+}
+
 export interface FormSummaryRow {
   participantId: string;
   mode: 'physical' | 'virtual';
@@ -110,6 +178,7 @@ export class SubmissionsRepository {
         registrationDeadline: conferences.registrationDeadline,
         currency: conferences.currency,
         reviewMode: conferences.reviewMode,
+        reviewDeadline: conferences.reviewDeadline,
         cfpStatus: sql<
           ConferenceInfo['cfpStatus']
         >`coalesce(${cfps.status}, 'draft')`,
@@ -530,6 +599,174 @@ export class SubmissionsRepository {
     return bundle;
   }
 
+  /**
+   * What the chair's paged lists filter, sort and count by, for every paper of a conference, without the heavy parts (files, forms,
+   * payments in full, whole screening reports): one row per paper, read by a few small queries. A page of papers is then shown in full
+   * with `bundles`. `screening` is cut down to what the stage logic reads.
+   */
+  async chairIndex(
+    executor: Executor,
+    conferenceId: string,
+  ): Promise<ChairIndexRow[]> {
+    const inConference = eq(submissions.conferenceId, conferenceId);
+    const [rows, authors, files, registrations, payments] = await Promise.all([
+      executor
+        .select({
+          id: submissions.id,
+          paperNo: submissions.paperNo,
+          title: submissions.title,
+          keywords: submissions.keywords,
+          track: sql<string | null>`${submissions.details}->>'track'`,
+          presentationType: sql<
+            string | null
+          >`${submissions.details}->>'presentationType'`,
+          status: submissions.status,
+          outcome: submissions.outcome,
+          decisionTypeId: submissions.decisionTypeId,
+          notifiedOutcome: submissions.notifiedOutcome,
+          roundPending: submissions.roundPending,
+          submittedAt: submissions.submittedAt,
+          updatedAt: submissions.updatedAt,
+          screening: sql<ChairIndexScreening>`(
+            select coalesce(jsonb_object_agg(e.key, jsonb_strip_nulls(jsonb_build_object(
+              'decision', e.value #>> '{check,decision}',
+              'editable', e.value #> '{check,editable}',
+              'english', e.value #> '{check,english}',
+              'scope', e.value #> '{check,scope}',
+              'column', e.value #> '{check,column}',
+              'pages', e.value #> '{check,pages}',
+              'emailedAt', e.value #> '{check,emailedAt}',
+              'correctionEmailedAt', e.value #> '{correction,emailedAt}',
+              'deadline', e.value #> '{correction,deadline}',
+              'similarity', e.value #> '{report,similarity}',
+              'ai', e.value #> '{report,ai}',
+              'reportFiles', (select count(*)::int from jsonb_array_elements_text(case when jsonb_typeof(e.value #> '{report,files}') = 'array' then e.value #> '{report,files}' else jsonb_build_array(coalesce(e.value #>> '{report,file}', '')) end) as t(name) where t.name <> ''),
+              'outcomeEmailedAt', e.value #> '{outcome,emailedAt}',
+              'outcomeDeadline', e.value #> '{outcome,deadline}',
+              'passed', coalesce(e.value #> '{check,passed}', 'null'::jsonb) not in ('null'::jsonb, 'false'::jsonb, '""'::jsonb),
+              'correction', coalesce(e.value -> 'correction', 'null'::jsonb) not in ('null'::jsonb, 'false'::jsonb, '""'::jsonb),
+              'kind', e.value #>> '{outcome,kind}',
+              'report', coalesce(e.value -> 'report', 'null'::jsonb) not in ('null'::jsonb, 'false'::jsonb, '""'::jsonb),
+              'ithenticate', coalesce(e.value -> 'ithenticate', 'null'::jsonb) not in ('null'::jsonb, 'false'::jsonb, '""'::jsonb)
+            ))), '{}'::jsonb)
+            from jsonb_each(case when jsonb_typeof(${submissions.screening}) = 'object' then ${submissions.screening} else '{}'::jsonb end) as e
+            where jsonb_typeof(e.value) = 'object'
+          )`,
+        })
+        .from(submissions)
+        .where(inConference),
+      executor
+        .select({
+          submissionId: submissionAuthors.submissionId,
+          name: submissionAuthors.name,
+          email: submissionAuthors.email,
+          corresponding: submissionAuthors.isCorresponding,
+        })
+        .from(submissionAuthors)
+        .innerJoin(
+          submissions,
+          eq(submissions.id, submissionAuthors.submissionId),
+        )
+        .where(inConference)
+        .orderBy(asc(submissionAuthors.position)),
+      executor
+        .select({
+          submissionId: submissionFiles.submissionId,
+          uploadedAt: submissionFiles.uploadedAt,
+          auto: sql<
+            ChairIndexRow['paperFiles'][number]['auto']
+          >`case when ${submissionFiles.autoCheck} is null then null else jsonb_strip_nulls(jsonb_build_object(
+            'status', ${submissionFiles.autoCheck} -> 'status', 'pages', ${submissionFiles.autoCheck} -> 'pages',
+            'editable', ${submissionFiles.autoCheck} -> 'editable', 'english', ${submissionFiles.autoCheck} -> 'english',
+            'column', ${submissionFiles.autoCheck} -> 'column')) end`,
+        })
+        .from(submissionFiles)
+        .innerJoin(
+          submissions,
+          eq(submissions.id, submissionFiles.submissionId),
+        )
+        .where(and(inConference, ne(submissionFiles.kind, 'supplementary')))
+        .orderBy(asc(submissionFiles.version)),
+      executor
+        .select({
+          submissionId: submissionRegistrations.submissionId,
+          attendance: submissionRegistrations.attendance,
+          presenterEmail: submissionRegistrations.presenterEmail,
+        })
+        .from(submissionRegistrations)
+        .innerJoin(
+          submissions,
+          eq(submissions.id, submissionRegistrations.submissionId),
+        )
+        .where(inConference),
+      executor
+        .select({
+          submissionId: conferenceParticipants.submissionId,
+          paid: sql<number>`count(*) filter (where ${conferenceParticipants.payment} = 'paid')::int`,
+          waived: sql<number>`count(*) filter (where ${conferenceParticipants.payment} = 'waived')::int`,
+        })
+        .from(conferenceParticipants)
+        .where(
+          and(
+            eq(conferenceParticipants.conferenceId, conferenceId),
+            isNotNull(conferenceParticipants.submissionId),
+          ),
+        )
+        .groupBy(conferenceParticipants.submissionId),
+    ]);
+    const authorsOf = new Map<string, ChairIndexRow['authors']>();
+    for (const a of authors) {
+      const list = authorsOf.get(a.submissionId) ?? [];
+      list.push({
+        name: a.name,
+        email: a.email,
+        corresponding: a.corresponding,
+      });
+      authorsOf.set(a.submissionId, list);
+    }
+    const filesOf = new Map<string, ChairIndexRow['paperFiles']>();
+    for (const x of files) {
+      const list = filesOf.get(x.submissionId) ?? [];
+      list.push({ uploadedAt: x.uploadedAt, auto: x.auto });
+      filesOf.set(x.submissionId, list);
+    }
+    const registration = new Map(registrations.map((x) => [x.submissionId, x]));
+    const paid = new Map(
+      payments.flatMap((x) =>
+        x.submissionId ? [[x.submissionId, x] as const] : [],
+      ),
+    );
+    return rows.map((r) => ({
+      ...r,
+      screening: r.screening ?? {},
+      authors: authorsOf.get(r.id) ?? [],
+      versions: filesOf.get(r.id)?.length ?? 0,
+      paperFiles: filesOf.get(r.id) ?? [],
+      attendance: registration.get(r.id)?.attendance ?? null,
+      presenterEmail: registration.get(r.id)?.presenterEmail ?? null,
+      paid: paid.get(r.id)?.paid ?? 0,
+      waived: paid.get(r.id)?.waived ?? 0,
+    }));
+  }
+
+  /** Some papers of a conference in full, in the order of `ids` (a page of the chair's paged list). */
+  async papersByIds(
+    executor: Executor,
+    conferenceId: string,
+    ids: string[],
+  ): Promise<PaperBundle[]> {
+    if (ids.length === 0) return [];
+    const found = await this.bundles(
+      executor,
+      and(
+        eq(submissions.conferenceId, conferenceId),
+        inArray(submissions.id, ids),
+      ),
+    );
+    const byId = new Map(found.map((b) => [b.submission.id, b]));
+    return ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
+  }
+
   /** Every paper of a conference (chairs). */
   conferencePapers(executor: Executor, conferenceId: string) {
     return this.bundles(executor, eq(submissions.conferenceId, conferenceId));
@@ -650,6 +887,50 @@ export class SubmissionsRepository {
         and(
           eq(reviewAssignments.submissionId, submissionId),
           inArray(reviewAssignments.status, ['assigned', 'accepted']),
+        ),
+      );
+  }
+
+  /** The automatic check result on the paper file of version `version` (null: none). */
+  async versionAutoCheck(
+    executor: Executor,
+    submissionId: string,
+    version: number,
+  ): Promise<unknown> {
+    const [row] = await executor
+      .select({ autoCheck: submissionFiles.autoCheck })
+      .from(submissionFiles)
+      .where(
+        and(
+          eq(submissionFiles.submissionId, submissionId),
+          eq(submissionFiles.version, version),
+          inArray(submissionFiles.kind, ['paper', 'revision']),
+        ),
+      )
+      .limit(1);
+    return row?.autoCheck ?? null;
+  }
+
+  /**
+   * Remembers which version of the Plagiarism Check revision email a version of the paper was sent in
+   * (screening.<n>.outcome.emailVersion), so its reminders and last chance use the same one.
+   */
+  async setScreeningEmailVersion(
+    tx: Executor,
+    submissionId: string,
+    version: number,
+    choice: string,
+    part: 'outcome' | 'correction' = 'outcome',
+  ): Promise<void> {
+    await tx
+      .update(submissions)
+      .set({
+        screening: sql`jsonb_set(${submissions.screening}, ${`{${version},${part},emailVersion}`}::text[], to_jsonb(${choice}::text), true)`,
+      })
+      .where(
+        and(
+          eq(submissions.id, submissionId),
+          sql`${submissions.screening} -> ${String(version)} -> ${part} is not null`,
         ),
       );
   }

@@ -1,4 +1,4 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOkResponse,
@@ -20,13 +20,20 @@ export class ChairOverviewController {
   @Get()
   @ApiOperation({
     summary:
-      "The chair's conference pages in one call: papers with review progress, decision types, screening settings, CFP state (chairs; the :conferenceId may be the slug)",
+      "The chair's conference pages in one call: papers with review progress, decision types, screening settings, CFP state (chairs; the :conferenceId may be the slug). ?papers=none leaves the papers out; ?paper=ICX-12 returns only that paper (its own page).",
   })
   @ApiOkResponse({ type: ChairOverviewResponse })
   get(
     @CurrentUser() user: AuthUser,
     @ConferenceRef() conferenceId: string,
+    @Query('papers') papers?: string,
+    @Query('paper') paper?: string,
   ): Promise<ChairOverviewResponse> {
-    return this.overview.get(user, conferenceId);
+    return this.overview.get(
+      user,
+      conferenceId,
+      papers !== 'none',
+      paper?.trim() || undefined,
+    );
   }
 }

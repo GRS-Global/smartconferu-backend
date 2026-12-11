@@ -1,9 +1,13 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsIn,
+  IsInt,
+  Max,
+  Min,
   IsOptional,
   IsString,
   IsUrl,
@@ -37,6 +41,48 @@ const emptyToNull = ({ value }: { value: unknown }) =>
   typeof value === 'string' && value.trim() === '' ? null : trim({ value });
 
 // Societies ------------------------------------------------------------------------------------
+
+export const SOCIETY_SORTS = ['society', 'website', 'status'] as const;
+
+/** The Super Admin's Societies list: search, tab, sort and page, all in the database. */
+export class AdminSocietiesQuery {
+  @ApiPropertyOptional({ description: 'Matches the name or the acronym.' })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
+  @ApiPropertyOptional({ enum: ['all', 'active', 'inactive'] })
+  @IsOptional()
+  @IsIn(['all', 'active', 'inactive'])
+  status?: 'all' | 'active' | 'inactive';
+
+  @ApiPropertyOptional({ enum: SOCIETY_SORTS })
+  @IsOptional()
+  @IsIn(SOCIETY_SORTS)
+  sort?: (typeof SOCIETY_SORTS)[number];
+
+  @ApiPropertyOptional({ enum: ['asc', 'desc'] })
+  @IsOptional()
+  @IsIn(['asc', 'desc'])
+  dir?: 'asc' | 'desc';
+
+  @ApiPropertyOptional({ description: 'Default 50, at most 200.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  offset?: number;
+}
 
 export class SocietyResponse {
   @ApiProperty({ format: 'uuid' }) id: string;
@@ -131,6 +177,14 @@ export class InstitutionResponse {
   aliases: string[];
   @ApiProperty({ nullable: true, type: String, example: 'India' })
   country: string | null;
+  @ApiProperty({ nullable: true, type: String, example: 'Mumbai' })
+  city: string | null;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    example: 'https://www.iitb.ac.in',
+  })
+  website: string | null;
   @ApiProperty({ type: [String] }) departments: string[];
   @ApiProperty({ enum: ['active', 'retired'] }) status: string;
   @ApiProperty({ nullable: true, type: InstitutionRef })
@@ -170,6 +224,22 @@ export class CreateInstitutionDto {
   @MaxLength(100)
   country?: string | null;
 
+  @ApiPropertyOptional({ nullable: true, example: 'Mumbai' })
+  @IsOptional()
+  @Transform(emptyToNull)
+  @ValidateIf((_, v) => v !== null)
+  @IsString()
+  @MaxLength(100)
+  city?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, example: 'https://www.iitb.ac.in' })
+  @IsOptional()
+  @Transform(emptyToNull)
+  @ValidateIf((_, v) => v !== null)
+  @IsString()
+  @MaxLength(300)
+  website?: string | null;
+
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()
   @Transform(cleanList)
@@ -198,6 +268,25 @@ export class UpdateInstitutionDto extends CreateInstitutionDto {
   status?: 'active' | 'retired';
 }
 
+export class SuggestInstitutionDto {
+  @ApiProperty({
+    example: 'Gujarat Technological University',
+    description: 'The name to look up (as typed in the form)',
+  })
+  @Transform(trim)
+  @IsString()
+  @MinLength(2)
+  @MaxLength(300)
+  name: string;
+
+  @ApiPropertyOptional({
+    description: 'Search again instead of returning the saved answer',
+  })
+  @IsOptional()
+  @IsBoolean()
+  refresh?: boolean;
+}
+
 export class MergeInstitutionDto {
   @ApiProperty({
     format: 'uuid',
@@ -217,6 +306,109 @@ export class InstitutionsQuery {
   @IsString()
   @MaxLength(100)
   search?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'How many to return (default 500, the most the member pickers keep).',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  limit?: number;
+
+  @ApiPropertyOptional({ description: 'How many to skip (default 0).' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  offset?: number;
+}
+
+export const INSTITUTION_SORTS = [
+  'institution',
+  'aliases',
+  'country',
+  'departments',
+  'people',
+  'status',
+] as const;
+
+/** The Super Admin's Institutions list: search, tab, sort and page, all in the database. */
+export class AdminInstitutionsQuery {
+  @ApiPropertyOptional({
+    description: 'Matches the name, a short form, the country or the city.',
+  })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
+  @ApiPropertyOptional({ enum: ['all', 'active', 'retired'] })
+  @IsOptional()
+  @IsIn(['all', 'active', 'retired'])
+  status?: 'all' | 'active' | 'retired';
+
+  @ApiPropertyOptional({ enum: INSTITUTION_SORTS })
+  @IsOptional()
+  @IsIn(INSTITUTION_SORTS)
+  sort?: (typeof INSTITUTION_SORTS)[number];
+
+  @ApiPropertyOptional({ enum: ['asc', 'desc'] })
+  @IsOptional()
+  @IsIn(['asc', 'desc'])
+  dir?: 'asc' | 'desc';
+
+  @ApiPropertyOptional({ description: 'Default 50, at most 200.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  offset?: number;
+}
+
+export class SocietyCountsResponse {
+  @ApiProperty() all: number;
+  @ApiProperty() active: number;
+  @ApiProperty() inactive: number;
+}
+
+export class SocietyPageResponse {
+  @ApiProperty({ type: [SocietyResponse] }) rows: SocietyResponse[];
+  @ApiProperty({ description: 'Societies matching the search and tab.' })
+  total: number;
+  @ApiProperty({
+    type: SocietyCountsResponse,
+    description: 'Every society by status, whatever the search.',
+  })
+  counts: SocietyCountsResponse;
+}
+
+export class InstitutionCountsResponse {
+  @ApiProperty() all: number;
+  @ApiProperty() active: number;
+  @ApiProperty() retired: number;
+}
+
+export class InstitutionPageResponse {
+  @ApiProperty({ type: [InstitutionResponse] }) rows: InstitutionResponse[];
+  @ApiProperty({ description: 'Institutions matching the search and tab.' })
+  total: number;
+  @ApiProperty({
+    type: InstitutionCountsResponse,
+    description: 'Every institution by status, whatever the search.',
+  })
+  counts: InstitutionCountsResponse;
 }
 
 // Research areas -------------------------------------------------------------------------------
@@ -242,6 +434,57 @@ export class PrimaryAreaResponse {
 export class ResearchAreaGroupResponse {
   @ApiProperty({ example: 'Computing & Engineering' }) label: string;
   @ApiProperty({ type: [PrimaryAreaResponse] }) areas: PrimaryAreaResponse[];
+}
+
+/** A primary area without its secondary areas: those are read a page at a time. */
+export class PrimaryAreaSummaryResponse {
+  @ApiProperty({ format: 'uuid' }) id: string;
+  @ApiProperty({ example: 'Computer Science & AI' }) name: string;
+  @ApiProperty({ enum: ['active', 'retired'] }) status: string;
+  @ApiProperty({ description: 'Conferences in this area.' })
+  conferences: number;
+  @ApiProperty({ description: 'Active secondary areas under it.' })
+  activeSubareas: number;
+  @ApiProperty({ description: 'All secondary areas under it, retired too.' })
+  totalSubareas: number;
+}
+
+export class PrimaryAreaGroupResponse {
+  @ApiProperty({ example: 'Computing & Engineering' }) label: string;
+  @ApiProperty({ type: [PrimaryAreaSummaryResponse] })
+  areas: PrimaryAreaSummaryResponse[];
+}
+
+/** One primary area's secondary areas: search and page, all in the database. */
+export class AreaSubareasQuery {
+  @ApiPropertyOptional({ description: 'Matches the name.' })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
+  @ApiPropertyOptional({ description: 'Default 50, at most 200.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  offset?: number;
+}
+
+export class AreaSubareasPageResponse {
+  @ApiProperty({ type: [SecondaryAreaResponse] })
+  rows: SecondaryAreaResponse[];
+  @ApiProperty({ description: 'Secondary areas matching the search.' })
+  total: number;
 }
 
 export class CreateResearchAreaDto {

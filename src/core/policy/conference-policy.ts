@@ -48,11 +48,20 @@ export function submissionPolicyOf(settings: unknown): SubmissionPolicy {
   };
 }
 
+/**
+ * How the conference writes its paper ids on screen (Conference Settings > Submissions > Submission Identifier Format):
+ * "prefixed" (ICTIS-5) or "numeric" (#5, the default). Only the label changes; the id itself and the links stay ICTIS-5.
+ */
+export type PaperIdFormat = 'numeric' | 'prefixed';
+export function paperIdFormatOf(settings: unknown): PaperIdFormat {
+  return obj(obj(settings).submissionPolicy).idFormat === 'prefixed'
+    ? 'prefixed'
+    : 'numeric';
+}
+
 export interface ReviewPolicy {
   /** Authors may register a paper with its title and abstract first and upload the full paper later. */
   abstractFirst: boolean;
-  /** Reviewers may open submissions that are not assigned to them. */
-  unassignedAccess: boolean;
   /** Authors may read the reviewer feedback the chair marked as shared. */
   shareResults: boolean;
   /** Review-form fields hidden from reviewers. */
@@ -65,7 +74,6 @@ export function reviewPolicyOf(settings: unknown): ReviewPolicy {
   const p = obj(obj(settings).reviewPolicy);
   return {
     abstractFirst: p.abstractFirst !== false,
-    unassignedAccess: p.unassignedAccess === true,
     shareResults: p.shareResults !== false,
     hiddenFields: Array.isArray(p.hiddenFields)
       ? p.hiddenFields.filter((x): x is string => typeof x === 'string')
@@ -124,7 +132,6 @@ export function paperPolicyOf(
 ): {
   allowUpdates: boolean;
   editAfterAccept: boolean;
-  unassignedAccess: boolean;
   deadlinePassed: boolean;
 } {
   const s = submissionPolicyOf(settings);
@@ -134,6 +141,5 @@ export function paperPolicyOf(
       now.getTime() > submissionDeadline.getTime(),
     allowUpdates: s.allowUpdates,
     editAfterAccept: s.editAfterAccept,
-    unassignedAccess: reviewPolicyOf(settings).unassignedAccess,
   };
 }

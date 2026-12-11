@@ -21,8 +21,10 @@ import type { AuthUser } from '../../core/auth/auth-user.js';
 import { CurrentUser } from '../../core/auth/auth.decorators.js';
 import { Client, type ClientInfo } from '../../core/http/client-info.js';
 import { ConferenceRef } from '../../core/http/conference-ref.pipe.js';
+import { QueueRowsQuery } from '../../core/http/queue-page.js';
 import { SuperAdminOnly } from '../../core/rbac/super-admin.guard.js';
 import {
+  AdminLicensePageResponse,
   AdminLicenseRequestResponse,
   DecideLicenseDto,
   LicenseRequestResponse,
@@ -97,7 +99,26 @@ export class AdminLicenseController {
   list(
     @Query() query: LicenseStatusQuery,
   ): Promise<AdminLicenseRequestResponse[]> {
-    return this.license.list(query.status ?? 'pending');
+    return this.license.list(query.status ?? 'pending', query.conferenceId);
+  }
+
+  @Get('rows')
+  @ApiOperation({
+    summary:
+      'One page of License Extensions: tab (pending / resolved / all), search, sort (conference, chair, expires, asked, waiting), limit / offset, tab counts',
+  })
+  @ApiOkResponse({ type: AdminLicensePageResponse })
+  rows(@Query() query: QueueRowsQuery): Promise<AdminLicensePageResponse> {
+    return this.license.listPage(query);
+  }
+
+  @Get(':requestId')
+  @ApiOperation({ summary: 'One license extension request' })
+  @ApiOkResponse({ type: AdminLicenseRequestResponse })
+  one(
+    @Param('requestId', ParseUUIDPipe) requestId: string,
+  ): Promise<AdminLicenseRequestResponse> {
+    return this.license.getOne(requestId);
   }
 
   @Post(':requestId/decision')

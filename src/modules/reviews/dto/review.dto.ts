@@ -32,6 +32,13 @@ import type {
   ReviewStatus,
 } from '../../../core/rbac/access-rules.js';
 import { SubmissionResponse } from '../../submissions/dto/submission.dto.js';
+import {
+  DUE_FILTERS,
+  REVIEW_SORTS,
+  REVIEW_STATUS_KEYS,
+  REVIEW_TABS,
+  SCORE_FILTERS,
+} from '../my-review-rows.js';
 
 type ExtensionStatus = (typeof extensionStatus.enumValues)[number];
 
@@ -690,4 +697,163 @@ export class DecideExtensionDto {
   @IsString()
   @MaxLength(1000)
   note?: string | null;
+}
+
+// The reviewer's own list, one page at a time --------------------------------------------------
+
+const flag = ({ value }: { value: unknown }) =>
+  value === true || value === 'true' || value === '1'
+    ? true
+    : value === false || value === 'false' || value === '0'
+      ? false
+      : value;
+
+/** `GET /me/review-assignments/rows`: My Reviews and the reviewer Dashboard, filtered, sorted and paged on the server. */
+export class MyReviewRowsQuery {
+  @ApiProperty({ description: 'The conference (id or slug).' })
+  @IsString()
+  conferenceId: string;
+
+  @ApiPropertyOptional({
+    enum: REVIEW_TABS,
+    description:
+      'The counts strip: all, respond (needs a response), todo (pending), sent (reviewed).',
+  })
+  @IsOptional()
+  @IsIn(REVIEW_TABS)
+  tab?: (typeof REVIEW_TABS)[number];
+
+  @ApiPropertyOptional({
+    description: 'Only the papers I accepted (the Dashboard list).',
+  })
+  @IsOptional()
+  @Transform(flag)
+  @IsBoolean()
+  accepted?: boolean;
+
+  @ApiPropertyOptional({
+    description: "The cards' search: id, title, track, type, keywords.",
+  })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
+  @ApiPropertyOptional({ description: 'Table column: part of the paper id.' })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(60)
+  id?: string;
+
+  @ApiPropertyOptional({
+    description: 'Table column: part of the title or track.',
+  })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(100)
+  title?: string;
+
+  @ApiPropertyOptional({ enum: DUE_FILTERS })
+  @IsOptional()
+  @IsIn(DUE_FILTERS)
+  due?: (typeof DUE_FILTERS)[number];
+
+  @ApiPropertyOptional({ enum: REVIEW_STATUS_KEYS })
+  @IsOptional()
+  @IsIn(REVIEW_STATUS_KEYS)
+  status?: (typeof REVIEW_STATUS_KEYS)[number];
+
+  @ApiPropertyOptional({ enum: SCORE_FILTERS })
+  @IsOptional()
+  @IsIn(SCORE_FILTERS)
+  score?: (typeof SCORE_FILTERS)[number];
+
+  @ApiPropertyOptional({
+    description: 'Only the paper with this number (the 12 of "ICX-12").',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  paperNo?: number;
+
+  @ApiPropertyOptional({
+    enum: REVIEW_SORTS,
+    description:
+      'status (default: what needs me first), statusdue (same, then the soonest deadline), or a table column.',
+  })
+  @IsOptional()
+  @IsIn(REVIEW_SORTS)
+  sort?: (typeof REVIEW_SORTS)[number];
+
+  @ApiPropertyOptional({ enum: ['asc', 'desc'] })
+  @IsOptional()
+  @IsIn(['asc', 'desc'])
+  dir?: 'asc' | 'desc';
+
+  @ApiPropertyOptional({ description: 'Default 50, at most 100.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  offset?: number;
+}
+
+export class MyReviewCalendarItem {
+  @ApiProperty() paperId: string;
+  @ApiProperty() title: string;
+  @ApiProperty({ description: 'YYYY-MM-DD' }) due: string;
+}
+
+/** The numbers of the whole list, whatever the filters (the counts strip, the Dashboard cards, the calendar file). */
+export class MyReviewFacets {
+  @ApiProperty({
+    description: 'Papers in the list (not declined or taken away).',
+  })
+  total: number;
+  @ApiProperty({ description: 'Invitations I turned down.' }) declined: number;
+  @ApiProperty({
+    type: 'object',
+    additionalProperties: { type: 'number' },
+    description:
+      'Papers by status: respond, overdue, draft, todo, sent, closed.',
+  })
+  counts: Record<string, number>;
+  @ApiProperty() accepted: number;
+  @ApiProperty() sent: number;
+  @ApiProperty({ type: Number, nullable: true }) averageScore: number | null;
+  @ApiProperty({ description: 'The conference is over.' }) finished: boolean;
+  @ApiProperty({
+    description:
+      "The due date of a review the chair gave no date for (YYYY-MM-DD, '' when there is none).",
+  })
+  fallbackDue: string;
+  @ApiProperty({ type: [MyReviewCalendarItem] })
+  calendar: MyReviewCalendarItem[];
+}
+
+export class MyReviewPageResponse {
+  @ApiProperty({ type: [MyAssignmentResponse], description: 'This page.' })
+  rows: MyAssignmentResponse[];
+  @ApiProperty({ description: 'Papers matching the filters (all pages).' })
+  total: number;
+  @ApiProperty({ type: MyReviewFacets }) facets: MyReviewFacets;
+  @ApiProperty({
+    type: MyAssignmentResponse,
+    nullable: true,
+    description:
+      'The paper to review next (most urgent that is not reviewed yet), whatever the filters.',
+  })
+  next: MyAssignmentResponse | null;
 }

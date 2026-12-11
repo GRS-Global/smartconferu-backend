@@ -163,7 +163,7 @@ describe('Registration links, receipts, participants and import', () => {
       const log = await as(chair.token)
         .get(`/conferences/${conferenceId}/activity`)
         .expect(200);
-      return (log.body as Activity[]).filter(
+      return (log.body.entries as Activity[]).filter(
         (e) => !module || e.module === module,
       );
     };
@@ -436,6 +436,63 @@ describe('Registration links, receipts, participants and import', () => {
       });
     });
 
+    it('keeps the day each one registered: today when first registered, changed by the chair, gone when not registered', async () => {
+      const s = await setup();
+      const base = `/conferences/${s.conferenceId}/participants`;
+      const today = new Date().toISOString().slice(0, 10);
+
+      const added = await as(s.chair.token)
+        .post(base, participant())
+        .expect(201);
+      expect(added.body.registeredOn).toBe(today);
+      const id = added.body.id as string;
+
+      const changed = await as(s.chair.token)
+        .put(`${base}/${id}`, participant({ registeredOn: '2026-11-02' }))
+        .expect(200);
+      expect(changed.body.registeredOn).toBe('2026-11-02');
+      // Left out on a later save: kept.
+      const kept = await as(s.chair.token)
+        .put(`${base}/${id}`, participant())
+        .expect(200);
+      expect(kept.body.registeredOn).toBe('2026-11-02');
+
+      const future = await as(s.chair.token)
+        .put(`${base}/${id}`, participant({ registeredOn: '2999-01-01' }))
+        .expect(400);
+      expect(future.body.message).toMatch(/can’t be in the future/);
+
+      const off = await as(s.chair.token)
+        .put(
+          `${base}/${id}`,
+          participant({
+            registered: false,
+            payment: 'not_paid',
+            amount: null,
+            method: null,
+            paidOn: null,
+            transactionRef: null,
+          }),
+        )
+        .expect(200);
+      expect(off.body.registeredOn).toBeNull();
+      const dated = await as(s.chair.token)
+        .put(
+          `${base}/${id}`,
+          participant({
+            registered: false,
+            registeredOn: '2026-11-02',
+            payment: 'not_paid',
+            amount: null,
+            method: null,
+            paidOn: null,
+            transactionRef: null,
+          }),
+        )
+        .expect(400);
+      expect(dated.body.message).toMatch(/only for someone registered/);
+    });
+
     it('links an author to an accepted paper, shown on that paper', async () => {
       const s = await setup();
       const base = `/conferences/${s.conferenceId}/participants`;
@@ -492,6 +549,93 @@ describe('Registration links, receipts, participants and import', () => {
       expect(withReceipt.body.receipt.fileName).toBe('ben.pdf');
       await as(s.chair.token).get(receipt).expect(200);
       await as(s.chair.token).delete(receipt).expect(200);
+    });
+  });
+
+  describe('registration rows', () => {
+    it('pages the accepted papers with their authors, filters them and counts the whole conference', async () => {
+      const s = await setup();
+      const rows = (query = '') =>
+        as(s.chair.token).get(
+          `/conferences/${s.conferenceId}/registration-rows${query}`,
+        );
+      // Ada has paid on paper 1; Ben has no record; paper 3 is not accepted, so it is not listed.
+      await as(s.chair.token)
+        .post(
+          `/conferences/${s.conferenceId}/participants`,
+          adaPaid(s.first, s.author.email),
+        )
+        .expect(201);
+
+      const all = await rows().expect(200);
+      expect(all.body.total).toBe(2);
+      expect(
+        all.body.papers.map((p: { paperId: string }) => p.paperId),
+      ).toEqual(['ICX-1', 'ICX-2']);
+      expect(all.body.papers[0].authors).toHaveLength(2);
+      expect(all.body.papers[0].authors[0]).toMatchObject({
+        name: 'Ada Author',
+        corresponding: true,
+        record: { payment: 'paid', receiptNo: 1 },
+        match: true,
+      });
+      expect(all.body.papers[0].authors[1].record).toBeNull();
+      expect(all.body.facets).toMatchObject({
+        authors: 4,
+        registered: 1,
+        paid: 1,
+        waived: 0,
+        settled: 1,
+        matching: 4,
+        received: [{ currency: 'EUR', total: 250 }],
+      });
+
+      // Paging by paper.
+      const page2 = await rows('?limit=1&offset=1').expect(200);
+      expect(page2.body.total).toBe(2);
+      expect(
+        page2.body.papers.map((p: { paperId: string }) => p.paperId),
+      ).toEqual(['ICX-2']);
+
+      // Payment filter: a missing record counts as Not paid; the whole paper still comes with its authors.
+      const paid = await rows('?payment=paid').expect(200);
+      expect(paid.body.total).toBe(1);
+      expect(paid.body.facets.matching).toBe(1);
+      expect(
+        paid.body.papers[0].authors.map((a: { match: boolean }) => a.match),
+      ).toEqual([true, false]);
+      const notPaid = await rows('?payment=not_paid').expect(200);
+      expect(notPaid.body.total).toBe(2);
+      expect(notPaid.body.facets.matching).toBe(3);
+      const unregistered = await rows('?payment=unregistered').expect(200);
+      expect(unregistered.body.facets.matching).toBe(3);
+
+      // Attendance, date and search.
+      expect(
+        (await rows('?attends=physical').expect(200)).body.facets.matching,
+      ).toBe(1);
+      expect(
+        (await rows('?attends=unknown').expect(200)).body.facets.matching,
+      ).toBe(3);
+      expect((await rows('?q=ben.second').expect(200)).body.total).toBe(2);
+      expect((await rows('?q=protein').expect(200)).body.total).toBe(1);
+      expect((await rows('?q=ICX-2').expect(200)).body.total).toBe(1);
+      expect((await rows('?q=nobody-here').expect(200)).body.total).toBe(0);
+      const today = new Date().toISOString().slice(0, 10);
+      expect(
+        (await rows(`?from=${today}&to=${today}`).expect(200)).body.total,
+      ).toBe(1);
+      expect(
+        (await rows('?from=2001-01-01&to=2001-01-02').expect(200)).body.total,
+      ).toBe(0);
+
+      // Bad input and chairs only.
+      await rows('?limit=0').expect(400);
+      await rows('?payment=maybe').expect(400);
+      await rows('?from=yesterday').expect(400);
+      await as(s.author.token)
+        .get(`/conferences/${s.conferenceId}/registration-rows`)
+        .expect(403);
     });
   });
 
@@ -672,6 +816,98 @@ describe('Registration links, receipts, participants and import', () => {
           /^Added participant .* \(import\)\.$/.test(e.description),
         ),
       ).toHaveLength(2);
+    });
+
+    it('reads the registration date and the taxes, and keeps the taxes when the sheet has no Taxes column', async () => {
+      const s = await setup();
+      const row = (over: object = {}) => ({
+        row: 2,
+        category: 'Standard',
+        name: 'Dana Delegate',
+        email: 'dana@delegates.example',
+        registeredOn: '02/11/2026',
+        payment: 'Paid',
+        amount: '200',
+        currency: 'USD',
+        taxes: 'GST 18%; Levy 1.5%',
+        method: 'Online',
+        paidOn: '2026-11-20',
+        ...over,
+      });
+      const preview = await importAs(
+        s.chair.token,
+        s.conferenceId,
+        'participants',
+        [row()],
+        false,
+      ).expect(200);
+      expect(preview.body.rows[0]).toMatchObject({ status: 'new', errors: [] });
+      expect(preview.body.rows[0].changes).toEqual(
+        expect.arrayContaining([
+          { field: 'registeredOn', from: null, to: '2026-11-02' },
+          { field: 'taxes', from: null, to: 'GST 18%; Levy 1.5%' },
+        ]),
+      );
+      await importAs(
+        s.chair.token,
+        s.conferenceId,
+        'participants',
+        [row()],
+        true,
+      ).expect(200);
+      const list = async () =>
+        (
+          await as(s.chair.token)
+            .get(`/conferences/${s.conferenceId}/participants`)
+            .expect(200)
+        ).body as Record<string, unknown>[];
+      expect((await list())[0]).toMatchObject({
+        registeredOn: '2026-11-02',
+        amount: 200,
+        taxes: [
+          { name: 'GST', rate: 18, amount: 36 },
+          { name: 'Levy', rate: 1.5, amount: 3 },
+        ],
+        total: 239,
+      });
+
+      // A sheet without the Taxes column (an older one) keeps them.
+      const { taxes: _dropped, ...older } = row({ transactionRef: 'NEW-1' });
+      const kept = await importAs(
+        s.chair.token,
+        s.conferenceId,
+        'participants',
+        [older],
+        true,
+      ).expect(200);
+      expect(kept.body.counts).toMatchObject({ update: 1 });
+      expect((await list())[0]).toMatchObject({ total: 239 });
+
+      // Taxes that can't be read, and a date with Registered No, are errors.
+      const bad = await importAs(
+        s.chair.token,
+        s.conferenceId,
+        'participants',
+        [
+          row({ taxes: 'GST' }),
+          row({
+            row: 3,
+            email: 'eve@x.example',
+            registered: 'No',
+            payment: 'Not paid',
+            amount: '',
+            currency: '',
+            taxes: '',
+            method: '',
+            paidOn: '',
+          }),
+        ],
+        false,
+      ).expect(200);
+      expect(bad.body.rows[0].errors[0]).toMatch(/Taxes "GST" can't be read/);
+      expect(bad.body.rows[1].errors).toEqual([
+        'Registered on: The registration date is only for someone registered.',
+      ]);
     });
 
     it('adds and updates participants matched by email, and warns about an author not on the paper', async () => {

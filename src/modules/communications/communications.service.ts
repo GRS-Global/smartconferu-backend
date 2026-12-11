@@ -23,6 +23,12 @@ import {
   VALID_EMAIL,
 } from '../../core/email/email-render.js';
 import { EMAIL_SAMPLE_VALUES } from '../../core/email/email-samples.js';
+import {
+  TEMPLATE_ALSO_FILLED,
+  TEMPLATE_FIELDS,
+  TEMPLATE_VERSIONS,
+  versionKey,
+} from '../../core/email/template-fields.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import { decodeCursor, keyset, page } from '../../core/http/pagination.js';
@@ -31,16 +37,19 @@ import { AccessService } from '../../core/rbac/access.service.js';
 import { paperId } from '../submissions/submission.mapper.js';
 import { SubmissionsRepository } from '../submissions/submissions.repository.js';
 import {
+  AUDIENCES,
   type Audience,
   type ConferenceTemplatesResponse,
   CUSTOM_KEY,
   CUSTOM_PREFIX,
   type CustomEmailQueuedResponse,
+  type EmailAudiencesResponse,
   type EmailLogEntry,
   type EmailLogPage,
   type EmailLogQuery,
   type PlatformTemplateResponse,
   type SendCustomEmailDto,
+  type SentEmailGroupResponse,
   type UpdateConferenceTemplateDto,
   type UpdatePlatformTemplateDto,
 } from './dto/communications.dto.js';
@@ -62,6 +71,13 @@ const toPlatform = (t: PlatformRow): PlatformTemplateResponse => ({
   recipients: t.recipients,
   subject: t.subject,
   body: t.body,
+  fields: TEMPLATE_FIELDS[t.key] ? [...TEMPLATE_FIELDS[t.key]] : null,
+  alsoFilled: [...(TEMPLATE_ALSO_FILLED[t.key] ?? [])],
+  versions: (TEMPLATE_VERSIONS[t.key] ?? []).map((v) => ({
+    key: versionKey(t.key, v.id),
+    label: v.label,
+    hint: v.hint,
+  })),
   updatedAt: t.updatedAt.toISOString(),
 });
 
@@ -150,6 +166,16 @@ export class CommunicationsService {
             eq(conferenceEmailTemplates.key, key),
           ),
         );
+      if (!custom) {
+        this.refuseUnknownFields(
+          key,
+          { subject: dto.subject, body: dto.body },
+          {
+            subject: current?.subject ?? base?.subject ?? '',
+            body: current?.body ?? base?.body ?? '',
+          },
+        );
+      }
       const values = {
         enabled: dto.enabled ?? current?.enabled ?? true,
         subject: dto.subject ?? current?.subject ?? base?.subject ?? '',
@@ -157,7 +183,8 @@ export class CommunicationsService {
         label: custom
           ? (dto.label ?? current?.label ?? 'Untitled Email') ||
             'Untitled Email'
-          : (current?.label ?? base?.label ?? null),
+          : // A platform email's label is the heading inside it: the chair can word it for this conference.
+            dto.label?.trim() || current?.label || base?.label || null,
         isCustom: custom,
         updatedBy: user.id,
       };
@@ -184,6 +211,37 @@ export class CommunicationsService {
       );
       return this.readConferenceTemplates(tx, conferenceId);
     });
+  }
+
+  /**
+   * A merge field the email does not fill would go out empty, so a chair cannot save one. A field that is
+   * already in the saved text is left alone (an older copy still saves); emails without a list are not checked.
+   */
+  private refuseUnknownFields(
+    key: string,
+    edited: { subject?: string; body?: string },
+    saved: { subject: string; body: string },
+  ): void {
+    const known = TEMPLATE_FIELDS[key];
+    if (!known) return;
+    const allowed = new Set([...known, ...(TEMPLATE_ALSO_FILLED[key] ?? [])]);
+    const used = (text: string) =>
+      [...text.matchAll(/{{\s*(\w+)\s*}}/g)].map((m) => m[1]);
+    const already = new Set([...used(saved.subject), ...used(saved.body)]);
+    const unknown = [
+      ...new Set(
+        [...used(edited.subject ?? ''), ...used(edited.body ?? '')].filter(
+          (name) => !allowed.has(name) && !already.has(name),
+        ),
+      ),
+    ];
+    if (unknown.length > 0) {
+      // The chair's screen shows the first line of `details`, so it carries the whole sentence.
+      const message = `This email does not fill ${unknown.map((n) => `{{${n}}}`).join(', ')}, so it would go out empty. Use the merge fields listed under the editor.`;
+      throw AppException.validation(message, [
+        { field: 'body', errors: [message] },
+      ]);
+    }
   }
 
   /** Deletes a custom email, or puts a platform email back to the platform default. */
@@ -288,6 +346,127 @@ export class CommunicationsService {
   }
 
   // Email Logs ----------------------------------------------------------------------------------
+
+  /**
+   * The people in each Send Email audience (and in the asked ones together): what the Email page shows, worked out here
+   * so the browser does not read every paper. Keep the rules in step with `sendCustom`.
+   */
+  async audienceCounts(
+    user: AuthUser,
+    conferenceId: string,
+    asked: Audience[],
+  ): Promise<EmailAudiencesResponse> {
+    const db = this.database.db;
+    await this.requireChair(user, conferenceId, db);
+    const papers = await db
+      .select({
+        id: submissions.id,
+        notifiedOutcome: submissions.notifiedOutcome,
+      })
+      .from(submissions)
+      .where(
+        and(
+          eq(submissions.conferenceId, conferenceId),
+          eq(submissions.status, 'submitted'),
+        ),
+      );
+    const authors = papers.length
+      ? await db
+          .select({
+            submissionId: submissionAuthors.submissionId,
+            email: submissionAuthors.email,
+            corresponding: submissionAuthors.isCorresponding,
+          })
+          .from(submissionAuthors)
+          .where(
+            inArray(
+              submissionAuthors.submissionId,
+              papers.map((p) => p.id),
+            ),
+          )
+      : [];
+    const told = new Map(papers.map((p) => [p.id, p.notifiedOutcome]));
+    const sets: Record<Audience, Set<string>> = {
+      all_authors: new Set(),
+      corresponding_authors: new Set(),
+      accepted_authors: new Set(),
+      under_review_authors: new Set(),
+      reviewers: new Set(),
+    };
+    for (const a of authors) {
+      const address = a.email?.trim() ?? '';
+      if (!VALID_EMAIL.test(address)) continue;
+      const key = address.toLowerCase();
+      const t = told.get(a.submissionId) ?? null;
+      sets.all_authors.add(key);
+      if (a.corresponding) sets.corresponding_authors.add(key);
+      if (t !== null && TOLD_ACCEPTED.includes(t))
+        sets.accepted_authors.add(key);
+      if (t === null || !TOLD_FINAL.includes(t))
+        sets.under_review_authors.add(key);
+    }
+    const reviewers = await db
+      .select({ userId: conferenceMembers.userId })
+      .from(conferenceMembers)
+      .where(
+        and(
+          eq(conferenceMembers.conferenceId, conferenceId),
+          eq(conferenceMembers.role, 'reviewer'),
+          eq(conferenceMembers.status, 'active'),
+        ),
+      );
+    const found = await this.recipients.people(
+      db,
+      reviewers.flatMap((r) => (r.userId ? [r.userId] : [])),
+    );
+    for (const p of found.values()) {
+      if (VALID_EMAIL.test(p.email.trim())) {
+        sets.reviewers.add(p.email.trim().toLowerCase());
+      }
+    }
+    const together = new Set<string>();
+    for (const key of asked) {
+      for (const e of sets[key]) together.add(e);
+    }
+    return {
+      counts: Object.fromEntries(AUDIENCES.map((key) => [key, sets[key].size])),
+      total: together.size,
+    };
+  }
+
+  /** The emails the chair sent from Email Communication, grouped by subject and the minute they went out, newest first (the 50 latest). */
+  async sentGroups(
+    user: AuthUser,
+    conferenceId: string,
+  ): Promise<SentEmailGroupResponse[]> {
+    await this.requireChair(user, conferenceId, this.database.db);
+    const minute = sql`date_trunc('minute', ${emailLog.createdAt})`;
+    const rows = await this.database.db
+      .select({
+        subject: emailLog.subject,
+        at: sql<Date>`${minute}`.as('at'),
+        people: sql<number>`count(*)::int`,
+        failed: sql<number>`(count(*) filter (where ${emailLog.status} = 'failed'))::int`,
+        template: sql<string>`max(coalesce(${emailLog.templateLabel}, ${emailLog.templateKey}))`,
+      })
+      .from(emailLog)
+      .where(
+        and(
+          eq(emailLog.conferenceId, conferenceId),
+          eq(emailLog.event, 'custom_email'),
+        ),
+      )
+      .groupBy(emailLog.subject, minute)
+      .orderBy(sql`2 desc`)
+      .limit(50);
+    return rows.map((r) => ({
+      subject: r.subject,
+      at: new Date(r.at).toISOString(),
+      people: r.people,
+      failed: r.failed,
+      template: r.template ?? '',
+    }));
+  }
 
   /** The conference's emails, newest first (chairs). */
   async conferenceLog(
@@ -544,9 +723,7 @@ export class CommunicationsService {
             ...nameParts(to.name, to.email),
             deadline: emailDate(info.submissionDeadline),
             paper_title: papers.map((p) => p.title).join('; '),
-            submission_id: papers
-              .map((p) => paperId(info.acronym, p.paperNo))
-              .join(', '),
+            submission_id: papers.map((p) => String(p.paperNo)).join(', '),
             track: typeof details.track === 'string' ? details.track : '',
             presentation_type:
               typeof details.presentationType === 'string'

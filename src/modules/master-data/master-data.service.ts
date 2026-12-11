@@ -6,8 +6,15 @@ import type { Executor } from '../../core/database/database.types.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import type {
+  AdminInstitutionsQuery,
+  AdminSocietiesQuery,
+  SocietyPageResponse,
+  InstitutionPageResponse,
   CreateInstitutionDto,
+  AreaSubareasPageResponse,
+  AreaSubareasQuery,
   CreateResearchAreaDto,
+  PrimaryAreaGroupResponse,
   CreateSocietyDto,
   InstitutionResponse,
   ResearchAreaGroupResponse,
@@ -66,6 +73,19 @@ export class MasterDataService {
 
   async societies(activeOnly: boolean): Promise<SocietyResponse[]> {
     return (await this.repo.listSocieties(activeOnly)).map(toSociety);
+  }
+
+  /** The Super Admin's Societies list, a page at a time. */
+  async societyPage(query: AdminSocietiesQuery): Promise<SocietyPageResponse> {
+    const { rows, total, counts } = await this.repo.pageSocieties({
+      search: query.search || undefined,
+      status: query.status ?? 'all',
+      sort: query.sort ?? 'society',
+      dir: query.dir ?? 'asc',
+      limit: query.limit ?? 50,
+      offset: query.offset ?? 0,
+    });
+    return { rows: rows.map(toSociety), total, counts };
   }
 
   async createSociety(
@@ -142,16 +162,53 @@ export class MasterDataService {
 
   // Institutions -------------------------------------------------------------------------------
 
+  /** The public list the pickers search (active only): one page, 500 at most. */
   async institutions(
     activeOnly: boolean,
     search?: string,
+    page?: { limit?: number; offset?: number },
   ): Promise<InstitutionResponse[]> {
-    const rows = await this.repo.listInstitutions(activeOnly, search);
-    const people = activeOnly
-      ? new Map<string, number>()
-      : await this.repo.peopleByAffiliation();
+    const rows = await this.repo.listInstitutions(activeOnly, search, {
+      limit: page?.limit ?? 500,
+      offset: page?.offset ?? 0,
+    });
     const byId = new Map(rows.map((r) => [r.id, r]));
-    return rows.map((r) => this.toInstitution(r, byId, people));
+    return rows.map((r) => this.toInstitution(r, byId, new Map()));
+  }
+
+  /** The Super Admin's Institutions list, a page at a time. */
+  async institutionPage(
+    query: AdminInstitutionsQuery,
+  ): Promise<InstitutionPageResponse> {
+    const { rows, total, counts } = await this.repo.pageInstitutions({
+      search: query.search || undefined,
+      status: query.status ?? 'all',
+      sort: query.sort ?? 'institution',
+      dir: query.dir ?? 'asc',
+      limit: query.limit ?? 50,
+      offset: query.offset ?? 0,
+    });
+    // A merged row names the institution it became a short form of, which may be on another page.
+    const byId = new Map(rows.map((r) => [r.row.id, r.row]));
+    const missing = [
+      ...new Set(
+        rows.flatMap((r) =>
+          r.row.mergedIntoId && !byId.has(r.row.mergedIntoId)
+            ? [r.row.mergedIntoId]
+            : [],
+        ),
+      ),
+    ];
+    for (const r of await this.repo.institutionsByIds(missing))
+      byId.set(r.id, r);
+    return {
+      rows: rows.map(({ row, people }) => ({
+        ...this.toInstitution(row, byId, new Map()),
+        people,
+      })),
+      total,
+      counts,
+    };
   }
 
   async createInstitution(
@@ -169,6 +226,8 @@ export class MasterDataService {
               name: dto.name,
               aliases: dto.aliases ?? [],
               country: dto.country ?? null,
+              city: dto.city ?? null,
+              website: dto.website ?? null,
               departments: dto.departments ?? [],
               updatedBy: user.id,
             },
@@ -208,6 +267,8 @@ export class MasterDataService {
               ...(dto.name !== undefined && { name: dto.name }),
               ...(dto.aliases !== undefined && { aliases: dto.aliases }),
               ...(dto.country !== undefined && { country: dto.country }),
+              ...(dto.city !== undefined && { city: dto.city }),
+              ...(dto.website !== undefined && { website: dto.website }),
               ...(dto.departments !== undefined && {
                 departments: dto.departments,
               }),
@@ -342,6 +403,60 @@ export class MasterDataService {
     return groups;
   }
 
+  /** The primary areas, grouped, with counts; the secondary areas are read per primary. */
+  async primaryAreas(): Promise<PrimaryAreaGroupResponse[]> {
+    const [rows, counts] = await Promise.all([
+      this.repo.listPrimaryAreas(),
+      this.repo.conferenceAreaCounts(),
+    ]);
+    const groups: PrimaryAreaGroupResponse[] = [];
+    const byLabel = new Map<string, PrimaryAreaGroupResponse>();
+    for (const p of rows) {
+      const label = p.groupLabel ?? 'Other';
+      let group = byLabel.get(label);
+      if (!group) {
+        group = { label, areas: [] };
+        byLabel.set(label, group);
+        groups.push(group);
+      }
+      group.areas.push({
+        id: p.id,
+        name: p.name,
+        status: p.status,
+        conferences: counts.primary.get(p.name) ?? 0,
+        activeSubareas: p.activeSubs,
+        totalSubareas: p.totalSubs,
+      });
+    }
+    return groups;
+  }
+
+  /** One primary area's secondary areas, a page at a time. */
+  async subareaPage(
+    parentId: string,
+    query: AreaSubareasQuery,
+  ): Promise<AreaSubareasPageResponse> {
+    const parent = await this.repo.findPrimaryArea(parentId);
+    if (!parent) throw AppException.notFound('Research area not found.');
+    const [{ rows, total }, counts] = await Promise.all([
+      this.repo.pageSubareas(parentId, {
+        search: query.search || undefined,
+        limit: query.limit ?? 50,
+        offset: query.offset ?? 0,
+      }),
+      this.repo.conferenceAreaCounts(),
+    ]);
+    return {
+      rows: rows.map((s) => ({
+        id: s.id,
+        name: s.name,
+        status: s.status,
+        conferences: counts.pair.get(`${parent.name}\u0000${s.name}`) ?? 0,
+      })),
+      total,
+    };
+  }
+
   async createResearchArea(
     user: AuthUser,
     dto: CreateResearchAreaDto,
@@ -453,6 +568,8 @@ export class MasterDataService {
       name: r.name,
       aliases: r.aliases,
       country: r.country,
+      city: r.city,
+      website: r.website,
       departments: r.departments,
       status: r.status,
       mergedInto: r.mergedIntoId

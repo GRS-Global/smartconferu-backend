@@ -1,15 +1,19 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
   IsEmail,
   IsIn,
+  IsInt,
   IsISO8601,
   IsOptional,
   IsString,
   IsUrl,
+  IsUUID,
   Matches,
+  Max,
   MaxLength,
+  Min,
   MinLength,
   ValidateIf,
 } from 'class-validator';
@@ -17,6 +21,8 @@ import {
   conferenceStatus,
   reviewMode,
 } from '../../../core/database/schema/index.js';
+import { DAY, DAY_MESSAGE } from '../../../core/http/date-range.js';
+import { QueueCounts } from '../../../core/http/queue-page.js';
 import { IsJsonObjectOfSize } from '../../../core/validation/validators.js';
 
 const trim = ({ value }: { value: unknown }) =>
@@ -364,6 +370,146 @@ export class ConferenceStatusQuery {
   status?: ConferenceStatus;
 }
 
+export const CONFERENCE_GROUPS = [
+  'all',
+  'live',
+  'trial',
+  'waiting',
+  'finished',
+  'closed',
+] as const;
+export const CONFERENCE_STAGES = [
+  'any',
+  'setup',
+  'open',
+  'review',
+  'now',
+  'over',
+] as const;
+export const CONFERENCE_LICENSES = ['any', 'soon', 'trial', 'ended'] as const;
+export const CONFERENCE_SORTS = [
+  'created',
+  'conference',
+  'dates',
+  'papers',
+  'reviews',
+  'registered',
+  'license',
+] as const;
+
+/** The Super Admin's Conferences list: one page, filtered and sorted on the server. */
+export class AdminConferencePageQuery {
+  @ApiPropertyOptional({
+    enum: CONFERENCE_GROUPS,
+    description: 'The tiles on top. Default all (everything but deleted).',
+  })
+  @IsOptional()
+  @IsIn(CONFERENCE_GROUPS)
+  group?: (typeof CONFERENCE_GROUPS)[number];
+
+  @ApiPropertyOptional({
+    enum: CONFERENCE_STAGES,
+    description: 'Where a live conference stands, from its dates.',
+  })
+  @IsOptional()
+  @IsIn(CONFERENCE_STAGES)
+  stage?: (typeof CONFERENCE_STAGES)[number];
+
+  @ApiPropertyOptional({ enum: CONFERENCE_LICENSES })
+  @IsOptional()
+  @IsIn(CONFERENCE_LICENSES)
+  license?: (typeof CONFERENCE_LICENSES)[number];
+
+  @ApiPropertyOptional({ description: 'Exact country name.' })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(100)
+  country?: string;
+
+  @ApiPropertyOptional({
+    example: '2026-01-01',
+    description:
+      'Only conferences created on or after this day (YYYY-MM-DD, UTC).',
+  })
+  @IsOptional()
+  @Matches(DAY, { message: DAY_MESSAGE })
+  createdFrom?: string;
+
+  @ApiPropertyOptional({
+    example: '2026-12-31',
+    description:
+      'Only conferences created on or before this day (YYYY-MM-DD, UTC).',
+  })
+  @IsOptional()
+  @Matches(DAY, { message: DAY_MESSAGE })
+  createdTo?: string;
+
+  @ApiPropertyOptional({
+    example: '2027-01-01',
+    description:
+      'Only conferences that START on or after this day (YYYY-MM-DD).',
+  })
+  @IsOptional()
+  @Matches(DAY, { message: DAY_MESSAGE })
+  startFrom?: string;
+
+  @ApiPropertyOptional({
+    example: '2027-03-31',
+    description:
+      'Only conferences that START on or before this day (YYYY-MM-DD).',
+  })
+  @IsOptional()
+  @Matches(DAY, { message: DAY_MESSAGE })
+  startTo?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Matches the title, acronym, the chair, their institution or the place.',
+  })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'Only the conferences this person asked for.',
+  })
+  @IsOptional()
+  @IsUUID()
+  requesterId?: string;
+
+  @ApiPropertyOptional({
+    enum: CONFERENCE_SORTS,
+    description: 'Default created (newest first).',
+  })
+  @IsOptional()
+  @IsIn(CONFERENCE_SORTS)
+  sort?: (typeof CONFERENCE_SORTS)[number];
+
+  @ApiPropertyOptional({ enum: ['asc', 'desc'] })
+  @IsOptional()
+  @IsIn(['asc', 'desc'])
+  dir?: 'asc' | 'desc';
+
+  @ApiPropertyOptional({ description: 'Default 50, at most 200.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
+
+  @ApiPropertyOptional({ description: 'Rows to skip. Default 0.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  offset?: number;
+}
+
 // Responses -----------------------------------------------------------------------------------
 
 /** What anyone may see about an active conference (the CFP directory, the submission link). */
@@ -479,6 +625,12 @@ export class ConferenceResponse extends PublicConferenceResponse {
   })
   settings: Record<string, unknown> | null;
   @ApiProperty({
+    enum: ['numeric', 'prefixed'],
+    description:
+      "How the chair wants paper ids written on screen: 'numeric' (#5, the default) or 'prefixed' (ICTIS-5). Only the label; ids and links stay ICTIS-5.",
+  })
+  paperIdFormat: 'numeric' | 'prefixed';
+  @ApiProperty({
     description:
       'The latest deletion request (pending or rejected) seen by chairs; null otherwise.',
     nullable: true,
@@ -558,6 +710,117 @@ export class AdminConferenceResponse extends ConferenceResponse {
   suspended: boolean;
 }
 
+class ConferenceReviewCount {
+  @ApiProperty({ description: 'Reviews handed in.' }) done: number;
+  @ApiProperty({
+    description: 'Reviews asked for (declined and removed ones left out).',
+  })
+  total: number;
+  @ApiProperty({ description: 'Not handed in, and past their due date.' })
+  overdue: number;
+}
+
+class ConferenceRegistrationCount {
+  @ApiProperty({ description: 'People marked Registered.' }) total: number;
+  @ApiProperty({ description: 'Fees recorded as Paid.' }) paid: number;
+}
+
+class ConferenceFee {
+  @ApiProperty({ example: 'USD' }) currency: string;
+  @ApiProperty({ description: 'Taxes included.' }) total: number;
+  @ApiProperty() payments: number;
+}
+
+/** What a conference is doing: its papers, reviews, registrations and fees. */
+export class ConferenceFigures {
+  @ApiProperty({ description: 'Accepted papers (not withdrawn).' })
+  accepted: number;
+  @ApiProperty() withdrawn: number;
+  @ApiProperty({ type: ConferenceReviewCount }) reviews: ConferenceReviewCount;
+  @ApiProperty({ type: ConferenceRegistrationCount })
+  registrations: ConferenceRegistrationCount;
+  @ApiProperty({
+    type: [ConferenceFee],
+    description: 'Fees recorded as Paid, by currency, largest first.',
+  })
+  fees: ConferenceFee[];
+  @ApiProperty({ description: 'People who chair it (track chairs included).' })
+  chairs: number;
+}
+
+/** A row of the console's conference list. */
+export class AdminConferenceRow extends AdminConferenceResponse {
+  @ApiProperty({ type: ConferenceFigures }) figures: ConferenceFigures;
+}
+
+export class AdminConferenceCounts {
+  @ApiProperty() all: number;
+  @ApiProperty() live: number;
+  @ApiProperty() trial: number;
+  @ApiProperty() waiting: number;
+  @ApiProperty() finished: number;
+  @ApiProperty() closed: number;
+  @ApiProperty({
+    description: 'Live conferences whose license ends within 30 days.',
+  })
+  endingSoon: number;
+}
+
+class ExpiringConference {
+  @ApiProperty({ format: 'uuid' }) id: string;
+  @ApiProperty() acronym: string;
+  @ApiProperty() title: string;
+  @ApiProperty({ description: 'Submitted papers.' }) papers: number;
+  @ApiProperty() onTrial: boolean;
+  @ApiProperty({ format: 'date' }) licenseExpiry: string;
+}
+
+class ConferenceStageCounts {
+  @ApiProperty() setup: number;
+  @ApiProperty() open: number;
+  @ApiProperty() review: number;
+  @ApiProperty() now: number;
+  @ApiProperty() over: number;
+}
+
+/** The Super Admin dashboard's conference figures, so it need not read every conference. */
+export class AdminConferenceOverviewResponse {
+  @ApiProperty({ description: 'Active and not suspended.' }) live: number;
+  @ApiProperty({ description: 'Of the live ones, still on the 30-day trial.' })
+  onTrial: number;
+  @ApiProperty() waitingApproval: number;
+  @ApiProperty({
+    type: ConferenceStageCounts,
+    description: 'Live conferences by where their dates put them.',
+  })
+  stages: ConferenceStageCounts;
+  @ApiProperty({
+    description: 'Live conferences whose license ends within 7 days.',
+  })
+  endingThisWeek: number;
+  @ApiProperty({
+    type: [ExpiringConference],
+    description: 'The five live conferences whose license ends first.',
+  })
+  expiring: ExpiringConference[];
+}
+
+export class AdminConferencePageResponse {
+  @ApiProperty({ type: [AdminConferenceRow] }) rows: AdminConferenceRow[];
+  @ApiProperty({ description: 'Conferences matching the filters (all pages).' })
+  total: number;
+  @ApiProperty({
+    type: AdminConferenceCounts,
+    description: 'The tiles: every conference, whatever the filters.',
+  })
+  counts: AdminConferenceCounts;
+  @ApiProperty({
+    type: [String],
+    description: 'Every country a conference is in, for the filter.',
+  })
+  countries: string[];
+}
+
 /** A conference in CFP Page Review: also the CFP's own page address and when it was sent for approval. */
 export class AdminCfpResponse extends AdminConferenceResponse {
   @ApiProperty({
@@ -575,6 +838,37 @@ export class AdminCfpResponse extends AdminConferenceResponse {
     description: 'When the CFP was (last) sent for approval.',
   })
   cfpSubmittedAt: string | null;
+}
+
+/** One page of Conference Requests (every conference that is not deleted; waiting = pending approval). */
+/** One conference request or Call for Papers waiting for a decision, reduced to what the sidebar badges, the bell and the dashboard show. */
+export class PendingItemResponse {
+  @ApiProperty({ format: 'uuid' }) id: string;
+  @ApiProperty() acronym: string;
+  @ApiProperty() title: string;
+  @ApiProperty({ description: 'Who asked.' }) person: string;
+  @ApiProperty({ description: 'Since when it waits (ISO).' }) since: string;
+}
+
+export class PendingItemsResponse {
+  @ApiProperty({ type: [PendingItemResponse] }) requests: PendingItemResponse[];
+  @ApiProperty({ type: [PendingItemResponse] }) cfps: PendingItemResponse[];
+}
+
+export class AdminRequestPageResponse {
+  @ApiProperty({ type: [AdminConferenceResponse] })
+  rows: AdminConferenceResponse[];
+  @ApiProperty({ description: 'Requests on this tab matching the search.' })
+  total: number;
+  @ApiProperty({ type: QueueCounts }) counts: QueueCounts;
+}
+
+/** One page of CFP Page Review (waiting = sent for approval; resolved = published or sent back). */
+export class AdminCfpPageResponse {
+  @ApiProperty({ type: [AdminCfpResponse] }) rows: AdminCfpResponse[];
+  @ApiProperty({ description: 'Pages on this tab matching the search.' })
+  total: number;
+  @ApiProperty({ type: QueueCounts }) counts: QueueCounts;
 }
 
 export class SuspendDto {
@@ -618,6 +912,11 @@ export class DeletionRequestResponse {
   status: string;
   @ApiProperty() reason: string;
   @ApiProperty({ nullable: true, type: String }) adminNote: string | null;
+  @ApiProperty({
+    description:
+      'Submitted papers the conference holds (what deleting would hide).',
+  })
+  papers: number;
   @ApiProperty({ type: 'object', additionalProperties: true })
   requestedBy: { id: string; name: string; email: string | null };
   @ApiProperty({ format: 'date-time' }) createdAt: string;

@@ -14,7 +14,10 @@ import {
   parseMethod,
   parsePaperNo,
   parsePayment,
+  parseTaxes,
   paymentProblems,
+  registeredOnProblems,
+  taxesText,
   todayUtc,
   type AttendanceMode,
   type ParticipantCategory,
@@ -104,6 +107,17 @@ function readPayment(
     errors.push(
       `Currency "${currencyText}" isn't a 3-letter code (e.g. USD, INR).`,
     );
+  // Taxes: "GST 18%; VAT 5%". A sheet without the column keeps what was recorded (undefined here).
+  let taxes: PaymentValues['taxes'];
+  if ('taxes' in row) {
+    const taxText = cell(row, 'taxes');
+    const read = parseTaxes(taxText);
+    if (read === null)
+      errors.push(
+        `Taxes "${taxText}" can't be read: write each as a name and a rate, e.g. "GST 18%; VAT 5%".`,
+      );
+    else taxes = read;
+  }
   const transactionRef = cell(row, 'transactionRef') || null;
   const payerName = cell(row, 'payerName') || null;
   if ((transactionRef?.length ?? 0) > 200)
@@ -114,6 +128,7 @@ function readPayment(
   return {
     payment,
     amount,
+    ...(taxes ? { taxes } : {}),
     currency,
     method: method ?? null,
     paidOn,
@@ -124,6 +139,7 @@ function readPayment(
 
 const PAYMENT_FIELDS = [
   'registered',
+  'registeredOn',
   'payment',
   'amount',
   'currency',
@@ -428,6 +444,20 @@ export class RegistrationImportService {
         );
 
       const payment = readPayment(row, errors);
+      // A sheet without a Taxes column keeps the taxes recorded (while the fee stays Paid).
+      if (payment && payment.taxes === undefined)
+        payment.taxes =
+          payment.payment === 'paid' && before?.payment === 'paid'
+            ? before.taxes
+            : [];
+      const registeredOnText = cell(row, 'registeredOn');
+      const registeredOnCell = registeredOnText
+        ? parseDate(registeredOnText)
+        : null;
+      if (registeredOnText && !registeredOnCell)
+        errors.push(
+          `Registered on "${registeredOnText}" isn't a date: use YYYY-MM-DD or DD/MM/YYYY.`,
+        );
       if (payment) {
         for (const p of paymentProblems(payment, conference.currency, today))
           errors.push(...p.errors.map((e) => `${fieldLabel(p.field)}: ${e}`));
@@ -457,14 +487,27 @@ export class RegistrationImportService {
       };
       if (errors.length > 0 || !category || !payment) return { result };
 
+      const registered =
+        payment.payment !== 'not_paid' ||
+        (registeredCell ?? before?.registered ?? false);
+      const registeredOn = registered
+        ? (registeredOnCell ?? before?.registeredOn ?? today)
+        : null;
+      for (const e of registeredOnProblems(
+        registered,
+        registeredOnCell ?? registeredOn,
+        today,
+      ))
+        errors.push(`Registered on: ${e}`);
+      if (errors.length > 0) return { result };
+
       const values = {
         category,
         submissionId: paper?.id ?? null,
         authorId: author?.id ?? before?.authorId ?? null,
         // A paid or waived fee means registered; otherwise the sheet's Yes / No, else what was recorded.
-        registered:
-          payment.payment !== 'not_paid' ||
-          (registeredCell ?? before?.registered ?? false),
+        registered,
+        registeredOn,
         name: name || before?.name || author!.name,
         email: before && !name ? before.email : email,
         affiliation: affiliation ?? before?.affiliation ?? null,
@@ -472,6 +515,7 @@ export class RegistrationImportService {
         attendance: attendance ?? before?.attendance ?? null,
         note: note ?? before?.note ?? null,
         ...payment,
+        taxes: payment.taxes ?? [],
       };
       const compared: Record<string, unknown> = {
         category: CATEGORY_LABELS[values.category],
@@ -482,11 +526,13 @@ export class RegistrationImportService {
         note: values.note,
       };
       for (const f of PAYMENT_FIELDS) compared[f] = values[f];
+      compared.taxes = taxesText(values.taxes) || null;
       result.changes = changesOf(
         before
           ? {
               ...before,
               category: CATEGORY_LABELS[before.category],
+              taxes: taxesText(before.taxes) || null,
             }
           : null,
         compared,
@@ -518,5 +564,6 @@ const FIELD_LABELS: Record<string, string> = {
   paidOn: 'Payment date',
   transactionRef: 'Transaction ID',
   payerName: 'Payer name',
+  taxes: 'Taxes',
 };
 const fieldLabel = (field: string) => FIELD_LABELS[field] ?? field;

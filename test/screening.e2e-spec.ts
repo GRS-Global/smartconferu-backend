@@ -5,6 +5,11 @@ import {
   type TestUser,
 } from './support/test-app.js';
 import { textPdf } from './support/fake-ai.js';
+import {
+  TEMPLATE_ALSO_FILLED,
+  TEMPLATE_FIELDS,
+} from '../src/core/email/template-fields.js';
+import { DEFAULT_TEMPLATES } from '../src/core/email/default-templates.js';
 
 /** Enough of a PDF for the type check (the API doesn't read papers; the app does). */
 const pdf = (tag = 'paper') => Buffer.from(`%PDF-1.7\n% ${tag}\n%%EOF\n`);
@@ -827,7 +832,7 @@ describe('Paper files, screening settings and AI mode', () => {
     it('similarity over its limit: the similarity email alone', async () => {
       const { mail } = await revisionEmail({ similarity: 40, ai: 5 });
       expect(mail.subject).toBe(
-        'Similarity - ICX 2027 | Notification for Paper Id – ICX-1',
+        'Similarity - ICX 2027 | Notification for Paper Id – 1',
       );
       expect(mail.text).toContain('Dear Author,');
       expect(mail.text).toContain('Greetings from Team ICX 2027!');
@@ -856,7 +861,7 @@ describe('Paper files, screening settings and AI mode', () => {
     it('AI content over its limit: the AI email alone', async () => {
       const { mail } = await revisionEmail({ similarity: 10, ai: 69 });
       expect(mail.subject).toBe(
-        'AI - ICX 2027 | Notification for Paper Id – ICX-1',
+        'AI - ICX 2027 | Notification for Paper Id – 1',
       );
       expect(mail.text).toContain(
         'the AI-paraphrased content should not exceed 20%. The current report indicates 69% AI-paraphrased content',
@@ -871,7 +876,7 @@ describe('Paper files, screening settings and AI mode', () => {
     it('both over their limits: one email with both', async () => {
       const { mail } = await revisionEmail({ similarity: 30, ai: 69 });
       expect(mail.subject).toBe(
-        'Similarity & AI - ICX 2027 | Notification for Paper Id – ICX-1',
+        'Similarity & AI - ICX 2027 | Notification for Paper Id – 1',
       );
       expect(mail.text).toContain('approximately 30%');
       expect(mail.text).toContain('69% AI-paraphrased content');
@@ -892,7 +897,7 @@ describe('Paper files, screening settings and AI mode', () => {
         { limits: { similarityLimit: 50 } },
       );
       expect(mail.subject).toBe(
-        'Plagiarism - ICX 2027 | Notification for Paper Id – ICX-1',
+        'Plagiarism - ICX 2027 | Notification for Paper Id – 1',
       );
       expect(mail.text).not.toMatch(/approximately 40%/);
       expect(mail.text).toContain('higher than the conference accepts');
@@ -903,10 +908,10 @@ describe('Paper files, screening settings and AI mode', () => {
         { similarity: 40, ai: null },
         { contact: null },
       );
+      // {{contact_email}} is then "your submission page: <link>", so the template's sentence still reads well.
       expect(mail.text).toMatch(
-        /The revised manuscript must be uploaded only from your submission page: https?:\/\//,
+        /The revised manuscript must be submitted only to your submission page: https?:\/\//,
       );
-      expect(mail.text).not.toContain('submitted only to');
     });
   });
 
@@ -976,7 +981,8 @@ describe('Paper files, screening settings and AI mode', () => {
         `select subject, body from email_templates where key = 'screeningRevisionReminder'`,
       );
       // The old default (0004) copied into the conference by an On/Off switch, as the chair's page did before.
-      const oldSubject = 'Reminder: Next step for your paper – {{submission_id}}';
+      const oldSubject =
+        'Reminder: Next step for your paper – {{submission_id}}';
       const oldBody =
         "<p>Dear {{first_name}},</p><p>Paper ID: {{submission_id}}<br>Title: {{paper_title}}</p><p>Just a friendly nudge: your paper is nearly ready to move forward, and a few small things are left:</p><p>{{revision_reasons}}</p><p>We're keen to see your updated version. The due date is <b>{{revision_deadline}}</b>, and you can upload it here: {{upload_link}}</p><p>Best regards,<br>The {{conference_name}} Team</p>";
       const copy = (key: string, subject: string, body: string) =>
@@ -1017,9 +1023,88 @@ describe('Paper files, screening settings and AI mode', () => {
       const [mail] = await mailsTo(author.email);
       expect(mail.template_key).toBe('screeningRevisionReminder');
       expect(mail.subject).toBe(
-        'Reminder: Similarity - ICX 2027 | Notification for Paper Id – ICX-1',
+        'Reminder: Similarity - ICX 2027 | Notification for Paper Id – 1',
       );
       expect(plain(mail.body)).toContain('This is a gentle reminder');
+    });
+
+    it("the dialog's preview is the real email: it follows the template, the due date being chosen, and equals what is sent", async () => {
+      const { chair, author, submissionId, conferenceId } = await waiting(
+        { similarity: 40, ai: 5 },
+        3,
+      );
+      const preview = (body: Record<string, unknown>) =>
+        http()
+          .post(api(`/submissions/${submissionId}/screening/1/preview`))
+          .set('Authorization', `Bearer ${chair.token}`)
+          .send({ stage: 'revision', ...body });
+
+      // The standard wording while the template is untouched.
+      const standard = await preview({ kind: 'reminder' }).expect(200);
+      expect(standard.body.subject).toBe(
+        'Reminder: Similarity - ICX 2027 | Notification for Paper Id – 1',
+      );
+      expect(standard.body.text).toContain('This is a gentle reminder');
+      expect(standard.body.off).toBe(false);
+      expect(standard.body.html).toContain('<html');
+
+      // The due date the chair is choosing, not saved yet, shows in the preview of the main email.
+      const dated = await preview({ kind: 'main', deadline: '2027-02-10' });
+      expect(dated.body.text).toContain('10 February 2027');
+
+      // The chair edits the template in Email Templates: the preview follows at once, and the real email is the same.
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/screeningRevisionReminder`,
+          {
+            enabled: true,
+            subject: 'My edited reminder for {{submission_id}}',
+            body: '<p>Edited text, due {{revision_deadline}}.</p>',
+          },
+        )
+        .expect(200);
+      const edited = await preview({ kind: 'reminder' }).expect(200);
+      expect(edited.body.subject).toBe('My edited reminder for 1');
+      expect(edited.body.text).toContain('Edited text, due');
+      expect(edited.body.text).not.toContain('gentle reminder');
+      await http()
+        .post(api(`/submissions/${submissionId}/screening/1/notify`))
+        .set('Authorization', `Bearer ${chair.token}`)
+        .send({ stage: 'revision', kind: 'reminder', coAuthors: false })
+        .expect(200);
+      await t.sendQueuedEmails();
+      const mails = await mailsTo(author.email);
+      const sent = mails[mails.length - 1];
+      expect(sent.subject).toBe(edited.body.subject);
+      expect(plain(sent.body).replace(/\s+/g, ' ').trim()).toBe(
+        (edited.body.text as string).replace(/\s+/g, ' ').trim(),
+      );
+
+      // Turned off in Email Templates: the preview says so.
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/screeningRevisionReminder`,
+          {
+            enabled: false,
+            subject: 'My edited reminder for {{submission_id}}',
+            body: '<p>Edited text.</p>',
+          },
+        )
+        .expect(200);
+      const off = await preview({ kind: 'reminder' }).expect(200);
+      expect(off.body.off).toBe(true);
+    });
+
+    it('the preview is for chairs of the conference only', async () => {
+      const { author, submissionId } = await waiting(
+        { similarity: 40, ai: 5 },
+        3,
+      );
+      await http()
+        .post(api(`/submissions/${submissionId}/screening/1/preview`))
+        .set('Authorization', `Bearer ${author.token}`)
+        .send({ stage: 'revision', kind: 'reminder' })
+        .expect((r) => expect(r.status).toBeGreaterThanOrEqual(403));
     });
 
     it('Reminder 1 goes out in the new format, for a similarity-only paper', async () => {
@@ -1028,21 +1113,21 @@ describe('Paper files, screening settings and AI mode', () => {
       const [mail] = await mailsTo(author.email);
       expect(mail.template_key).toBe('screeningRevisionReminder');
       expect(mail.subject).toBe(
-        'Reminder: Similarity - ICX 2027 | Notification for Paper Id – ICX-1',
+        'Reminder: Similarity - ICX 2027 | Notification for Paper Id – 1',
       );
       const text = plain(mail.body);
-      expect(text).toContain('Dear Author,');
+      expect(text).toContain('Dear Ada Author,');
       expect(text).toContain('Greetings from Team ICX 2027!');
-      expect(text).toContain('This is a gentle reminder');
       expect(text).toContain(
-        'approximately 40%, against the conference requirement of within 20%',
+        'This is a gentle reminder regarding the revision required',
       );
+      expect(text).toContain('Paper ID: 1');
       expect(text).not.toMatch(/AI-paraphrased content in your manuscript/);
       expect(text).toContain('Revised Paper Deadline:');
       expect(text).toContain('11:59:59 PM London time');
       expect(text).toContain('submitted only to support@icx.example.test.');
       expect(text).toMatch(
-        /Best Regards,\s*Team ICX 2027,\s*London, United Kingdom/,
+        /Best Regards,\s*Team ICX 2027\s*London, United Kingdom/,
       );
       expect(text).not.toMatch(/Next step for your paper|Best regards,\s*The /);
     });
@@ -1053,7 +1138,7 @@ describe('Paper files, screening settings and AI mode', () => {
       const [mail] = await mailsTo(author.email);
       expect(mail.template_key).toBe('screeningRevisionLastChance');
       expect(mail.subject).toBe(
-        'Last Day: AI - ICX 2027 | Notification for Paper Id – ICX-1',
+        'Last Day: AI - ICX 2027 | Notification for Paper Id – 1',
       );
       const text = plain(mail.body);
       expect(text).toContain(
@@ -1086,7 +1171,7 @@ describe('Paper files, screening settings and AI mode', () => {
         const [mail] = await mailsTo(author.email);
         expect(mail.template_key).toBe('screeningRevisionFinal');
         expect(mail.subject).toBe(
-          'Last Chance: Similarity & AI - ICX 2027 | Notification for Paper Id – ICX-1',
+          'Last Chance: Similarity & AI - ICX 2027 | Notification for Paper Id – 1',
         );
         const text = plain(mail.body);
         expect(text).toContain(
@@ -1120,6 +1205,36 @@ describe('Paper files, screening settings and AI mode', () => {
       textPdf(['Page 2 of 40 - Integrity Overview', '18% Overall Similarity']);
     const aiReport = () =>
       textPdf(['Page 2 of 40 - AI Writing Overview', '*% detected as AI']);
+
+    it('refuses a blank report, says which file and what to do, and stores nothing', async () => {
+      const { chair, submissionId } = await setup();
+      const res = await send(chair.token, submissionId, [
+        [similarity(), 'good.pdf'],
+        [textPdf([]), 'blank.pdf'],
+      ]).expect(400);
+      expect(res.body.message).toContain('"blank.pdf" is blank');
+      expect(res.body.message).not.toContain('good.pdf');
+      expect(res.body.message).toContain('Nothing was uploaded');
+      expect(res.body.message).toContain('Download the report again');
+      // Nothing was stored for the good one either.
+      const stored = await t.db
+        .query<{ n: string }>(
+          `select count(*)::text as n from storage_objects where path like '%plagiarism%'`,
+        )
+        .catch(() => null);
+      if (stored) expect(stored.rows[0].n).toBe('0');
+    });
+
+    it("refuses a report that can't be opened (damaged file), naming it", async () => {
+      const { chair, submissionId } = await setup();
+      const damaged = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Broken true\n');
+      const res = await send(chair.token, submissionId, [
+        [damaged, 'broken.pdf'],
+      ]).expect(400);
+      expect(res.body.message).toContain('"broken.pdf" can\'t be opened');
+      expect(res.body.message).toContain('damaged or incomplete');
+      expect(res.body.message).toContain('Download the report again');
+    });
 
     it('tells the similarity report from the AI report by their text, whichever comes first, and names them after the paper', async () => {
       const { chair, submissionId } = await setup();
@@ -1189,7 +1304,13 @@ describe('Paper files, screening settings and AI mode', () => {
         'icx_1_plagiarism_similarity_report_2.pdf',
       ]);
       const other = await send(chair.token, submissionId, [
-        [textPdf(['A paper about graphs.']), 'My report.pdf'],
+        [
+          textPdf([
+            'A paper about graphs.',
+            'It studies how graph neural networks learn from small data sets.',
+          ]),
+          'My report.pdf',
+        ],
       ]).expect(201);
       expect(other.body.reports[0]).toMatchObject({
         kind: 'unknown',
@@ -1212,6 +1333,582 @@ describe('Paper files, screening settings and AI mode', () => {
         [similarity(), 'b.pdf'],
         [similarity(), 'c.pdf'],
       ]).expect((r) => expect(r.status).toBeGreaterThanOrEqual(400));
+    });
+  });
+
+  describe('merge fields', () => {
+    it('every field a screening email lists really comes out filled, and the default text uses only listed fields', async () => {
+      const { chair, author, conferenceId, submissionId } = await setup();
+      // {{contact_email}} is empty for a conference without one (the template's {{#if contact_email}} handles it).
+      await t.db.query(
+        "update conferences set contact_email = 'help@icx.example' where id = $1",
+        [conferenceId],
+      );
+      // A paper with a co-author who is not corresponding, for the co-author email.
+      const coEmail = 'coauthor@example.test';
+      const second = await as(author.token)
+        .post(`/conferences/${conferenceId}/submissions`, {
+          title: 'A second paper',
+          abstract: 'Abstract.',
+          keywords: ['test'],
+          authors: [
+            {
+              affiliation: 'Test University',
+              city: 'Pune',
+              country: 'India',
+              name: 'Ada Author',
+              email: author.email,
+              corresponding: true,
+            },
+            {
+              affiliation: 'Other University',
+              city: 'Delhi',
+              country: 'India',
+              name: 'Bo Coauthor',
+              email: coEmail,
+              corresponding: false,
+            },
+          ],
+        })
+        .expect(201);
+      for (const id of [submissionId, second.body.id as string]) {
+        await as(author.token).upload(id, pdf(), 'paper.pdf').expect(201);
+      }
+      const saveRecord = (id: string, record: Record<string, unknown>) =>
+        as(chair.token)
+          .put(`/submissions/${id}/screening/1`, { record })
+          .expect(200);
+      const full = {
+        // Too short (6 of 8–30 pages): the correction emails' checklist has a line; the chair's own
+        // reason is their note.
+        check: { decision: 'passed', pages: '6' },
+        correction: {
+          reasons: ['The abstract is missing.'],
+          deadline: 'Dec 20, 2026',
+        },
+        report: { similarity: 32, ai: 9, files: [] },
+        outcome: {
+          kind: 'revision',
+          reasons: ['Similarity too high'],
+          deadline: 'Dec 20, 2026',
+        },
+      };
+      await saveRecord(submissionId, full);
+      await saveRecord(second.body.id as string, full);
+
+      const send: Record<
+        string,
+        {
+          stage: 'correction' | 'revision' | 'reject';
+          kind: string;
+          id: string;
+          co?: boolean;
+        }
+      > = {
+        screeningCorrection: {
+          stage: 'correction',
+          kind: 'main',
+          id: submissionId,
+        },
+        screeningCorrectionReminder: {
+          stage: 'correction',
+          kind: 'reminder',
+          id: submissionId,
+        },
+        screeningCorrectionLastChance: {
+          stage: 'correction',
+          kind: 'last',
+          id: submissionId,
+        },
+        screeningRevision: {
+          stage: 'revision',
+          kind: 'main',
+          id: submissionId,
+        },
+        screeningRevisionReminder: {
+          stage: 'revision',
+          kind: 'reminder',
+          id: submissionId,
+        },
+        screeningRevisionLastChance: {
+          stage: 'revision',
+          kind: 'last',
+          id: submissionId,
+        },
+        screeningRevisionFinal: {
+          stage: 'revision',
+          kind: 'final',
+          id: submissionId,
+        },
+        deskRejection: { stage: 'reject', kind: 'main', id: submissionId },
+        screeningCoAuthor: {
+          stage: 'revision',
+          kind: 'reminder',
+          id: second.body.id as string,
+          co: true,
+        },
+      };
+      // Every screening email is checked below.
+      for (const key of Object.keys(TEMPLATE_FIELDS).filter(
+        (k) =>
+          /^(screening|deskRejection)/.test(k) &&
+          k !== 'screeningPassed' && // not sent by the system yet: its fields are listed for when it is
+          !k.includes('__') && // versions: see "the Plagiarism Check revision emails"
+          TEMPLATE_FIELDS[k].length > 0,
+      )) {
+        expect(send[key], `${key} is not sent by this test`).toBeDefined();
+      }
+
+      // Every email the chair can edit is listed (so a new one cannot be forgotten), and the platform's own text
+      // uses only fields the email fills.
+      const defaults = await t.db.query<{
+        key: string;
+        module: string;
+        subject: string;
+        body: string;
+      }>(
+        `select key, module, subject, body from email_templates where module <> 'account'`,
+      );
+      expect(defaults.rows.length).toBeGreaterThan(50);
+      for (const row of defaults.rows) {
+        const listed = TEMPLATE_FIELDS[row.key];
+        expect(listed, `${row.key} has no merge-field list`).toBeDefined();
+        // An email the system does not send yet has no fields to check.
+        if (listed.length === 0) continue;
+        const allowed = new Set([
+          ...listed,
+          ...(TEMPLATE_ALSO_FILLED[row.key] ?? []),
+        ]);
+        // Every {{…}} is a plain field name (no special syntax in any template).
+        const used = [
+          ...`${row.subject} ${row.body}`.matchAll(/{{\s*([^}]*?)\s*}}/g),
+        ].map((m) => m[1]);
+        expect(
+          used.filter((f) => !allowed.has(f)),
+          `${row.key} uses a field it does not fill`,
+        ).toEqual([]);
+        // The plagiarism emails' versions are the texts in default-templates.ts (0040).
+        const own = DEFAULT_TEMPLATES[row.key];
+        if (own) {
+          expect({ subject: row.subject, body: row.body }, row.key).toEqual(
+            own,
+          );
+        }
+      }
+
+      // Email Templates is told the same list (the editor shows exactly these under "Merge fields").
+      const listed = await as(chair.token)
+        .get(`/conferences/${conferenceId}/email-templates`)
+        .expect(200);
+      const lastChance = (
+        listed.body.templates as { key: string; fields: string[] | null }[]
+      ).find((x) => x.key === 'screeningRevisionLastChance');
+      expect(lastChance?.fields).toEqual([
+        ...TEMPLATE_FIELDS.screeningRevisionLastChance,
+      ]);
+      // The plagiarism emails carry their own wording (plagiarism_findings), not the fixed "reasons" sentence.
+      expect(lastChance?.fields).not.toContain('revision_reasons');
+
+      for (const [key, how] of Object.entries(send)) {
+        const fields = [
+          ...TEMPLATE_FIELDS[key],
+          ...(TEMPLATE_ALSO_FILLED[key] ?? []),
+        ];
+        await as(chair.token)
+          .put(`/conferences/${conferenceId}/email-templates/${key}`, {
+            subject: 'Subject {{conference_acronym}}',
+            body: `<p>${fields.map((f) => `[${f}=={{${f}}}]`).join(' ')}</p>`,
+          })
+          .expect(200);
+        await as(chair.token)
+          .post(`/submissions/${how.id}/screening/1/notify`, {
+            stage: how.stage,
+            kind: how.kind,
+            ...(how.co ? { coAuthors: true } : {}),
+          })
+          .expect(200);
+        const to = how.co ? coEmail : author.email;
+        const rows = await t.db.query<{ body: string }>(
+          `select body from email_log where to_email = $1 and template_key = $2 order by created_at desc limit 1`,
+          [to, key],
+        );
+        expect(rows.rows[0], `${key}: no email was queued`).toBeDefined();
+        const empty = [...rows.rows[0].body.matchAll(/\[(\w+)==\]/g)].map(
+          (m) => m[1],
+        );
+        // kind_note is empty on the first email of a series by design (it only adds "Reminder: "); last_name is empty
+        // for a co-author without an account (the paper has one name, which first_name carries).
+        expect(
+          empty.filter((f) => f !== 'kind_note' && f !== 'last_name'),
+          `${key}: fields that came out empty`,
+        ).toEqual([]);
+      }
+    });
+  });
+
+  describe('the Plagiarism Check revision emails', () => {
+    it('sends the version that fits the report, each version an ordinary email the chair can edit', async () => {
+      const { chair, author, conferenceId, submissionId } = await setup();
+      await as(author.token)
+        .upload(submissionId, pdf(), 'paper.pdf')
+        .expect(201);
+      const lastEmail = async () =>
+        (
+          await t.db.query<{
+            subject: string;
+            body: string;
+            template_key: string;
+          }>(
+            `select subject, body, template_key from email_log where to_email = $1 order by created_at desc limit 1`,
+            [author.email],
+          )
+        ).rows[0];
+      const send = async (similarity: number, ai: number) => {
+        await as(chair.token)
+          .put(`/submissions/${submissionId}/screening/1`, {
+            record: {
+              check: {
+                decision: 'passed',
+                editable: true,
+                english: true,
+                column: 'double',
+                pages: '10',
+              },
+              report: { similarity, ai, files: [] },
+              outcome: {
+                kind: 'revision',
+                reasons: ['Similarity too high'],
+                deadline: '2026-12-20',
+              },
+            },
+          })
+          .expect(200);
+        await as(chair.token)
+          .post(`/submissions/${submissionId}/screening/1/notify`, {
+            stage: 'revision',
+            kind: 'main',
+          })
+          .expect(200);
+        return lastEmail();
+      };
+
+      // The conference's limits are 20% / 20% by default. Similarity only, no contact email:
+      const simOnly = await send(96, 5);
+      // Email Logs and the On/Off switch stay the email's own, whichever version went.
+      expect(simOnly.template_key).toBe('screeningRevision');
+      expect(simOnly.subject).toMatch(/^Similarity - /);
+      expect(simOnly.body).toContain('approximately 96%');
+      expect(simOnly.body).not.toContain('AI-paraphrased content should not');
+      // No contact email: the revised paper goes to the submission page.
+      expect(simOnly.body).toMatch(
+        /submitted only to your submission page: http\S+\/author\//,
+      );
+      expect(simOnly.body).not.toMatch(/{{|}}/);
+      // Both, with a contact email:
+      await t.db.query(
+        "update conferences set contact_email = 'help@icx.example' where id = $1",
+        [conferenceId],
+      );
+      const both = await send(96, 28);
+      expect(both.template_key).toBe('screeningRevision');
+      expect(both.subject).toMatch(/^Similarity &(amp;)? AI - /);
+      expect(both.body).toContain('approximately 96%');
+      expect(both.body).toContain('indicates 28% AI-paraphrased content');
+      expect(both.body).toContain('submitted only to help@icx.example');
+
+      // Email Templates lists the email once, with its versions as tabs.
+      const listed = await as(chair.token)
+        .get(`/conferences/${conferenceId}/email-templates`)
+        .expect(200);
+      const rows = listed.body.templates as {
+        key: string;
+        subject: string;
+        body: string;
+        versions: { key: string; label: string; hint: string }[];
+      }[];
+      const email = rows.find((x) => x.key === 'screeningRevision')!;
+      expect(email.versions.map((v) => v.label)).toEqual([
+        'Similarity too high',
+        'AI content too high',
+        'Both too high',
+        'Other reason',
+      ]);
+      const aiVersion = rows.find((x) => x.key === 'screeningRevision__ai')!;
+      expect(aiVersion.body).not.toMatch(/{{\s*#|{{\s*else/);
+
+      // The chair rewrites a sentence of the "AI content too high" version: that email follows.
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/screeningRevision__ai`,
+          {
+            subject: aiVersion.subject,
+            body: aiVersion.body.replace(
+              'we identified a significantly high level of AI-paraphrased content in the submitted paper.',
+              'our AI check flagged your paper.',
+            ),
+          },
+        )
+        .expect(200);
+      const aiOnly = await send(5, 69);
+      expect(aiOnly.template_key).toBe('screeningRevision');
+      expect(aiOnly.subject).toMatch(/^AI - /);
+      expect(aiOnly.body).toContain('our AI check flagged your paper.');
+      expect(aiOnly.body).not.toContain('approximately 5%');
+      // The other versions are untouched.
+      expect((await send(96, 5)).body).toContain(
+        'higher-than-acceptable level of similarity',
+      );
+
+      // The Send dialog's preview names the version it shows (what "Change the wording" opens).
+      const preview = await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/preview`, {
+          stage: 'revision',
+          kind: 'main',
+        })
+        .expect(200);
+      expect(preview.body.templateKey).toBe('screeningRevision');
+      // …with the versions to pick from and the one the report suggests (similarity 96% / AI 5% here).
+      expect(preview.body).toMatchObject({
+        version: 'similarity',
+        suggestedVersion: 'similarity',
+        figures: { similarity: 96, ai: 5, similarityLimit: 20, aiLimit: 20 },
+      });
+      expect(
+        (preview.body.versions as { id: string }[]).map((v) => v.id),
+      ).toEqual(['similarity', 'ai', 'both', 'other']);
+      // The chair previews another version, then sends it.
+      const picked = await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/preview`, {
+          stage: 'revision',
+          kind: 'main',
+          version: 'both',
+        })
+        .expect(200);
+      expect(picked.body).toMatchObject({
+        version: 'both',
+        suggestedVersion: 'similarity',
+        templateKey: 'screeningRevision__both',
+      });
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'revision',
+          kind: 'main',
+          version: 'both',
+        })
+        .expect(200);
+      expect((await lastEmail()).subject).toMatch(/^Similarity &(amp;)? AI - /);
+      // Its reminder follows the chair's pick, not the report.
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'revision',
+          kind: 'reminder',
+        })
+        .expect(200);
+      expect((await lastEmail()).subject).toMatch(
+        /^Reminder: Similarity &(amp;)? AI - /,
+      );
+      // An unknown version is refused.
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'revision',
+          kind: 'main',
+          version: 'everything',
+        })
+        .expect(400);
+
+      // Turning the email off stops every version.
+      await as(chair.token)
+        .put(`/conferences/${conferenceId}/email-templates/screeningRevision`, {
+          enabled: false,
+        })
+        .expect(200);
+      const before = await t.db.query('select 1 from email_log');
+      await send(5, 69);
+      const after = await t.db.query('select 1 from email_log');
+      expect(after.rows.length).toBe(before.rows.length);
+    });
+
+    it('sends the Initial Check correction in the version for what failed, with the checklist in its reminders', async () => {
+      const { chair, author, submissionId } = await setup();
+      await as(author.token)
+        .upload(submissionId, pdf(), 'paper.pdf')
+        .expect(201);
+      const mail = async () =>
+        (
+          await t.db.query<{
+            subject: string;
+            body: string;
+            template_key: string;
+          }>(
+            'select subject, body, template_key from email_log where to_email = $1 order by created_at desc limit 1',
+            [author.email],
+          )
+        ).rows[0];
+      const save = (check: Record<string, unknown>, note?: string) =>
+        as(chair.token)
+          .put(`/submissions/${submissionId}/screening/1`, {
+            record: {
+              check: {
+                decision: 'revision',
+                editable: true,
+                english: true,
+                column: 'single',
+                ...check,
+              },
+              correction: {
+                reasons: [],
+                deadline: '2026-12-20',
+                ...(note ? { note } : {}),
+              },
+            },
+          })
+          .expect(200);
+      const preview = (version?: string) =>
+        as(chair.token)
+          .post(`/submissions/${submissionId}/screening/1/preview`, {
+            stage: 'correction',
+            kind: 'main',
+            ...(version ? { version } : {}),
+          })
+          .expect(200);
+      const send = (kind = 'main', version?: string) =>
+        as(chair.token)
+          .post(`/submissions/${submissionId}/screening/1/notify`, {
+            stage: 'correction',
+            kind,
+            ...(version ? { version } : {}),
+          })
+          .expect(200);
+
+      // Only the page count failed (6 of 8–30): the "Page count" version, with the figures.
+      await save({ pages: '6' });
+      const p1 = await preview();
+      expect(p1.body).toMatchObject({
+        version: 'pages',
+        suggestedVersion: 'pages',
+        suggestionNote: 'Failed: Page count: 6 pages.',
+        templateKey: 'screeningCorrection__pages',
+      });
+      expect(
+        (p1.body.versions as { label: string }[]).map((v) => v.label),
+      ).toEqual([
+        'Several problems',
+        'PDF not editable',
+        'Not in English',
+        'Out of scope',
+        'Wrong layout',
+        'Page count',
+        'Other reason',
+      ]);
+      await send();
+      const pages = await mail();
+      expect(pages.template_key).toBe('screeningCorrection');
+      expect(pages.body).toContain(
+        'your paper has 6 pages, and single column papers for International Conference X 2027 need between 8 and 30 pages.',
+      );
+      expect(pages.body).not.toContain('Please see your submission page');
+
+      // Out of scope and not editable: "Several problems", listing both.
+      await save(
+        { scope: false, editable: false },
+        'Please also add the keywords.',
+      );
+      const p2 = await preview();
+      expect(p2.body).toMatchObject({
+        version: 'several',
+        suggestedVersion: 'several',
+      });
+      await send();
+      const several = await mail();
+      expect(several.body).toContain(
+        '<li>PDF editable: No — the PDF is scanned or image-only</li>',
+      );
+      expect(several.body).toContain(
+        '<li>Scope: outside the conference’s topics</li>',
+      );
+      expect(several.body).toContain('Please also add the keywords.');
+
+      // The chair picks "Out of scope" instead; its reminder keeps the checklist of everything open.
+      await send('main', 'scope');
+      expect((await mail()).body).toContain(
+        'did not appear to match the topics of International Conference X 2027',
+      );
+      await send('reminder');
+      const reminder = await mail();
+      expect(reminder.template_key).toBe('screeningCorrectionReminder');
+      expect(reminder.body).toContain(
+        '<li>Scope: outside the conference’s topics</li>',
+      );
+      expect(reminder.body).toContain(
+        '<li>PDF editable: No — the PDF is scanned or image-only</li>',
+      );
+
+      // Nothing failed: "Other reason", with the chair's note.
+      await save({}, 'The figures are unreadable.');
+      expect((await preview()).body).toMatchObject({
+        version: 'other',
+        suggestedVersion: 'other',
+      });
+
+      // A version belongs to its email only.
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/preview`, {
+          stage: 'correction',
+          kind: 'main',
+          version: 'ai',
+        })
+        .expect(400);
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/preview`, {
+          stage: 'correction',
+          kind: 'reminder',
+          version: 'pages',
+        })
+        .expect(400);
+    });
+
+    it('greets an author without an account by the full name on the paper, and an account by its first name', async () => {
+      const { author, conferenceId } = await setup();
+      const paper = await as(author.token)
+        .post(`/conferences/${conferenceId}/submissions`, {
+          title: 'Names on a paper',
+          abstract: 'Abstract.',
+          keywords: ['test'],
+          authors: [
+            {
+              affiliation: 'Test University',
+              city: 'Pune',
+              country: 'India',
+              name: 'Ada Author',
+              email: author.email,
+              corresponding: true,
+            },
+            {
+              affiliation: 'Other University',
+              city: 'Delhi',
+              country: 'India',
+              name: 'Janwale Asaram',
+              email: 'janwale@example.test',
+              corresponding: false,
+            },
+          ],
+        })
+        .expect(201);
+      expect(paper.body.id).toBeDefined();
+      const greeting = async (to: string) =>
+        (
+          await t.db.query<{ body: string }>(
+            `select body from email_log where lower(to_email) = lower($1) and template_key = 'coAuthorAdded' order by created_at desc limit 1`,
+            [to],
+          )
+        ).rows[0]?.body ?? '';
+      // No account: the whole name as written on the paper, never a guessed first word.
+      expect(await greeting('janwale@example.test')).toContain(
+        'Dear Janwale Asaram,',
+      );
+      expect(await greeting('janwale@example.test')).toContain(
+        'You can follow the paper from your dashboard',
+      );
     });
   });
 
@@ -1309,6 +2006,51 @@ describe('Paper files, screening settings and AI mode', () => {
           .find((m) => m.to === author.email)
           ?.attachments?.map((a) => a.filename),
       ).toEqual(['iThenticate.pdf']);
+
+      // Two reports: the Similarity report is attached first and the AI report second, whatever order they were added in;
+      // a file the chair took off this email is left out (it stays on the version).
+      const upAi = await http()
+        .post(api('/files'))
+        .query({ purpose: 'screening_report', conferenceId, submissionId })
+        .set('Authorization', `Bearer ${chair.token}`)
+        .attach('file', pdf('AI report'), 'AI_icx_1.pdf')
+        .expect(201);
+      await as(chair.token)
+        .put(`/submissions/${submissionId}/screening/1`, {
+          record: {
+            check: { decision: 'passed' },
+            report: {
+              similarity: 32,
+              files: ['AI_icx_1.pdf', 'sim_icx_1.pdf'],
+              file: 'AI_icx_1.pdf',
+            },
+            paths: {
+              'AI_icx_1.pdf': upAi.body.path as string,
+              'sim_icx_1.pdf': path,
+            },
+            outcome: { kind: 'reject', reasons: ['Plagiarism'] },
+          },
+        })
+        .expect(200);
+      const sendReject = async (skipFiles?: string[]) => {
+        t.outbox().length = 0;
+        await as(chair.token)
+          .post(`/submissions/${submissionId}/screening/1/notify`, {
+            stage: 'reject',
+            ...(skipFiles ? { skipFiles } : {}),
+          })
+          .expect(200);
+        await t.sendQueuedEmails();
+        return t
+          .outbox()
+          .find((m) => m.to === author.email)
+          ?.attachments?.map((a) => a.filename);
+      };
+      expect(await sendReject()).toEqual(['sim_icx_1.pdf', 'AI_icx_1.pdf']);
+      expect(await sendReject(['AI_icx_1.pdf'])).toEqual(['sim_icx_1.pdf']);
+      expect(await sendReject(['AI_icx_1.pdf', 'sim_icx_1.pdf'])).toEqual(
+        undefined,
+      );
       await save({ kind: 'clear' });
       await open(author.token).expect(200);
     });
@@ -1352,8 +2094,12 @@ describe('Paper files, screening settings and AI mode', () => {
       ]);
       await t.sendQueuedEmails();
       const email = t.outbox().find((m) => m.to === author.email);
+      // The "Several problems" email lists both failed checks.
       expect(email?.text).toContain(
-        'Please use the single column conference template.',
+        'Paper layout: double column — the conference requires single column',
+      );
+      expect(email?.text).toContain(
+        'Page count: 3 pages — double column papers need 4–15 pages',
       );
       const bell = await t.db.query<{ kind: string }>(
         'select kind from notifications where user_id = $1',

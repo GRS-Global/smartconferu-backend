@@ -129,9 +129,13 @@ export class DecisionsService {
         notifiedAt: new Date(),
       });
 
-      const label =
-        (await this.reviews.decisionTypeLabel(tx, submission.decisionTypeId)) ??
-        submission.outcome;
+      const names = await this.reviews.decisionTypeLabels(
+        tx,
+        submission.decisionTypeId,
+      );
+      const label = names?.label ?? submission.outcome;
+      // What the author reads ("Author sees" in Decision settings); the chair label when it is empty.
+      const authorLabel = names?.authorLabel?.trim() || label;
       const ctx = await this.papers.context(tx, user, info, submissionId);
       const pid = paperId(info.acronym, submission.paperNo);
       await this.notifications.notify(
@@ -139,7 +143,7 @@ export class DecisionsService {
         await this.submissions.linkedUserIds(tx, submissionId),
         {
           kind: 'decision',
-          title: `Decision: ${label}`,
+          title: `Decision: ${authorLabel}`,
           body: note,
           conferenceId: submission.conferenceId,
           submissionId,
@@ -162,6 +166,7 @@ export class DecisionsService {
         await this.reviewEmails.decision(tx, ctx, {
           outcome: submission.outcome,
           label,
+          authorLabel,
           note,
           changed,
           shared: sharing ? sent.filter((r) => r.sharedWithAuthor) : [],
@@ -254,6 +259,17 @@ export class DecisionsService {
         throw AppException.businessRule(
           `"${inUse.label}" is used by ${n} paper${n === 1 ? '' : 's'}, so it can't be removed.`,
         );
+      }
+
+      const seen = new Set<string>();
+      for (const t of dto.types) {
+        const key = t.label.trim().toLowerCase();
+        if (seen.has(key)) {
+          throw AppException.validation(
+            `Two decision types are called "${t.label.trim()}". Give each one its own name.`,
+          );
+        }
+        seen.add(key);
       }
 
       const rows = dto.types.map((t, position) => ({

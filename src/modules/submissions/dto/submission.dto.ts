@@ -21,7 +21,13 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { IsJsonObjectOfSize } from '../../../core/validation/validators.js';
-import { PAYMENT_METHODS, type PaymentMethod } from '../payment.js';
+import {
+  MAX_TAXES,
+  MAX_TAX_NAME,
+  PAYMENT_METHODS,
+  type PaymentMethod,
+} from '../payment.js';
+import { VERSION_CHOICES } from '../../../core/email/template-fields.js';
 
 export { PAYMENT_METHODS, type PaymentMethod };
 
@@ -251,6 +257,21 @@ export class ConferencePapersQuery {
   @IsInt()
   @Min(1)
   paperNo?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Only the papers I am an author of (My Submissions). A chair then gets their own papers, not the whole conference; a reviewer does not get the papers given to them.',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    value === true || value === 'true' || value === '1'
+      ? true
+      : value === false || value === 'false' || value === '0'
+        ? false
+        : value,
+  )
+  @IsBoolean()
+  mine?: boolean;
 }
 
 export class DuplicateQuery {
@@ -317,6 +338,123 @@ export class ScreeningNoticeDto {
   @IsOptional()
   @IsBoolean()
   coAuthors?: boolean;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      'Names of report files (as kept on the version) to leave out of this email. The files stay on the version and on the author’s paper page.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsString({ each: true })
+  @MaxLength(300, { each: true })
+  skipFiles?: string[];
+
+  @ApiPropertyOptional({
+    enum: VERSION_CHOICES,
+    description:
+      'An email with versions (Plagiarism Check revision: similarity / ai / both / other; Initial Check correction: several / editable / english / scope / layout / pages / other): the version to send. Without it, the version the paper was last sent, else the one that fits. A version the email does not have answers 400.',
+  })
+  @IsOptional()
+  @IsIn(VERSION_CHOICES)
+  version?: string;
+}
+
+export class ScreeningPreviewDto {
+  @ApiProperty({ enum: SCREENING_STAGES })
+  @IsIn(SCREENING_STAGES)
+  stage: (typeof SCREENING_STAGES)[number];
+
+  @ApiPropertyOptional({ enum: SCREENING_KINDS, default: 'main' })
+  @IsOptional()
+  @IsIn(SCREENING_KINDS)
+  kind?: (typeof SCREENING_KINDS)[number];
+
+  @ApiPropertyOptional({
+    description:
+      'The new-version due date the chair is choosing and has not saved yet (YYYY-MM-DD).',
+  })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  deadline?: string;
+
+  @ApiPropertyOptional({
+    enum: VERSION_CHOICES,
+    description:
+      'An email with versions (Plagiarism Check revision: similarity / ai / both / other; Initial Check correction: several / editable / english / scope / layout / pages / other): the version to send. Without it, the version the paper was last sent, else the one that fits. A version the email does not have answers 400.',
+  })
+  @IsOptional()
+  @IsIn(VERSION_CHOICES)
+  version?: string;
+}
+
+export class ScreeningVersionChoice {
+  @ApiProperty({ enum: VERSION_CHOICES })
+  id: string;
+  @ApiProperty({ example: 'AI content too high' }) label: string;
+  @ApiProperty() hint: string;
+}
+
+export class ScreeningReportFigures {
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description: 'Similarity % read from the report; null when not read.',
+  })
+  similarity: number | null;
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description: 'AI-paraphrased % read from the report; null when not read.',
+  })
+  ai: number | null;
+  @ApiProperty() similarityLimit: number;
+  @ApiProperty() aiLimit: number;
+}
+
+export class ScreeningPreviewResponse {
+  @ApiProperty({ description: 'The subject as it would be sent.' })
+  subject: string;
+
+  @ApiProperty({
+    description: 'The whole email (with the platform frame) as HTML.',
+  })
+  html: string;
+
+  @ApiProperty({ description: 'The message as plain text.' })
+  text: string;
+
+  @ApiProperty({
+    example: 'screeningRevision__ai',
+    description:
+      'The template whose words these are: the email, or the version of it that fits this paper (e.g. "screeningRevision__ai"). What "Change the wording" opens.',
+  })
+  templateKey: string;
+
+  @ApiPropertyOptional({
+    type: () => [ScreeningVersionChoice],
+    description:
+      'Plagiarism Check revision emails: the versions the chair can pick, which one is shown, which one the report suggests, and the report figures behind the suggestion.',
+  })
+  versions?: ScreeningVersionChoice[];
+  @ApiPropertyOptional({ enum: VERSION_CHOICES })
+  version?: string;
+  @ApiPropertyOptional({ enum: VERSION_CHOICES })
+  suggestedVersion?: string;
+  @ApiPropertyOptional({
+    description:
+      'Why that version is suggested, in a line (Initial Check: which checks failed).',
+  })
+  suggestionNote?: string;
+  @ApiPropertyOptional({ type: () => ScreeningReportFigures })
+  figures?: ScreeningReportFigures;
+
+  @ApiProperty({
+    description:
+      'True when the conference turned this email off (nothing would be sent).',
+  })
+  off: boolean;
 }
 
 export class RecordDecisionDto {
@@ -352,6 +490,37 @@ export type AttendanceMode = (typeof ATTENDANCE_MODES)[number];
  * A registration fee as the chair records it. The details are filled in only when the fee is
  * paid (the amount then is required); send null otherwise.
  */
+/** A tax on a payment: any name and its rate in percent. */
+export class TaxDto {
+  @ApiProperty({ example: 'GST', maxLength: MAX_TAX_NAME })
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty({ message: 'Give each tax a name, e.g. GST or VAT.' })
+  @MaxLength(MAX_TAX_NAME)
+  name: string;
+
+  @ApiProperty({
+    example: 18,
+    description: 'Percent, above 0 and up to 100 (3 decimals at most).',
+  })
+  @IsNumber(
+    { allowNaN: false, allowInfinity: false, maxDecimalPlaces: 3 },
+    { message: 'A tax rate is a number with at most 3 decimals.' },
+  )
+  rate: number;
+}
+
+/** A tax as shown back: its amount worked out on the fee. */
+export class TaxLineResponse {
+  @ApiProperty({ example: 'GST' }) name: string;
+  @ApiProperty({ example: 18 }) rate: number;
+  @ApiProperty({
+    example: 36,
+    description: 'The tax on the fee, rounded to the cent.',
+  })
+  amount: number;
+}
+
 export class PaymentFieldsDto {
   @ApiProperty({ enum: PAYMENT_STATUSES })
   @IsIn(PAYMENT_STATUSES)
@@ -377,7 +546,7 @@ export class PaymentFieldsDto {
     nullable: true,
     type: Number,
     example: 250,
-    description: 'Amount paid, in the currency (2 decimals at most).',
+    description: 'The fee before tax, in the currency (2 decimals at most).',
   })
   @IsOptional()
   @IsNumber(
@@ -385,6 +554,17 @@ export class PaymentFieldsDto {
     { message: 'amount must be a number with at most 2 decimals' },
   )
   amount: number | null;
+
+  @ApiPropertyOptional({
+    type: [TaxDto],
+    description: `Taxes added on top of the amount (Paid only; at most ${MAX_TAXES}). Left out: none.`,
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_TAXES, { message: `Add at most ${MAX_TAXES} taxes.` })
+  @ValidateNested({ each: true })
+  @Type(() => TaxDto)
+  taxes?: TaxDto[];
 
   @ApiProperty({ enum: PAYMENT_METHODS, nullable: true, type: String })
   @IsOptional()
@@ -470,8 +650,32 @@ export class PaymentResponse {
     description: 'Registered for the conference, as the chair records it.',
   })
   registered: boolean;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    example: '2026-12-02',
+    description: 'The day they registered (null while not registered).',
+  })
+  registeredOn: string | null;
   @ApiProperty({ enum: PAYMENT_STATUSES }) payment: PaymentStatus;
-  @ApiProperty({ nullable: true, type: Number }) amount: number | null;
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description: 'The fee before tax.',
+  })
+  amount: number | null;
+  @ApiProperty({
+    type: [TaxLineResponse],
+    description: 'Taxes on the fee (empty: no tax).',
+  })
+  taxes: TaxLineResponse[];
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description:
+      'What was received: the fee plus its taxes (null without an amount).',
+  })
+  total: number | null;
   @ApiProperty({
     nullable: true,
     type: String,
@@ -725,6 +929,7 @@ export class SubmissionResponse {
       editDetails: true,
       editAuthors: true,
       withdraw: true,
+      restore: false,
       decide: false,
     },
   })
@@ -732,6 +937,7 @@ export class SubmissionResponse {
     editDetails: boolean;
     editAuthors: boolean;
     withdraw: boolean;
+    restore: boolean;
     uploadFile: boolean;
     decide: boolean;
   };

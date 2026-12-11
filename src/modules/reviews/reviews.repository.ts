@@ -124,7 +124,9 @@ export class ReviewsRepository {
   async assignmentsOfConference(
     executor: Executor,
     conferenceId: string,
+    paperIds?: string[],
   ): Promise<AssignmentBundle[]> {
+    if (paperIds?.length === 0) return [];
     const rows = await executor
       .select({
         assignment: reviewAssignments,
@@ -140,7 +142,14 @@ export class ReviewsRepository {
       .innerJoin(users, eq(users.id, reviewAssignments.reviewerId))
       .leftJoin(profiles, eq(profiles.id, users.id))
       .leftJoin(reviews, eq(reviews.assignmentId, reviewAssignments.id))
-      .where(eq(submissions.conferenceId, conferenceId))
+      .where(
+        and(
+          eq(submissions.conferenceId, conferenceId),
+          paperIds
+            ? inArray(reviewAssignments.submissionId, paperIds)
+            : undefined,
+        ),
+      )
       .orderBy(asc(reviewAssignments.assignedAt), asc(reviewAssignments.id));
     const latest = await this.latestExtensions(
       executor,
@@ -162,7 +171,9 @@ export class ReviewsRepository {
   async pendingOfConference(
     executor: Executor,
     conferenceId: string,
+    paperIds?: string[],
   ): Promise<PendingBundle[]> {
+    if (paperIds?.length === 0) return [];
     const rows = await executor
       .select({
         pending: pendingReviewAssignments,
@@ -184,7 +195,14 @@ export class ReviewsRepository {
       )
       .leftJoin(users, eq(users.id, conferenceMembers.userId))
       .leftJoin(profiles, eq(profiles.id, conferenceMembers.userId))
-      .where(eq(submissions.conferenceId, conferenceId))
+      .where(
+        and(
+          eq(submissions.conferenceId, conferenceId),
+          paperIds
+            ? inArray(pendingReviewAssignments.submissionId, paperIds)
+            : undefined,
+        ),
+      )
       .orderBy(asc(pendingReviewAssignments.createdAt));
     return rows.map((r) => ({
       pending: r.pending,
@@ -719,6 +737,7 @@ export class ReviewsRepository {
     executor: Executor,
     reviewerId: string,
     conferenceId?: string,
+    assignmentIds?: string[],
   ) {
     return executor
       .select({
@@ -754,9 +773,53 @@ export class ReviewsRepository {
           inArray(reviewAssignments.status, [...ACTIVE_ASSIGNMENTS]),
           ne(conferences.status, 'deleted'),
           conferenceId ? eq(submissions.conferenceId, conferenceId) : undefined,
+          assignmentIds
+            ? inArray(reviewAssignments.id, assignmentIds)
+            : undefined,
         ),
       )
       .orderBy(asc(conferences.acronym), asc(submissions.paperNo));
+  }
+
+  /** The reviewer's list in one conference cut down to what the filters, counts and sorts read (no abstract, no review text). */
+  async myReviewIndex(
+    executor: Executor,
+    reviewerId: string,
+    conferenceId: string,
+  ) {
+    const rows = await executor
+      .select({
+        assignmentId: reviewAssignments.id,
+        assignmentStatus: reviewAssignments.status,
+        dueAt: reviewAssignments.dueAt,
+        reviewStatus: reviews.status,
+        score: reviews.score,
+        paperNo: submissions.paperNo,
+        title: submissions.title,
+        keywords: submissions.keywords,
+        track: sql<string | null>`${submissions.details}->>'track'`,
+        presentationType: sql<
+          string | null
+        >`${submissions.details}->>'presentationType'`,
+        submissionStatus: submissions.status,
+        acronym: conferences.acronym,
+      })
+      .from(reviewAssignments)
+      .innerJoin(
+        submissions,
+        eq(submissions.id, reviewAssignments.submissionId),
+      )
+      .innerJoin(conferences, eq(conferences.id, submissions.conferenceId))
+      .leftJoin(reviews, eq(reviews.assignmentId, reviewAssignments.id))
+      .where(
+        and(
+          eq(reviewAssignments.reviewerId, reviewerId),
+          eq(submissions.conferenceId, conferenceId),
+          ne(conferences.status, 'deleted'),
+          notInArray(reviewAssignments.status, ['removed']),
+        ),
+      );
+    return rows;
   }
 
   // Decision types ------------------------------------------------------------------------------
@@ -772,18 +835,21 @@ export class ReviewsRepository {
       .orderBy(asc(decisionTypes.position), asc(decisionTypes.label));
   }
 
-  async decisionTypeLabel(
+  async decisionTypeLabels(
     executor: Executor,
     decisionTypeId: string | null,
-  ): Promise<string | null> {
+  ): Promise<{ label: string; authorLabel: string | null } | null> {
     if (!decisionTypeId) {
       return null;
     }
     const [row] = await executor
-      .select({ label: decisionTypes.label })
+      .select({
+        label: decisionTypes.label,
+        authorLabel: decisionTypes.authorLabel,
+      })
       .from(decisionTypes)
       .where(eq(decisionTypes.id, decisionTypeId));
-    return row?.label ?? null;
+    return row ?? null;
   }
 
   /** How many papers use each of these types (as recorded, or as told to the authors). */

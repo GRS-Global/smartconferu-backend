@@ -281,6 +281,76 @@
       "when": 1796289625508,
       "tag": "0039_plagiarism-email-copies",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796362648948,
+      "tag": "0040_plagiarism-email-versions",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796367409686,
+      "tag": "0041_correction-email-versions",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1796713930882,
+      "tag": "0042_conference-email-design",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1796713930883,
+      "tag": "0043_similarity-reminder-text",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1796705068754,
+      "tag": "0044_registration-taxes",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1796714174206,
+      "tag": "0045_regions",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1796723980386,
+      "tag": "0046_admin-team",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796732694922,
+      "tag": "0047_institution-synonyms",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796801032154,
+      "tag": "0048_system-notice",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796817686799,
+      "tag": "0049_updating-screen",
+      "breakpoints": true
     }
   ]
 }

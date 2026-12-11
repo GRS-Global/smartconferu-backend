@@ -161,6 +161,174 @@ describe('Peer review and decisions', () => {
     };
   }
 
+  describe('GET /me/review-assignments/rows', () => {
+    it('filters, sorts, counts and pages my reviews on the server', async () => {
+      const s = await setup();
+      // Five more papers; the reviewer holds six: respond, overdue, draft, todo, sent, declined.
+      const ids: string[] = [s.submissionId];
+      for (let i = 2; i <= 6; i++) {
+        const res = await as(s.author.token)
+          .post(`/conferences/${s.conferenceId}/submissions`, {
+            title: `Paper number ${i}`,
+            abstract: 'Abstract.',
+            keywords: ['kw' + i],
+            authors: [
+              {
+                name: 'Ada Author',
+                email: s.author.email,
+                corresponding: true,
+                affiliation: 'Test University',
+                city: 'Pune',
+                country: 'India',
+              },
+            ],
+          })
+          .expect(201);
+        ids.push(res.body.id as string);
+      }
+      const states = [
+        ['assigned', null, null],
+        ['accepted', '2020-01-01', null],
+        ['accepted', '2999-01-01', 'draft'],
+        ['accepted', '2999-02-01', null],
+        ['submitted', '2999-01-01', 'submitted'],
+        ['declined', null, null],
+      ] as const;
+      for (let i = 0; i < states.length; i++) {
+        const [status, due, review] = states[i];
+        const row = await t.db.query<{ id: string }>(
+          `insert into review_assignments (submission_id, reviewer_id, status, due_at)
+           values ($1, $2, $3, $4) returning id`,
+          [ids[i], s.reviewer.id, status, due],
+        );
+        if (review) {
+          await t.db.query(
+            `insert into reviews (assignment_id, submission_id, reviewer_id, status, score, confidence, recommendation, submitted_at)
+             values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+            [
+              row.rows[0].id,
+              ids[i],
+              s.reviewer.id,
+              review,
+              review === 'submitted' ? 4 : null,
+              review === 'submitted' ? 'high' : null,
+              review === 'submitted' ? 'accept' : null,
+              review === 'submitted' ? new Date() : null,
+            ],
+          );
+        }
+      }
+      const rows = (q = '') =>
+        as(s.reviewer.token).get(
+          `/me/review-assignments/rows?conferenceId=${s.conferenceId}${q}`,
+        );
+      const labels = (b: { rows: { paper: { paperId: string } }[] }) =>
+        b.rows.map((r) => r.paper.paperId);
+
+      const all = (await rows().expect(200)).body;
+      // what needs me first: respond (ICX-1), overdue (2), draft (3), todo (4), sent (5); the declined one is not listed
+      expect(labels(all)).toEqual([
+        'ICX-1',
+        'ICX-2',
+        'ICX-3',
+        'ICX-4',
+        'ICX-5',
+      ]);
+      expect(all.total).toBe(5);
+      expect(all.facets).toMatchObject({
+        total: 5,
+        declined: 1,
+        accepted: 4,
+        sent: 1,
+        averageScore: 4,
+        finished: false,
+        counts: {
+          respond: 1,
+          overdue: 1,
+          draft: 1,
+          todo: 1,
+          sent: 1,
+          closed: 0,
+        },
+      });
+      expect(
+        all.facets.calendar.map((c: { paperId: string }) => c.paperId),
+      ).toEqual(['ICX-2', 'ICX-3', 'ICX-4']);
+      expect(all.next.paper.paperId).toBe('ICX-2');
+
+      expect(labels((await rows('&tab=respond').expect(200)).body)).toEqual([
+        'ICX-1',
+      ]);
+      expect(labels((await rows('&tab=todo').expect(200)).body)).toEqual([
+        'ICX-2',
+        'ICX-3',
+        'ICX-4',
+      ]);
+      expect(labels((await rows('&tab=sent').expect(200)).body)).toEqual([
+        'ICX-5',
+      ]);
+      // the Dashboard list: accepted only, soonest deadline inside a status
+      expect(
+        labels((await rows('&accepted=true&sort=statusdue').expect(200)).body),
+      ).toEqual(['ICX-2', 'ICX-3', 'ICX-4', 'ICX-5']);
+      // column filters and the cards' search
+      expect(labels((await rows('&status=draft').expect(200)).body)).toEqual([
+        'ICX-3',
+      ]);
+      expect(labels((await rows('&due=overdue').expect(200)).body)).toEqual([
+        'ICX-2',
+      ]);
+      expect(labels((await rows('&score=scored').expect(200)).body)).toEqual([
+        'ICX-5',
+      ]);
+      expect(labels((await rows('&score=none').expect(200)).body)).toEqual([
+        'ICX-1',
+        'ICX-2',
+        'ICX-3',
+        'ICX-4',
+      ]);
+      expect(labels((await rows('&search=kw4').expect(200)).body)).toEqual([
+        'ICX-4',
+      ]);
+      expect(labels((await rows('&id=icx-3').expect(200)).body)).toEqual([
+        'ICX-3',
+      ]);
+      expect(labels((await rows('&paperNo=3').expect(200)).body)).toEqual([
+        'ICX-3',
+      ]);
+      // a table column sort (due ascending, the one with no date last) and paging
+      expect(
+        labels((await rows('&sort=due&dir=desc').expect(200)).body),
+      ).toEqual(['ICX-4', 'ICX-3', 'ICX-5', 'ICX-2', 'ICX-1']);
+      const p1 = (await rows('&limit=2').expect(200)).body;
+      expect(labels(p1)).toEqual(['ICX-1', 'ICX-2']);
+      expect(p1.total).toBe(5);
+      expect(
+        labels((await rows('&limit=2&offset=4').expect(200)).body),
+      ).toEqual(['ICX-5']);
+      // the row is the full assignment
+      expect(p1.rows[0]).toMatchObject({
+        status: 'assigned',
+        can: { respond: true },
+      });
+      await rows('&sort=nope').expect(400);
+      await rows('&tab=nope').expect(400);
+      // someone with no papers there gets an empty list; an unknown conference is 404
+      expect(
+        (
+          await as(s.author.token)
+            .get(`/me/review-assignments/rows?conferenceId=${s.conferenceId}`)
+            .expect(200)
+        ).body.rows,
+      ).toEqual([]);
+      await as(s.reviewer.token)
+        .get(
+          '/me/review-assignments/rows?conferenceId=00000000-0000-4000-8000-000000000000',
+        )
+        .expect(404);
+    });
+  });
+
   const form = {
     score: 4,
     confidence: 'high',
@@ -971,6 +1139,102 @@ describe('Peer review and decisions', () => {
       ]);
     });
 
+    it('shows the author the "Author sees" wording in the email and the bell, and the reviewers the chair label', async () => {
+      const s = await reviewed();
+      const types = await as(s.chair.token)
+        .get(`/conferences/${s.conferenceId}/decision-types`)
+        .expect(200);
+      await as(s.chair.token)
+        .put(`/conferences/${s.conferenceId}/decision-types`, {
+          types: types.body.map(
+            (d: { id: string; label: string; outcome: string }) => ({
+              id: d.id,
+              label: d.label,
+              outcome: d.outcome,
+              ...(d.outcome === 'accept'
+                ? { label: 'Internal accept', authorLabel: 'Welcome aboard' }
+                : d.outcome === 'reject'
+                  ? { authorLabel: 'Not this time' }
+                  : {}),
+            }),
+          ),
+        })
+        .expect(200);
+      const accept = (
+        await as(s.chair.token)
+          .get(`/conferences/${s.conferenceId}/decision-types`)
+          .expect(200)
+      ).body.find((d: { outcome: string }) => d.outcome === 'accept');
+      await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/decision`, {
+          decisionTypeId: accept.id,
+        })
+        .expect(200);
+      await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/decision/notify`, {})
+        .expect(200);
+      const title = await t.db.query<{ title: string }>(
+        "select title from notifications where user_id = $1 and kind = 'decision'",
+        [s.author.id],
+      );
+      expect(title.rows.map((r) => r.title)).toEqual([
+        'Decision: Welcome aboard',
+      ]);
+      const reject = (
+        await as(s.chair.token)
+          .get(`/conferences/${s.conferenceId}/decision-types`)
+          .expect(200)
+      ).body.find((d: { outcome: string }) => d.outcome === 'reject');
+      await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/decision`, {
+          decisionTypeId: reject.id,
+        })
+        .expect(200);
+      await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/decision/notify`, {})
+        .expect(200);
+      await t.sendQueuedEmails();
+      const changed = t
+        .outbox()
+        .find(
+          (m) => m.to === s.author.email && m.text.includes('Not this time'),
+        );
+      expect(changed).toBeDefined();
+      expect(changed?.text).not.toContain(reject.label);
+      const toReviewer = t
+        .outbox()
+        .find(
+          (m) =>
+            m.to === s.reviewer.email && m.text.includes('Internal accept'),
+        );
+      expect(toReviewer).toBeDefined();
+    });
+
+    it('falls back to the chair label when "Author sees" is empty', async () => {
+      const s = await reviewed();
+      const types = await as(s.chair.token)
+        .get(`/conferences/${s.conferenceId}/decision-types`)
+        .expect(200);
+      const accept = types.body.find(
+        (d: { outcome: string }) => d.outcome === 'accept',
+      );
+      await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/decision`, {
+          decisionTypeId: accept.id,
+        })
+        .expect(200);
+      await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/decision/notify`, {})
+        .expect(200);
+      const title = await t.db.query<{ title: string }>(
+        "select title from notifications where user_id = $1 and kind = 'decision'",
+        [s.author.id],
+      );
+      expect(title.rows.map((r) => r.title)).toEqual([
+        `Decision: ${accept.label}`,
+      ]);
+    });
+
     it('shares and hides a review', async () => {
       const s = await reviewed();
       await as(s.chair.token)
@@ -984,6 +1248,19 @@ describe('Peer review and decisions', () => {
   });
 
   describe('decision types', () => {
+    it('refuses two decision types with the same name', async () => {
+      const s = await setup();
+      const res = await as(s.chair.token)
+        .put(`/conferences/${s.conferenceId}/decision-types`, {
+          types: [
+            { label: 'Accept', outcome: 'accept' },
+            { label: '  accept ', outcome: 'revise' },
+          ],
+        })
+        .expect(400);
+      expect(res.body.message).toMatch(/Two decision types are called/);
+    });
+
     it('replaces the list, but keeps types a paper uses', async () => {
       const s = await setup();
       const types = await as(s.chair.token)
@@ -1052,6 +1329,88 @@ describe('Peer review and decisions', () => {
           types: [{ label: 'X', outcome: 'accept' }],
         })
         .expect(403);
+    });
+
+    it('a decision the chair adds works end to end: offered, recorded on a paper, counted in Analytics', async () => {
+      const s = await setup();
+      const list = async () =>
+        (
+          await as(s.chair.token)
+            .get(`/conferences/${s.conferenceId}/decision-types`)
+            .expect(200)
+        ).body as Array<{ id: string; label: string; outcome: string }>;
+      const keep = (await list()).map((d) => ({
+        id: d.id,
+        label: d.label,
+        outcome: d.outcome,
+      }));
+
+      // 1. The chair adds a new decision (its meaning picked in the dropdown) and it is offered in the list.
+      await as(s.chair.token)
+        .put(`/conferences/${s.conferenceId}/decision-types`, {
+          types: [...keep, { label: 'Accept as Poster', outcome: 'accept' }],
+        })
+        .expect(200);
+      const added = (await list()).find((d) => d.label === 'Accept as Poster');
+      expect(added).toMatchObject({ outcome: 'accept' });
+
+      // 2. A paper is given it: the paper takes the decision's meaning.
+      await as(s.chair.token)
+        .post(`/submissions/${s.submissionId}/decision`, {
+          decisionTypeId: added!.id,
+        })
+        .expect(200);
+      const paper = await t.db.query<{
+        outcome: string;
+        decision_type_id: string;
+      }>('select outcome, decision_type_id from submissions where id = $1', [
+        s.submissionId,
+      ]);
+      expect(paper.rows[0]).toEqual({
+        outcome: 'accept',
+        decision_type_id: added!.id,
+      });
+
+      // 3. Analytics counts it as accepted and shows it under its own name.
+      const slug = (
+        await t.db.query<{ slug: string }>(
+          'select slug from conferences where id = $1',
+          [s.conferenceId],
+        )
+      ).rows[0].slug;
+      const analytics = await as(s.chair.token)
+        .get(`/conferences/${slug}/analytics`)
+        .expect(200);
+      expect(analytics.body.summary.accepted).toBe(1);
+      expect(
+        analytics.body.decisionBreakdown.find(
+          (d: { label: string }) => d.label === 'Accept as Poster',
+        ),
+      ).toMatchObject({ count: 1, outcome: 'accept' });
+
+      // 4. It cannot be removed while a paper uses it.
+      const removal = await as(s.chair.token)
+        .put(`/conferences/${s.conferenceId}/decision-types`, { types: keep })
+        .expect(422);
+      expect(removal.body.message).toMatch(/used by 1 paper/);
+
+      // 5. Changing what it counts as does not rewrite the paper: only later decisions use the new meaning.
+      await as(s.chair.token)
+        .put(`/conferences/${s.conferenceId}/decision-types`, {
+          types: [
+            ...keep,
+            { id: added!.id, label: 'Accept as Poster', outcome: 'reject' },
+          ],
+        })
+        .expect(200);
+      expect((await list()).find((d) => d.id === added!.id)).toMatchObject({
+        outcome: 'reject',
+      });
+      const after = await t.db.query<{ outcome: string }>(
+        'select outcome from submissions where id = $1',
+        [s.submissionId],
+      );
+      expect(after.rows[0].outcome).toBe('accept');
     });
   });
 });

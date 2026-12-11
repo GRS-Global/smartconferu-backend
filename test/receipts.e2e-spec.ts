@@ -167,7 +167,7 @@ describe('Receipts, registration settings and the participation form', () => {
       const log = await as(chair.token)
         .get(`/conferences/${conferenceId}/activity`)
         .expect(200);
-      return log.body as Activity[];
+      return log.body.entries as Activity[];
     };
     return {
       chair,
@@ -228,6 +228,7 @@ describe('Receipts, registration settings and the participation form', () => {
         organiserLogoId: null,
         activeDesignId: null,
         participationFormOpen: false,
+        taxRegistrationNo: null,
         updatedAt: null,
       });
 
@@ -531,8 +532,13 @@ describe('Receipts, registration settings and the participation form', () => {
         category: 'Author',
         attendance: null,
         receiptNo: 1,
+        receiptNumber: '0001',
         date: '2026-11-18',
         amount: 260,
+        fee: 260,
+        taxes: [],
+        taxTotal: 0,
+        taxRegistrationNo: null,
         currency: 'USD',
         amountInWords: 'Two Hundred And Sixty',
         method: 'online',
@@ -619,6 +625,122 @@ describe('Receipts, registration settings and the participation form', () => {
         .expect(404);
     });
 
+    it('prints the taxes of a payment, and the tax number only on a receipt with tax', async () => {
+      const s = await setup();
+      const settingsPath = `/conferences/${s.conferenceId}/registration-settings`;
+      await as(s.chair.token)
+        .put(settingsPath, {
+          organiserName: 'G R Scholastic LLP',
+          organiserLogoId: null,
+          participationFormOpen: false,
+          taxRegistrationNo: ' 27AAJFG1234K1Z5 ',
+        })
+        .expect(200);
+      // Left out on a later save: kept.
+      const kept = await as(s.chair.token)
+        .put(settingsPath, {
+          organiserName: 'G R Scholastic LLP',
+          organiserLogoId: null,
+          participationFormOpen: true,
+        })
+        .expect(200);
+      expect(kept.body.taxRegistrationNo).toBe('27AAJFG1234K1Z5');
+
+      const ada = await s
+        .record(
+          { name: 'Ada Author', email: s.author.email },
+          {
+            taxes: [
+              { name: ' CGST ', rate: 9 },
+              { name: 'SGST', rate: 9 },
+            ],
+          },
+        )
+        .expect(201);
+      expect(ada.body).toMatchObject({
+        amount: 260,
+        taxes: [
+          { name: 'CGST', rate: 9, amount: 23.4 },
+          { name: 'SGST', rate: 9, amount: 23.4 },
+        ],
+        total: 306.8,
+      });
+      const withTax = await as(s.chair.token)
+        .get(`${s.records}/${ada.body.id}/receipt-data`)
+        .expect(200);
+      expect(withTax.body).toMatchObject({
+        amount: 306.8,
+        fee: 260,
+        taxes: [
+          { name: 'CGST', rate: 9, amount: 23.4 },
+          { name: 'SGST', rate: 9, amount: 23.4 },
+        ],
+        taxTotal: 46.8,
+        taxRegistrationNo: '27AAJFG1234K1Z5',
+        amountInWords: 'Three Hundred And Six And Eighty Cents',
+      });
+
+      // No tax: no tax lines and no tax number.
+      const ben = await s
+        .record({ name: 'Ben Second', email: 'ben.second@uni.example' })
+        .expect(201);
+      expect(ben.body).toMatchObject({ taxes: [], total: 260 });
+      const noTax = await as(s.chair.token)
+        .get(`${s.records}/${ben.body.id}/receipt-data`)
+        .expect(200);
+      expect(noTax.body).toMatchObject({
+        amount: 260,
+        fee: 260,
+        taxes: [],
+        taxTotal: 0,
+        taxRegistrationNo: null,
+      });
+
+      // Taxes belong to a paid fee, each named once with a rate above 0.
+      const bad = await s
+        .record(
+          { name: 'Cy', email: 'cy@x.example' },
+          { taxes: [{ name: 'VAT', rate: 0 }] },
+        )
+        .expect(400);
+      expect(bad.body.message).toMatch(/more than 0%/);
+      const twice = await s
+        .record(
+          { name: 'Cy', email: 'cy@x.example' },
+          {
+            taxes: [
+              { name: 'VAT', rate: 5 },
+              { name: 'vat', rate: 5 },
+            ],
+          },
+        )
+        .expect(400);
+      expect(twice.body.message).toMatch(/listed twice/);
+      // A fee that stops being Paid loses its taxes.
+      const unpaid = await as(s.chair.token)
+        .put(`${s.records}/${ada.body.id}`, {
+          category: 'author',
+          submissionId: s.first,
+          name: 'Ada Author',
+          email: s.author.email,
+          affiliation: null,
+          country: null,
+          attendance: null,
+          registered: true,
+          payment: 'waived',
+          amount: null,
+          currency: null,
+          method: null,
+          paidOn: null,
+          transactionRef: null,
+          payerName: null,
+          signatureId: null,
+          note: null,
+        })
+        .expect(200);
+      expect(unpaid.body).toMatchObject({ taxes: [], total: null });
+    });
+
     it('emails one or many receipts with a link that opens without signing in', async () => {
       const s = await setup();
       const ada = await s
@@ -656,9 +778,7 @@ describe('Receipts, registration settings and the participation form', () => {
       await t.sendQueuedEmails();
       const mail = t.outbox().find((m) => /payment receipt/i.test(m.subject))!;
       expect(mail.to).toBe(s.author.email);
-      expect(mail.subject).toBe(
-        'Your payment receipt: APME 2026 receipt no. 1',
-      );
+      expect(mail.subject).toBe('Your payment receipt: APME 2026 receipt 0001');
       const token = /\/receipt\/([A-Za-z0-9_-]+)/.exec(mail.html)![1];
 
       // The link opens the receipt without signing in.

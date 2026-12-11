@@ -344,6 +344,33 @@ describe('Conferences, CFP and team', () => {
     });
   });
 
+  describe('paper id format', () => {
+    it('tells every role how the chair writes paper ids (numeric by default)', async () => {
+      const chair = await person();
+      const id = await liveConference(chair);
+      const reviewer = await person();
+      await t.db.query(
+        `insert into conference_members (conference_id, user_id, role, status) values ($1, $2, 'reviewer', 'active')`,
+        [id, reviewer.id],
+      );
+      const before = await as(reviewer.token)
+        .get(`/conferences/${id}`)
+        .expect(200);
+      expect(before.body.paperIdFormat).toBe('numeric');
+      expect(before.body.settings).toBeNull();
+      await as(chair.token)
+        .patch(`/conferences/${id}/settings`, {
+          settings: { submissionPolicy: { idFormat: 'prefixed' } },
+        })
+        .expect(200);
+      const after = await as(reviewer.token)
+        .get(`/conferences/${id}`)
+        .expect(200);
+      expect(after.body.paperIdFormat).toBe('prefixed');
+      expect(after.body.settings).toBeNull();
+    });
+  });
+
   describe('archiving and deletion', () => {
     it('runs archive → deletion request → super admin approval → undelete', async () => {
       const chair = await person();
@@ -372,6 +399,27 @@ describe('Conferences, CFP and team', () => {
         .get('/admin/deletion-requests?status=pending')
         .expect(200);
       expect(requests.body).toHaveLength(1);
+      // What deleting would hide, and the filter by who asked.
+      expect(requests.body[0].papers).toBe(0);
+      const byAsker = await as(admin.token)
+        .get(`/admin/deletion-requests?requestedBy=${chair.id}`)
+        .expect(200);
+      expect(byAsker.body).toHaveLength(1);
+      const byOther = await as(admin.token)
+        .get(`/admin/deletion-requests?requestedBy=${admin.id}`)
+        .expect(200);
+      expect(byOther.body).toHaveLength(0);
+      // Only the requests about the asked conferences (the Conferences page asks for the rows it shows).
+      const byConference = await as(admin.token)
+        .get(`/admin/deletion-requests?conferenceIds=${id}`)
+        .expect(200);
+      expect(byConference.body).toHaveLength(1);
+      const byOtherConference = await as(admin.token)
+        .get(
+          '/admin/deletion-requests?conferenceIds=00000000-0000-4000-8000-000000000000',
+        )
+        .expect(200);
+      expect(byOtherConference.body).toHaveLength(0);
       await as(admin.token)
         .post(`/admin/deletion-requests/${requests.body[0].id}/decision`, {
           approve: true,

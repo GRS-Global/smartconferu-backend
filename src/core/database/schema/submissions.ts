@@ -236,6 +236,8 @@ export const conferenceParticipants = pgTable(
     }),
     /** Registered for the conference, as the chair records it. */
     registered: boolean().notNull().default(false),
+    /** The day they registered: set when Registered is first turned on (the chair can change it); null while not registered. */
+    registeredOn: date('registered_on', { mode: 'string' }),
     name: text().notNull(),
     email: text().notNull(),
     affiliation: text(),
@@ -244,6 +246,14 @@ export const conferenceParticipants = pgTable(
     ...paymentColumns(),
     /** ISO 4217 code of the amount; null: the conference's currency. */
     currency: text(),
+    /**
+     * The taxes on this payment, as the chair records them (Paid only): each a name and a rate in percent, e.g.
+     * [{ "name": "GST", "rate": 18 }]. Added on top of `amount` (the fee before tax); empty: no tax.
+     */
+    taxes: jsonb()
+      .$type<{ name: string; rate: number }[]>()
+      .notNull()
+      .default([]),
     /** The receipt's number, given when the fee is first recorded as Paid: 1, 2, 3… per conference. Never changes. */
     receiptNo: integer('receipt_no'),
     /** The signature printed on the receipt (the conference's receipt signatures; null: its default one). */
@@ -391,6 +401,8 @@ export const registrationSettings = pgTable('registration_settings', {
     () => certificateAssets.id,
     { onDelete: 'set null' },
   ),
+  /** The organiser's tax registration number (GSTIN, VAT no.…), printed only on receipts that include tax. */
+  taxRegistrationNo: text('tax_registration_no'),
   /** The receipt design in use (null: none made yet; the web app draws the Classic template). */
   activeDesignId: uuid('active_design_id').references(() => receiptDesigns.id, {
     onDelete: 'set null',

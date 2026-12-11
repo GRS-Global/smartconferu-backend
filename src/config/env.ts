@@ -135,6 +135,7 @@ const envSchema = z.object({
    * always go. Leave empty in production: then every email is sent.
    */
   EMAIL_ONLY_TO_ROLES: optionalText,
+  EMAIL_AUTHOR_ONLY_TEMPLATES: optionalText,
   /**
    * Testing: a new conference may have dates that are over (to try the app with a conference that
    * already took place). On by default for now (owner's decision, 2026-11-28); set
@@ -192,7 +193,7 @@ const envSchema = z.object({
   /** Address the bucket as <endpoint>/<bucket> (true) or <bucket>.<endpoint> (false). */
   S3_FORCE_PATH_STYLE: bool.default(true),
   /** Largest file accepted, in megabytes. */
-  MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(100).default(25),
+  MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(100).default(100),
 
   /** Serve the OpenAPI docs at /docs. Off by default in production. */
   SWAGGER_ENABLED: bool.optional(),

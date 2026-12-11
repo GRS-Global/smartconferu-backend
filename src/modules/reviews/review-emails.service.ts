@@ -75,7 +75,7 @@ export class ReviewEmailsService {
       to: person,
       values: {
         first_name: firstName(person.name, person.email),
-        paper_list: `${escapeHtml(this.pid(ctx))} · ${escapeHtml(ctx.submission.title)}`,
+        paper_list: `Paper ${ctx.submission.paperNo} · ${escapeHtml(ctx.submission.title)}`,
         review_deadline:
           emailDate(dueAt) ||
           emailDate(reviewDeadline) ||
@@ -99,7 +99,7 @@ export class ReviewEmailsService {
       values: {
         first_name: firstName(person.name, person.email),
         paper_title: ctx.submission.title,
-        submission_id: this.pid(ctx),
+        submission_id: String(ctx.submission.paperNo),
         paper_version: version,
         review_deadline: emailDate(dueAt) || 'the date the chair set',
         review_link: this.reviewerLink(ctx),
@@ -233,7 +233,7 @@ export class ReviewEmailsService {
         first_name: firstName(reviewer.name, reviewer.email),
         new_deadline: emailDate(date),
         paper_title: ctx.submission.title,
-        submission_id: this.pid(ctx),
+        submission_id: String(ctx.submission.paperNo),
         review_link: this.reviewerLink(ctx),
       },
     };
@@ -258,7 +258,7 @@ export class ReviewEmailsService {
           ? multiline(note)
           : `Your review of ${escapeHtml(this.pid(ctx))} is still waiting.`,
         paper_title: ctx.submission.title,
-        submission_id: this.pid(ctx),
+        submission_id: String(ctx.submission.paperNo),
         grace_end: due || 'the review deadline',
         chair_name: ctx.actor.name,
         review_link: this.reviewerLink(ctx),
@@ -281,7 +281,7 @@ export class ReviewEmailsService {
         first_name: firstName(reviewer.name, reviewer.email),
         message: multiline(message),
         paper_title: ctx.submission.title,
-        submission_id: this.pid(ctx),
+        submission_id: String(ctx.submission.paperNo),
         review_link: this.reviewerLink(ctx),
       },
     };
@@ -321,7 +321,7 @@ export class ReviewEmailsService {
       values: {
         first_name: firstName(reviewer.name, reviewer.email),
         paper_title: ctx.submission.title,
-        submission_id: this.pid(ctx),
+        submission_id: String(ctx.submission.paperNo),
         submission_link: this.reviewerLink(ctx),
       },
     };
@@ -338,6 +338,7 @@ export class ReviewEmailsService {
     sent: {
       outcome: DecisionOutcome;
       label: string;
+      authorLabel: string;
       note: string | null;
       changed: boolean;
       shared: readonly ReviewRow[];
@@ -365,8 +366,8 @@ export class ReviewEmailsService {
     const comments = sent.shared.filter((r) => r.commentsToAuthor);
     const values = {
       paper_title: ctx.submission.title,
-      decision: sent.label,
-      new_decision: sent.label,
+      decision: sent.authorLabel,
+      new_decision: sent.authorLabel,
       reason: note ? multiline(note) : '—',
       // "accepted … as a {{presentation_type}} presentation": "Poster", not "Poster Presentation".
       presentation_type:

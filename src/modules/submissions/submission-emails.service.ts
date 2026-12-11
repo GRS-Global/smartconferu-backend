@@ -21,8 +21,16 @@ import { paperId } from './submission.mapper.js';
 import type { AuthorRow, SubmissionRow } from './submissions.repository.js';
 import { appPaths } from '../../core/http/app-paths.js';
 import { isOnBehalf } from '../../core/rbac/authorship.js';
+import { versionIdOf } from '../../core/email/template-fields.js';
+import {
+  type CorrectionFacts,
+  correctionValues,
+  correctionVersion,
+} from './screening/correction-notice.js';
 import {
   longDeadline,
+  plagiarismFigures,
+  plagiarismVersion,
   plagiarismWording,
 } from './screening/plagiarism-notice.js';
 import { deadlineDay } from './screening/screening-reminders.js';
@@ -124,7 +132,8 @@ export class SubmissionEmailsService {
   private common(ctx: PaperContext) {
     const details = ctx.submission.details as Record<string, unknown>;
     return {
-      submission_id: this.paperId(ctx),
+      // The paper's number only (no acronym) in every email.
+      submission_id: String(ctx.submission.paperNo),
       paper_number: String(ctx.submission.paperNo),
       paper_title: ctx.submission.title,
       track:
@@ -385,7 +394,8 @@ export class SubmissionEmailsService {
     ctx: PaperContext,
   ): Promise<OutgoingEmail[]> {
     const values = {
-      submission_id: this.paperId(ctx),
+      // The paper's number only (no acronym) in every email.
+      submission_id: String(ctx.submission.paperNo),
       paper_title: ctx.submission.title,
     };
     const { updates } = await this.authorRecipients(executor, ctx);
@@ -416,23 +426,24 @@ export class SubmissionEmailsService {
     p: PlagiarismContext,
     step: 'main' | 'reminder' | 'last' | 'final',
   ): Record<string, string> {
-    const num = (v: unknown) =>
-      typeof v === 'number' ? v : v == null || v === '' ? null : Number(v);
-    const wording = plagiarismWording(
-      {
-        similarity: num(record.report?.similarity),
-        ai: num(record.report?.ai),
-        similarityLimit: p.limits.similarityLimit,
-        aiLimit: p.limits.aiLimit,
-      },
-      step,
-    );
+    const figures = plagiarismFigures(record, p);
+    // The old sentences, only for a conference's edited older text; the versions write their own words.
+    const wording = plagiarismWording(figures, step);
     const day = deadlineDay(record.outcome?.deadline);
     const link = this.link(
       appPaths.authorPaper(ctx.conference.slug, this.paperId(ctx)),
     );
     const contact = ctx.conference.contactEmail?.trim();
     return {
+      // Data: the report's figures and the conference's limits ("—" for a figure not read).
+      similarity_percent:
+        figures.similarity == null ? '—' : String(figures.similarity),
+      similarity_limit: String(figures.similarityLimit),
+      ai_percent: figures.ai == null ? '—' : String(figures.ai),
+      ai_limit: String(figures.aiLimit),
+      // Where the revised paper goes: the conference's contact email, else the author's submission page
+      // (the template says "must be submitted only to {{contact_email}}").
+      contact_email: contact || `your submission page: ${link}`,
       plagiarism_kind: wording.kind,
       plagiarism_findings: wording.findingsHtml,
       closing_request: wording.closingRequest,
@@ -464,8 +475,14 @@ export class SubmissionEmailsService {
       coAuthors: boolean;
       /** Only these authors (emails), for a reminder timed to each one's morning. */
       only?: readonly string[];
+      /** Report files (names) left off this email. */
+      skipFiles?: readonly string[];
       /** Plagiarism Check revisions: the conference's limits and place, for the standard wording. */
       plagiarism?: PlagiarismContext;
+      /** Initial Check corrections: the check's values and what failed, for the checklist and the version. */
+      correction?: CorrectionFacts;
+      /** The version the chair picked (else the one the paper was sent before, else the one that fits). */
+      version?: string;
     },
   ): Promise<OutgoingEmail[]> {
     const { record, stage, kind } = notice;
@@ -490,7 +507,7 @@ export class SubmissionEmailsService {
           ? `screeningRevision${suffix}`
           : 'deskRejection';
     const values = {
-      submission_id: pid,
+      submission_id: String(ctx.submission.paperNo),
       paper_title: ctx.submission.title,
       upload_link: this.link(appPaths.authorPaper(ctx.conference.slug, pid)),
       correction_reasons: reasons.html,
@@ -503,8 +520,20 @@ export class SubmissionEmailsService {
           ? String(record.report.similarity)
           : '—',
       reason: reasons.html,
+      // Where authors write back (Initial Check and Plagiarism Check emails): the conference's contact
+      // email, else the author's submission page.
+      contact_email:
+        ctx.conference.contactEmail?.trim() ||
+        `your submission page: ${this.link(appPaths.authorPaper(ctx.conference.slug, pid))}`,
       ...(notice.plagiarism
         ? this.plagiarismValues(ctx, record, notice.plagiarism, kind)
+        : {}),
+      ...(stage === 'correction' && notice.correction
+        ? {
+            ...correctionValues(notice.correction),
+            // Only what the chair typed as a note ('' when nothing); the failed checks are the version's own text.
+            chair_note: chairNoteOf(record),
+          }
         : {}),
     };
     const all = await this.authorRecipients(executor, ctx);
@@ -515,10 +544,36 @@ export class SubmissionEmailsService {
     const coAuthors = only ? [] : all.coAuthors;
     // A Plagiarism Check revision or rejection carries the report(s) the chair added to that version.
     const attachments =
-      stage === 'correction' ? [] : screeningReportFiles(record);
+      stage === 'correction'
+        ? []
+        : screeningReportFiles(record, notice.skipFiles);
+    // The version that fits: a Plagiarism Check revision by the report (similarity, AI, both, other), an
+    // Initial Check correction's first email by the checks that failed. Such an email always names its
+    // version ('' = its own text), so the dialog can offer the others.
+    const hasVersions =
+      (stage === 'revision' && Boolean(notice.plagiarism)) ||
+      (stage === 'correction' && kind === 'main' && Boolean(notice.correction));
+    const version =
+      stage === 'revision' && notice.plagiarism
+        ? chosenVersion(
+            template,
+            record.outcome?.emailVersion,
+            notice.version,
+            () =>
+              plagiarismVersion(plagiarismFigures(record, notice.plagiarism!)),
+          )
+        : stage === 'correction' && kind === 'main' && notice.correction
+          ? chosenVersion(
+              template,
+              record.correction?.emailVersion,
+              notice.version,
+              () => correctionVersion(notice.correction!),
+            )
+          : '';
     const out: OutgoingEmail[] = updates.map((a): TemplateEmail => ({
       ...this.base(ctx),
       template,
+      ...(hasVersions ? { version } : {}),
       recipientType: 'Author',
       to: a,
       values: { ...values, first_name: firstName(a.name, a.email) },
@@ -538,7 +593,7 @@ export class SubmissionEmailsService {
           values: {
             first_name: firstName(a.name, a.email),
             paper_title: ctx.submission.title,
-            submission_id: pid,
+            submission_id: String(ctx.submission.paperNo),
             corresponding_name: corresponding,
             kind_note: {
               reminder: 'Reminder: ',
@@ -555,6 +610,24 @@ export class SubmissionEmailsService {
   }
 }
 
+/**
+ * The version of an email a paper gets (its TEMPLATE_VERSIONS id): the chair's pick for this email, else
+ * the one the paper was sent before (so the reminders follow it), else the one that fits (`fits`).
+ * `email` names the versions (the first email's key: the reminders share its version names).
+ */
+export function chosenVersion(
+  email: string,
+  saved: string | undefined,
+  picked: string | undefined,
+  fits: () => string,
+): string {
+  for (const choice of [picked, saved]) {
+    const id = choice ? versionIdOf(email, choice) : undefined;
+    if (id !== undefined) return id;
+  }
+  return fits();
+}
+
 /** The parts of a screening record the emails use. */
 /** What the standard Plagiarism Check email needs about the conference: its limits and place. */
 export interface PlagiarismContext {
@@ -568,12 +641,20 @@ export interface PlagiarismContext {
 
 export interface ScreeningRecord {
   check?: { comment?: string };
-  correction?: { reasons?: string[]; note?: string; deadline?: string };
+  correction?: {
+    reasons?: string[];
+    note?: string;
+    deadline?: string;
+    /** The version of the first correction email the chair sent (TEMPLATE_VERSIONS choice). */
+    emailVersion?: string;
+  };
   outcome?: {
     kind?: string;
     reasons?: string[];
     note?: string;
     deadline?: string;
+    /** The version of the revision email the chair sent (similarity / ai / both / other): its reminders follow it. */
+    emailVersion?: string;
   };
   report?: {
     similarity?: number | string | null;
@@ -586,9 +667,17 @@ export interface ScreeningRecord {
   paths?: Record<string, unknown>;
 }
 
-/** The plagiarism report files of a screening record, as email attachments (stored path + the name the chair gave it). */
+/** Similarity report first, AI report second, anything else after them. */
+const reportRank = (name: string) =>
+  /^sim_|similarity/i.test(name) ? 0 : /^ai_|_ai_report/i.test(name) ? 1 : 2;
+
+/**
+ * The plagiarism report files of a screening record, as email attachments (stored path + the name the
+ * chair gave it), the Similarity report first and the AI report second. `skip` = names the chair took off.
+ */
 export function screeningReportFiles(
   record: ScreeningRecord,
+  skip: readonly string[] = [],
 ): { path: string; fileName: string }[] {
   const names = Array.isArray(record.report?.files)
     ? record.report.files
@@ -597,6 +686,7 @@ export function screeningReportFiles(
   const out: { path: string; fileName: string }[] = [];
   for (const name of names) {
     if (typeof name !== 'string' || !name || seen.has(name)) continue;
+    if (skip.includes(name)) continue;
     const path = record.paths?.[name];
     if (typeof path !== 'string' || !path || path.includes('..')) continue;
     seen.add(name);
@@ -605,7 +695,7 @@ export function screeningReportFiles(
       fileName: /\.pdf$/i.test(name) ? name : `${name}.pdf`,
     });
   }
-  return out;
+  return out.sort((a, b) => reportRank(a.fileName) - reportRank(b.fileName));
 }
 
 /**
@@ -637,10 +727,40 @@ export function reportSharedWithAuthors(
 }
 
 /** The reasons and note of a screening decision, as an HTML list, and its deadline. */
+/** The chair's own note on an Initial Check correction, as a paragraph ('' when there is none). */
+function chairNoteOf(record: ScreeningRecord): string {
+  // The app also saves the failed checks' own sentences as reasons; the version already says those.
+  const own = (record.correction?.reasons ?? [])
+    .map((r) => String(r).trim())
+    .filter((r) => r && !isCheckSentence(r));
+  const note = String(
+    record.check?.comment ?? record.correction?.note ?? '',
+  ).trim();
+  const lines = [...own.map((r) => `• ${r}`), ...(note ? [note] : [])];
+  return lines.length
+    ? `<p>${lines.map((l) => escapeHtml(l).replace(/\n/g, '<br>')).join('<br>')}</p>`
+    : '';
+}
+
+/** A sentence the app writes for a failed Initial Check (evaluateCheck's `problem`), not the chair's own words. */
+function isCheckSentence(text: string): boolean {
+  return (
+    text ===
+      'The paper is not editable (scanned or image-only PDF). Please upload a text-based PDF or Word file.' ||
+    text === 'The paper must be written in English.' ||
+    /^Please use the (single|double) column conference template\.$/.test(
+      text,
+    ) ||
+    /^The paper is too (short|long) \(\d+ pages?\)\. In (single|double) column the (minimum|maximum) is \d+ pages\.$/.test(
+      text,
+    )
+  );
+}
+
 export function screeningReasons(
   record: ScreeningRecord,
   stage: 'correction' | 'revision' | 'reject',
-): { html: string; text: string; deadline: string } {
+): { html: string; text: string; deadline: string; lines: string[] } {
   const plagiarism =
     stage === 'revision' ||
     (stage === 'reject' && record.outcome?.kind === 'reject');
@@ -661,6 +781,7 @@ export function screeningReasons(
     html:
       lines.map(escapeHtml).join('<br>') || 'Please see your submission page.',
     text: lines.join(' ') || 'Please see your submission page.',
+    lines,
     deadline: emailDate(
       deadlineDay(
         plagiarism ? record.outcome?.deadline : record.correction?.deadline,

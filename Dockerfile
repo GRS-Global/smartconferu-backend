@@ -1,6 +1,7 @@
 # Production image for the API. Build from the repo root:
 #   docker build -t smartconferu-api .
-# The same image runs migrations before a deploy:  node dist/migrate.js
+# On every start the container applies pending migrations first, then starts the API, so
+# migrations always run with this image's drizzle/ files. No pre-deployment command needed.
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -25,4 +26,4 @@ USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s \
   CMD wget -qO- http://127.0.0.1:${PORT}/health || exit 1
-CMD ["node", "dist/main.js"]
+CMD ["sh", "-c", "node dist/migrate.js && exec node dist/main.js"]

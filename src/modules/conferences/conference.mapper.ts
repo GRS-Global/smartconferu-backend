@@ -1,3 +1,4 @@
+import { paperIdFormatOf } from '../../core/policy/conference-policy.js';
 import type {
   ConferenceResponse,
   DeletionRequestSummary,
@@ -91,6 +92,7 @@ export function toConference(
     logoPath: row.logoPath,
     myRoles: view.myRoles,
     settings: view.isChair ? (row.settings as Record<string, unknown>) : null,
+    paperIdFormat: paperIdFormatOf(row.settings),
     deletionRequest:
       view.isChair && view.deletionRequest
         ? toDeletionSummary(view.deletionRequest)

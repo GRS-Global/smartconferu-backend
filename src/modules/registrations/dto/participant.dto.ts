@@ -1,11 +1,16 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
   IsBoolean,
   IsEmail,
   IsIn,
+  IsInt,
+  Matches,
+  Max,
+  Min,
+  IsISO8601,
   IsObject,
   IsOptional,
   IsString,
@@ -61,6 +66,19 @@ export class SaveParticipantDto extends PaymentFieldsDto {
   })
   @IsBoolean()
   registered: boolean;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    type: String,
+    example: '2026-12-02',
+    description:
+      'The day they registered (only when registered). Left out or null: kept as recorded, or today when Registered is first turned on.',
+  })
+  @IsOptional()
+  @Transform(trimToNull)
+  @IsISO8601({ strict: true }, { message: 'registeredOn must be a date' })
+  @MaxLength(10)
+  registeredOn?: string | null;
 
   @ApiProperty({
     nullable: true,
@@ -137,7 +155,7 @@ export class RegistrationImportDto {
   kind: ImportKind;
 
   @ApiProperty({
-    description: `The sheet's rows (at most ${MAX_IMPORT_ROWS}), as cell text keyed by column: paperId, payment, amount, method, paidOn, transactionRef, payerName, note; participants also category, name, email, affiliation, country, attendance. "row" is the row number shown back in the preview.`,
+    description: `The sheet's rows (at most ${MAX_IMPORT_ROWS}), as cell text keyed by column: paperId, registered, registeredOn, payment, amount, currency, taxes ("GST 18%; VAT 5%"), method, paidOn, transactionRef, payerName, note; participants also category, name, email, affiliation, country, attendance. A sheet without a taxes column keeps the taxes recorded. "row" is the row number shown back in the preview.`,
     type: 'array',
     items: { type: 'object', additionalProperties: true },
   })
@@ -246,4 +264,114 @@ export class RegistrationImportResponse {
   applied: boolean;
   @ApiProperty({ type: ImportCounts }) counts: ImportCounts;
   @ApiProperty({ type: [ImportRowResult] }) rows: ImportRowResult[];
+}
+
+// Registration page: accepted papers with their authors, paged ------------------------------------
+
+export const REGISTRATION_PAYMENT_FILTERS = [
+  'all',
+  'paid',
+  'not_paid',
+  'waived',
+  'unregistered',
+] as const;
+export const REGISTRATION_ATTENDS_FILTERS = [
+  'all',
+  'physical',
+  'virtual',
+  'unknown',
+] as const;
+
+export class RegistrationRowsQuery {
+  @ApiPropertyOptional({ description: 'Paper id, title, author name or email' })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(200)
+  q?: string;
+
+  @ApiPropertyOptional({ enum: REGISTRATION_PAYMENT_FILTERS })
+  @IsOptional()
+  @IsIn(REGISTRATION_PAYMENT_FILTERS)
+  payment?: (typeof REGISTRATION_PAYMENT_FILTERS)[number];
+
+  @ApiPropertyOptional({ enum: REGISTRATION_ATTENDS_FILTERS })
+  @IsOptional()
+  @IsIn(REGISTRATION_ATTENDS_FILTERS)
+  attends?: (typeof REGISTRATION_ATTENDS_FILTERS)[number];
+
+  @ApiPropertyOptional({ description: 'Registered on or after (YYYY-MM-DD)' })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  from?: string;
+
+  @ApiPropertyOptional({ description: 'Registered on or before (YYYY-MM-DD)' })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  to?: string;
+
+  @ApiPropertyOptional({ description: 'Papers per page (default 25)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
+
+  @ApiPropertyOptional({ description: 'Papers to skip (default 0)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  offset?: number;
+}
+
+export class RegistrationAuthorResponse {
+  @ApiProperty() position: number;
+  @ApiProperty() name: string;
+  @ApiProperty() email: string;
+  @ApiProperty() affiliation: string;
+  @ApiProperty() country: string;
+  @ApiProperty() corresponding: boolean;
+  @ApiProperty({ type: ParticipantResponse, nullable: true })
+  record: ParticipantResponse | null;
+  @ApiProperty({
+    description: 'Whether the search and filters keep this author',
+  })
+  match: boolean;
+}
+
+export class RegistrationPaperResponse {
+  @ApiProperty({ format: 'uuid' }) submissionId: string;
+  @ApiProperty() paperId: string;
+  @ApiProperty() paperTitle: string;
+  @ApiProperty({ type: [RegistrationAuthorResponse] })
+  authors: RegistrationAuthorResponse[];
+}
+
+export class RegistrationFacets {
+  @ApiProperty({ description: 'Authors of every accepted paper' })
+  authors: number;
+  @ApiProperty() registered: number;
+  @ApiProperty() paid: number;
+  @ApiProperty() waived: number;
+  @ApiProperty({ description: 'Participation forms received' }) forms: number;
+  @ApiProperty({ description: 'Authors whose fee is Paid or Waived' })
+  settled: number;
+  @ApiProperty({ description: 'Authors the search and filters keep' })
+  matching: number;
+  @ApiProperty({ description: 'Paid fees with tax, by currency' })
+  received: { currency: string; total: number }[];
+  @ApiProperty({
+    description: 'The taxes already used on the fees of this conference',
+  })
+  taxes: { name: string; rate: number }[];
+}
+
+export class RegistrationRowsResponse {
+  @ApiProperty({ type: [RegistrationPaperResponse] })
+  papers: RegistrationPaperResponse[];
+  @ApiProperty({ description: 'Papers with an author the filters keep' })
+  total: number;
+  @ApiProperty({ type: RegistrationFacets }) facets: RegistrationFacets;
 }

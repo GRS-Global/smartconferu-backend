@@ -64,7 +64,8 @@ export class UpdateConferenceTemplateDto {
 
   @ApiPropertyOptional({
     maxLength: 200,
-    description: "A custom email's name (a platform email keeps its own).",
+    description:
+      "A custom email's name; for a platform email, the heading shown inside it (the conference's own wording; empty keeps the current one).",
   })
   @IsOptional()
   @Transform(trim)
@@ -103,6 +104,42 @@ export class TestTemplateDto {
   @IsString()
   @MaxLength(50000)
   body?: string;
+}
+
+/** Email Communication: how many people each audience holds (and how many in the chosen ones together). */
+export class EmailAudiencesQuery {
+  @ApiPropertyOptional({
+    description: 'Comma-separated audiences to count together (the total).',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.split(',').filter(Boolean) : value,
+  )
+  @IsArray()
+  @ArrayUnique()
+  @IsIn(AUDIENCES, { each: true })
+  audiences?: Audience[];
+}
+
+export class EmailAudiencesResponse {
+  @ApiProperty({
+    type: 'object',
+    additionalProperties: { type: 'number' },
+    description: 'People with an email address in each audience.',
+  })
+  counts: Record<string, number>;
+  @ApiProperty({
+    description: 'People in the asked audiences together, each counted once.',
+  })
+  total: number;
+}
+
+export class SentEmailGroupResponse {
+  @ApiProperty() subject: string;
+  @ApiProperty({ description: 'The minute it went out (ISO).' }) at: string;
+  @ApiProperty() people: number;
+  @ApiProperty() failed: number;
+  @ApiProperty() template: string;
 }
 
 export class SendCustomEmailDto {
@@ -165,6 +202,16 @@ export class AdminEmailLogQuery extends EmailLogQuery {
 
 // Responses ---------------------------------------------------------------------------------
 
+export class TemplateVersionResponse {
+  @ApiProperty({ example: 'screeningRevision__ai' }) key: string;
+  @ApiProperty({ example: 'AI content too high' }) label: string;
+  @ApiProperty({
+    example:
+      'Sent when only the AI-paraphrased content is over the conference’s limit.',
+  })
+  hint: string;
+}
+
 export class PlatformTemplateResponse {
   @ApiProperty() key: string;
   @ApiProperty({ nullable: true, type: String }) module: string | null;
@@ -175,6 +222,25 @@ export class PlatformTemplateResponse {
   @ApiProperty({ nullable: true, type: String }) recipients: string | null;
   @ApiProperty() subject: string;
   @ApiProperty() body: string;
+  @ApiProperty({
+    nullable: true,
+    type: [String],
+    description:
+      'The merge fields this email really fills, or null when it has not declared them (the editor then offers its general list).',
+  })
+  fields: string[] | null;
+  @ApiProperty({
+    type: [String],
+    description:
+      'Fields this email still fills although the editor no longer offers them (older texts may use them).',
+  })
+  alsoFilled: string[];
+  @ApiProperty({
+    type: () => [TemplateVersionResponse],
+    description:
+      'When the wording depends on the case: the versions of this email, each its own template (key "<email>__<id>"; the first is this one). The system sends the one that fits; the editor shows them as tabs. Empty for most emails.',
+  })
+  versions: TemplateVersionResponse[];
   @ApiProperty({ nullable: true, type: String, format: 'date-time' })
   updatedAt: string | null;
 }

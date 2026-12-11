@@ -424,7 +424,11 @@ every author pays on their own (below).
 - `standard` / `student`: a participant without a paper.
 
 Each record has name, email, affiliation, country, attendance, `registered` (yes/no, as the chair
-records it), the payment (`payment` `not_paid` | `paid` | `waived`, `amount`, `currency` (null: the
+records it), `registeredOn` (the day they registered: today when Registered is first turned on, the
+chair can change it, null while not registered; not in the future), the payment (`payment` `not_paid` | `paid` | `waived`, `amount` (the fee before tax), `taxes`
+(Paid only: up to 10, each `{ name, rate }` in percent, any name such as GST or VAT, each once, rate
+above 0 and up to 100; added on top of the fee; the response gives each with its `amount` and the
+`total` received), `currency` (null: the
 conference's), `method` (the form offers `online` | `offline`; `bank_transfer` | `card` | `cash` |
 `other` come from older records and imports), `paidOn`, `transactionRef`, `payerName`), the
 `signatureId` printed on its receipt (the conference's signature library; null: its default) and a
@@ -448,7 +452,8 @@ private note.
 **Registration settings** (`GET|PUT /conferences/{id}/registration-settings`, chairs;
 `registration_settings`, defaults until the first save): `organiserName` and `organiserLogoId` (a
 picture of the conference's certificate picture library; both null: no organiser block),
-`participationFormOpen`, and `activeDesignId` (read only: the receipt design in use).
+`participationFormOpen`, `taxRegistrationNo` (GSTIN, VAT no.…; printed only on receipts that include tax;
+left out of a save: kept) and `activeDesignId` (read only: the receipt design in use).
 
 **Receipt designs** (`receipt_designs`, chairs): made in the web app's design studio (the one certificates
 use); `design` is the studio's JSON document (paper and orientation, A5 landscape by default; elements whose
@@ -467,15 +472,17 @@ registration-summary, academic, soft; no products or quantities).
 
 **Receipts** are drawn by the web app with the design in use from
 `GET …/participants/{participantId}/receipt-data` (chairs) or
-`GET /submissions/{id}/participants/{participantId}/receipt-data` (chairs, and that author): number,
-date (the payment date), amount, currency, `amountInWords` ("Two Hundred And Sixty"; lakh and crore
+`GET /submissions/{id}/participants/{participantId}/receipt-data` (chairs, and that author): number
+(`receiptNo`, and `receiptNumber` as printed: at least 4 digits, `0001`), date (the payment date),
+`amount` (what was received: the fee plus its taxes), `fee`, `taxes` (each with its amount; empty: no
+tax, and the receipt shows no tax section), `taxTotal`, `taxRegistrationNo` (only with taxes), currency, `amountInWords` (of the amount received) ("Two Hundred And Sixty"; lakh and crore
 for INR), method label, reference, the name printed (the participation form's receipt name, else the
 payer, else the person), paper id and title, the conference (title, acronym, dates, venue, logo
 path), the organiser, the signature, the registration category and attendance, and the design in use. Only a
 Paid fee with a number has one (404 otherwise).
 
 - **Send** (`POST /conferences/{id}/receipts/send` `{ participantIds }`, at most 500): one email per
-  receipt ("Your payment receipt: APME 2026 receipt no. 12") with a link to `<APP_URL>/receipt/<token>`;
+  receipt ("Your payment receipt: APME 2026 receipt 0012") with a link to `<APP_URL>/receipt/<token>`;
   the random `receiptToken` is made on the first send and kept. The web app reads it with the public
   `GET /receipts/{token}`. Fees that aren't Paid are listed in `notSent` with the reason.
 
@@ -498,8 +505,9 @@ the sheet and sends `{ kind, rows, apply }`. `rows` holds cell text keyed by col
 request bodies may be up to 3 MB).
 
 - Columns: `category`, `paperId` (authors: `ICX-12`, `12` or `#12`), `name`, `email`,
-  `affiliation`, `country`, `attendance`, `registered` (Yes / No), `payment`, `amount`, `currency`,
-  `method`, `paidOn`, `transactionRef`, `payerName`, `note`. Matched by email, and by paper for
+  `affiliation`, `country`, `attendance`, `registered` (Yes / No), `registeredOn`, `payment`, `amount` (the fee before tax), `currency`,
+  `taxes` (`GST 18%; VAT 5%`; empty or "No tax": none; a sheet without the column keeps the taxes
+  recorded), `method`, `paidOn`, `transactionRef`, `payerName`, `note`. Matched by email, and by paper for
   authors. `kind: "papers"` is the same with Author as the category when the sheet has none; an
   author's name comes from the author list when the sheet has none.
 - Everyday words are accepted ("Not paid", "UPI", "Offline", "Digital", "Co-author"…), dates as
@@ -514,6 +522,8 @@ request bodies may be up to 3 MB).
 **Activity Logs**: attendance, record changes (with amount and method), attached files, imports,
 receipts sent, registration settings and participation forms (module "Registration" or
 "Participants"; changes from an import say so).
+
+**Migration 0042** added `registered_on` (filled in for people already registered: their payment date, else the day the record was made), `taxes` (none for existing payments) and the settings' `tax_registration_no`.
 
 **Migration 0033** moved each paper-level payment to one of its authors (the presenter, else the
 corresponding author, else the first with an email), turned co-author participants into author
@@ -539,19 +549,47 @@ records, numbered every paid fee in payment order and dropped the payment column
 - Paging uses `keyset()` (core/http/pagination.ts): times are compared to the millisecond, so
   rows saved in one transaction are never skipped at a page edge.
 
+### System update notice and "System is updating" (modules/system-notice)
+
+- **During a deploy (automatic):** when the server stops (every deploy, also a manual redeploy
+  or restart), every open stream gets `expired` with `reason: "shutdown"` before it closes. The
+  web app then asks `GET /health`; only if the server still doesn't answer a few seconds later
+  does it show its "System is updating" screen (a quick restart shows nothing), and it keeps
+  asking every few seconds until the new server answers. Nothing to configure: it needs only the
+  graceful shutdown that `enableShutdownHooks()` already gives (the container's `exec node`
+  gets the SIGTERM).
+- **During a deploy (switched on by an admin):** `PUT /admin/system-notice/updating-screen`
+  `{ minutes: 15 | 30 | 60 }` shows the "System is updating" screen on every screen until
+  `DELETE /admin/system-notice/updating-screen` (then every screen offers "We're back" and a
+  refresh), or until the time runs out. It covers the whole build, of the backend or the website.
+  Switching it on again while it is on keeps `since` (the same update) and sets a new `until`.
+  Stored on the same row (`updating_since`, `updating_until`, migration 0049); audited as
+  `system_notice.updating_on` / `.updating_off`.
+- **Before an update (manual):** a Super Admin writes a message in the console. `PUT
+/admin/system-notice` `{ message (≤300), tone: info | warning | urgent, hideAt? }` shows it, `DELETE`
+  turns it off, `GET` gives the last message (shown or not). It is one row in `system_notice`
+  (migration 0048). Each change is audited (`system_notice.shown` / `.hidden`) and, once
+  committed, `LiveEventsService.broadcast()` sends `system-notice` ({ notice, updating }) to every open
+  stream, on every instance (`NOTIFY` with `all`).
+- `GET /system-notice` (public, so sign-in pages show it too) gives `{ notice, updating }`:
+  `notice` is null when it is off or its `hideAt` has passed, `updating` (`{ since, until }`) is
+  null unless the updating screen is on. The live `system-notice` event carries the same. A new `updatedAt` is a new
+  message: the app shows it again to people who hid the last one.
+
 ## Super Admin console (modules/admin, modules/master-data)
 
 Every `/admin/…` route needs a super admin in a two-step-verified session (`@SuperAdminOnly()`).
 
-| Area                  | Endpoints                                                                                                                                                                                                                      |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Dashboard             | `GET /admin/stats`, `GET /admin/stats/activity?year=` (monthly chart), `GET /admin/activity` (`?action=`, `?actorId=`, `?entityId=`, `?from=`, `?to=`, `?q=`, `?before=`)                                                      |
-| Conferences, requests | `GET /admin/conferences` (+ `papers`, `licenseExpiry`, `onTrial`, `suspended`), `POST /admin/conferences/:id/decision`, `…/ask-info`, `…/license` ⚑, `…/suspend` ⚑, `…/reactivate` ⚑, `…/undelete`, `…/papers`                 |
-| Deletion requests     | `GET /admin/deletion-requests`, `POST /admin/deletion-requests/:id/decision`                                                                                                                                                   |
-| Queue work            | `GET /admin/queues/:queue` (claims + notes), `PUT/DELETE …/:itemId/claim`, `POST …/:itemId/notes`; queues `requests`, `deletions`, `licenses`, `cfps`                                                                          |
-| Users                 | `GET /admin/users`, `GET /admin/users/:id` (conferences, recent activity), `POST …/suspend`, `POST …/reactivate`, `GET …/sessions`, `DELETE …/sessions/:sessionId`, `POST …/reset-mfa` ⚑, `POST …/merge` ⚑, `POST …/view-as` ⚑ |
-| Master data           | `/admin/master-data/societies`, `…/institutions` (+ `/:id/merge`), `…/research-areas`                                                                                                                                          |
-| Email templates       | `/admin/email-templates` (see below)                                                                                                                                                                                           |
+| Area                  | Endpoints                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dashboard             | `GET /admin/dashboard?days=` (default 30: users, papers, reviews with on-time share, emails, fees by currency with taxes, AI use; each trend against the period before), `GET /admin/stats`, `GET /admin/stats/activity?year=` (monthly chart), `GET /admin/activity` (`?action=`, `?actorId=`, `?entityId=`, `?from=`, `?to=`, `?q=`, `?before=`)                                                                                                                                                                                                                                                                                |
+| Conferences, requests | `GET /admin/conferences` (+ `papers`, `licenseExpiry`, `onTrial`, `suspended`, and `figures`: accepted, withdrawn, reviews done / total / overdue, registrations, fees by currency with taxes, chairs), `POST /admin/conferences/:id/decision`, `…/ask-info`, `…/license` ⚑, `…/suspend` ⚑, `…/reactivate` ⚑, `…/undelete`, `…/papers`                                                                                                                                                                                                                                                                                            |
+| Deletion requests     | `GET /admin/deletion-requests`, `POST /admin/deletion-requests/:id/decision`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Queue work            | `GET /admin/queues/:queue` (claims + notes), `PUT/DELETE …/:itemId/claim`, `POST …/:itemId/notes`; queues `requests`, `deletions`, `licenses`, `cfps`                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Users                 | `GET /admin/users` (`?role=` chair, reviewer, author or super_admin; `?state=` active, unverified or suspended; `?joinedDays=`; each row has `work`: chairs, papers, accepted, reviews, overdue), `GET /admin/users/summary` (the counts above the list), `GET /admin/users/:id` (conferences, recent activity), `POST …/suspend`, `POST …/reactivate`, `GET …/sessions`, `DELETE …/sessions/:sessionId`, `POST …/reset-mfa` ⚑, `POST …/merge` ⚑, `POST …/view-as` ⚑                                                                                                                                                              |
+| Admins                | `GET /admin/admins` (admins and open invitations; `canManage` for a main admin), main admin only: `POST /admin/admins` (an existing user by email, or a new person with a name; emails a 7-day link), `POST /admin/admins/invites/:id/resend`, `DELETE /admin/admins/invites/:id`, `DELETE /admin/admins/:userId` (not yourself, not a main admin; ends their sessions). Public: `GET /admin-invite?token=`, `POST /admin-invite/accept` (a new person chooses a password, which confirms the email). Users made admin keep the user app; new admins are console-only (`/me` `adminOnly`). Admins are left out of `/admin/users`. |
+| Master data           | `/admin/master-data/societies`, `…/institutions` (+ `/:id/merge`), `…/research-areas`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Email templates       | `/admin/email-templates` (see below)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 - **⚑ Step-up ("Confirm it's you"):** these need a fresh second-factor code in this session within
   the last 10 minutes (`@StepUp()`); otherwise 403 `AUTH_STEP_UP_REQUIRED`. `POST /auth/step-up/code`
@@ -582,6 +620,26 @@ Every `/admin/…` route needs a super admin in a two-step-verified session (`@S
   every conference using it (conferences store the names as text). Every change is audited.
   The AI's own copy of the taxonomy (`modules/ai/website/research-areas.ts`) is not yet read from
   the table.
+- **New names members typed** (`/admin/profile-requests`, Profile Verification): approve into the
+  list, link to an entry already listed, or reject with a reason. Institutions have a city and a
+  website too (migration 0047). One place arrives under many spellings ("GTU", "GTU Ahmedabad",
+  "Gujarat Technological University, Gujarat"), so for waiting institutions the list adds:
+  - `cluster`: spellings that look like the same place share it (`institution-match.ts`: plain
+    rules on acronyms, initials plus a place, and first words; no AI);
+  - `onList`: an active entry that looks like the same place (by name, other names or the rules);
+  - `lookup`: the saved AI answer, if one was run.
+- **Look it up with AI:** `POST /admin/profile-requests/{id}/lookup` (`alsoIds` = the other
+  spellings ticked, `refresh`) has Claude (Opus, with the server-side web search tool, at most 5 searches) find the official
+  name, city, country, website and other names; it answers through a strict `record_institution`
+  tool, and the pages it read come back as sources. The answer is kept in `institution_lookups`
+  (by the typed name), so opening the request again costs nothing. Approve and reject take
+  `alsoIds` to handle several spellings at once; on approve every spelling, plus the `aliases`
+  the admin keeps, becomes another name of the entry, so a member searching any of them finds it
+  ("Same as one on the list" adds them to the listed entry and fills only its empty city, country
+  and website). Each member is told about the spelling they typed.
+- **Suggest with AI** on an institution of the list: `POST /admin/master-data/institutions/suggest`
+  (`name`, `refresh`) runs the same lookup for any name and returns the other names, place and
+  website it found (saved the same way); the admin adds what they want.
 
 ## Email templates and Email Logs (modules/communications)
 
@@ -594,12 +652,39 @@ Every `/admin/…` route needs a super admin in a two-step-verified session (`@S
   person once, with their name and paper filled in (at most 2000 people).
 - Super admins: `/admin/email-templates` (change a default: copies nobody changed follow it;
   `…/test` sends one with example values) and `/admin/email-log`.
+- **Versions:** an email whose wording depends on the case has versions (`TEMPLATE_VERSIONS` in
+  `core/email/template-fields.ts`), each an ordinary template of its own (key `<email>__<id>`; the
+  email's own key is the first). The sender passes `version` and EmailQueueService takes the words
+  from that version (the conference's copy, else the default) while the On/Off switch, label and
+  Email Logs key stay the email's. Templates list them as `versions` on the email; the editor shows
+  tabs. The four Plagiarism Check revision emails (first, reminder, last day, last chance) have
+  "Similarity too high" (own key), "AI content too high" (`__ai`), "Both too high" (`__both`) and
+  "Other reason" (`__other`), picked by `plagiarismVersion` from the report against the
+  conference's limits. Their merge fields are data: `similarity_percent`, `similarity_limit`,
+  `ai_percent`, `ai_limit`, `contact_email` (the conference's, else "your submission page:
+  <link>"). Default texts: `core/email/default-templates.ts` (migration 0040; the spec checks they
+  send the same emails as the sentences the code used to write, still filled for edited copies).
+- **Initial Check correction emails** (`screening/correction-notice.ts`): the checks are those of the
+  Initial Check table (PDF editable, English, Scope when the conference checks it, Paper layout, Page
+  count), on the table's values (the chair's, else the version file's automatic check, else the
+  defaults). The first email has versions "Several problems" (own key, `{{problem_list}}`), "PDF not
+  editable" (`__editable`), "Not in English" (`__english`), "Out of scope" (`__scope`), "Wrong layout"
+  (`__layout`), "Page count" (`__pages`) and "Other reason" (`__other`): one failed check → its version,
+  more → "Several problems", none → "Other reason"; the chair can pick another and the pick is saved
+  (`correction.emailVersion`). The reminder and last chance are one email each with the checklist.
+  Data fields: `problem_list` (HTML list of what failed), `chair_note` (the chair's reasons and note
+  as a paragraph, empty when none), `page_count`, `page_min`, `page_max`, `paper_layout`,
+  `required_layout`. Migration 0041. A version name another email doesn't have answers 400.
+- **Names:** every email's `{{first_name}}` / `{{full_name}}` are set when it is queued: for an
+  account, its profile's first and full name; for someone without one (a co-author who hasn't
+  registered), the full name as written on the paper for both — no guessed first word.
 
 ## AI (modules/ai)
 
 Claude through the official SDK (`ANTHROPIC_API_KEY`), Voyage AI embeddings for paper chat
 (`VOYAGE_API_KEY`). Without keys the routes answer 503 `NOT_READY`; a provider failure is 502
-`AI_FAILED`, a declined request 422. Every call writes an `ai_usage` row with its cost.
+`AI_FAILED`, a declined request 422. Every call writes an `ai_usage` row with its cost (web
+searches add $0.01 each).
 
 - `POST /ai/paper-metadata` (Smart Fill), `/ai/screening` (the initial check's AI part, from the
   app's digest of the PDF), `/ai/topics`, `/ai/review-enhance` (three wordings of the reviewer's

@@ -1,4 +1,5 @@
 import {
+  paperIdFormatOf,
   portalClosedReason,
   reviewLimitsOf,
   reviewPolicyOf,
@@ -19,7 +20,6 @@ describe('conference policy', () => {
     });
     expect(reviewPolicyOf(undefined)).toMatchObject({
       abstractFirst: true,
-      unassignedAccess: false,
       shareResults: true,
       hiddenFields: [],
       sameReviewersForRevision: false,
@@ -42,7 +42,6 @@ describe('conference policy', () => {
         typesOn: false,
       },
       reviewPolicy: {
-        unassignedAccess: true,
         shareResults: false,
         hiddenFields: ['f-confidence', 7],
       },
@@ -58,7 +57,6 @@ describe('conference policy', () => {
       typesOn: false,
     });
     expect(reviewPolicyOf(settings)).toMatchObject({
-      unassignedAccess: true,
       shareResults: false,
       hiddenFields: ['f-confidence'],
     });
@@ -79,5 +77,19 @@ describe('conference policy', () => {
     expect(
       portalClosedReason({ accepting: true, opensAt: '2027-01-15' }, now),
     ).toBeNull();
+  });
+
+  it('writes paper ids as numeric unless the chair picked prefixed', () => {
+    expect(paperIdFormatOf({})).toBe('numeric');
+    expect(paperIdFormatOf(null)).toBe('numeric');
+    expect(paperIdFormatOf({ submissionPolicy: { idFormat: 'numeric' } })).toBe(
+      'numeric',
+    );
+    expect(
+      paperIdFormatOf({ submissionPolicy: { idFormat: 'prefixed' } }),
+    ).toBe('prefixed');
+    expect(paperIdFormatOf({ submissionPolicy: { idFormat: 'junk' } })).toBe(
+      'numeric',
+    );
   });
 });

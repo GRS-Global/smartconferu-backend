@@ -82,6 +82,7 @@ export async function createTestApp(
     API_URL,
     // A developer's .env may hold the testing switch that stops emails to authors / reviewers; the tests send to everyone.
     EMAIL_ONLY_TO_ROLES: '',
+    EMAIL_AUTHOR_ONLY_TEMPLATES: '',
     // The approval flow is the default under test; the auto-approve default is tested on its own.
     CFP_AUTO_APPROVE: 'false',
     ALLOW_PAST_CONFERENCE_DATES: 'false',
@@ -199,7 +200,7 @@ export async function createTestApp(
     },
     async reset() {
       await db.exec(
-        'delete from email_log; delete from admin_notes; delete from admin_claims; delete from conferences; delete from users; delete from audit_log; delete from auth_tokens;',
+        'delete from email_log; delete from admin_invites; delete from admin_notes; delete from admin_claims; delete from system_notice; delete from conferences; delete from users; delete from audit_log; delete from auth_tokens;',
       );
       transport.outbox.length = 0;
     },

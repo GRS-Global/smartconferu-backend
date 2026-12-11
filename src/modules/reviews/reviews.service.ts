@@ -44,6 +44,8 @@ import type {
   AssignmentResponse,
   AssignReviewersDto,
   MyAssignmentResponse,
+  MyReviewPageResponse,
+  MyReviewRowsQuery,
   PaperReviewsResponse,
   RespondToAssignmentDto,
   ReviewFieldsDto,
@@ -53,6 +55,13 @@ import type {
   SaveReviewResponse,
 } from './dto/review.dto.js';
 import { ReviewEmailsService } from './review-emails.service.js';
+import {
+  entryOf,
+  facetsOf,
+  ordered as orderedReviews,
+  passes,
+  type ReviewContext,
+} from './my-review-rows.js';
 import { ReviewRoundsRepository } from './review-rounds.repository.js';
 import {
   summarize,
@@ -186,11 +195,14 @@ export class ReviewsService {
         view: 'author',
         assignments: [],
         pending: [],
-        authorReviews: (await this.sharesResults(executor, access))
-          ? toAuthorReviews(
-              await this.reviews.submittedReviews(executor, submissionId),
-            )
-          : [],
+        // Only once the decision was sent to the authors: a shared review must not tell them the outcome before that.
+        authorReviews:
+          access.notifiedOutcome !== null &&
+          (await this.sharesResults(executor, access))
+            ? toAuthorReviews(
+                await this.reviews.submittedReviews(executor, submissionId),
+              )
+            : [],
         summary: null,
       };
     }
@@ -214,6 +226,7 @@ export class ReviewsService {
   async reviewBoard(
     user: AuthUser,
     conferenceId: string,
+    onlyPaperIds?: string[],
   ): Promise<ReviewBoardResponse> {
     const db = this.database.db;
     const access = await this.access.requireConference(user, conferenceId, db);
@@ -222,11 +235,14 @@ export class ReviewsService {
         'Only a chair of this conference can see its review board.',
       );
     }
-    const [ids, assignments, pending] = await Promise.all([
+    const [allIds, assignments, pending] = await Promise.all([
       this.reviews.submittedPaperIds(db, conferenceId),
-      this.reviews.assignmentsOfConference(db, conferenceId),
-      this.reviews.pendingOfConference(db, conferenceId),
+      this.reviews.assignmentsOfConference(db, conferenceId, onlyPaperIds),
+      this.reviews.pendingOfConference(db, conferenceId, onlyPaperIds),
     ]);
+    const ids = onlyPaperIds
+      ? allIds.filter((id) => onlyPaperIds.includes(id))
+      : allIds;
     const [states, finished] = await Promise.all([
       this.rounds.stateOf(db, ids),
       this.rounds.roundsOf(db, ids),
@@ -257,6 +273,15 @@ export class ReviewsService {
   ): Promise<MyAssignmentResponse[]> {
     const db = this.database.db;
     const rows = await this.reviews.myAssignments(db, user.id, conferenceId);
+    return this.presentMyAssignments(user, rows);
+  }
+
+  /** The papers of some of the reviewer's assignments in full (the rows are what `myAssignments` of the repository returned). */
+  private async presentMyAssignments(
+    user: AuthUser,
+    rows: Awaited<ReturnType<ReviewsRepository['myAssignments']>>,
+  ): Promise<MyAssignmentResponse[]> {
+    const db = this.database.db;
     const bundles = new Map(
       (
         await this.reviews.assignmentsOf(db, {
@@ -301,6 +326,96 @@ export class ReviewsService {
       );
     }
     return result;
+  }
+
+  /**
+   * The reviewer's list in one conference, one page at a time: the filters, counts and sorts run over a slim
+   * index of all their assignments there, and only the rows of the page (and the "next" paper) are read in full.
+   */
+  async myAssignmentPage(
+    user: AuthUser,
+    conferenceId: string,
+    query: MyReviewRowsQuery,
+  ): Promise<MyReviewPageResponse> {
+    const db = this.database.db;
+    const [conference] = await db
+      .select({
+        startDate: conferences.startDate,
+        endDate: conferences.endDate,
+        reviewDeadline: conferences.reviewDeadline,
+      })
+      .from(conferences)
+      .where(eq(conferences.id, conferenceId));
+    if (!conference) throw AppException.notFound('That conference');
+    const today = new Date().toISOString().slice(0, 10);
+    const shift = (iso: string, days: number) => {
+      const d = new Date(`${iso}T00:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + days);
+      return d.toISOString().slice(0, 10);
+    };
+    const start = conference.startDate?.slice(0, 10) ?? '';
+    const ctx: ReviewContext = {
+      // A conference without an end date is not over.
+      finished: (conference.endDate?.slice(0, 10) || '9999-12-31') < today,
+      fallbackDue:
+        conference.reviewDeadline?.toISOString().slice(0, 10) ||
+        (start ? shift(start, -45) : ''),
+      today,
+    };
+    const index = await this.reviews.myReviewIndex(db, user.id, conferenceId);
+    const declined = index.filter((r) => r.assignmentStatus === 'declined');
+    const entries = index
+      .filter((r) => r.assignmentStatus !== 'declined')
+      .map((r) =>
+        entryOf(
+          {
+            assignmentId: r.assignmentId,
+            assignmentStatus: r.assignmentStatus,
+            dueAt: r.dueAt,
+            reviewStatus: r.reviewStatus,
+            score: r.score,
+            paperNo: r.paperNo,
+            label: paperId(r.acronym, r.paperNo),
+            title: r.title,
+            keywords: r.keywords,
+            track: r.track,
+            presentationType: r.presentationType,
+            withdrawn: r.submissionStatus === 'withdrawn',
+          },
+          ctx,
+        ),
+      );
+    const sort = query.sort ?? 'status';
+    const matching = orderedReviews(
+      entries.filter((e) => passes(e, query)),
+      sort,
+      query.dir,
+    );
+    const offset = query.offset ?? 0;
+    const pageEntries = matching.slice(offset, offset + (query.limit ?? 50));
+    const nextEntry = orderedReviews(
+      entries.filter(
+        (e) => !e.pending && ['overdue', 'draft', 'todo'].includes(e.key),
+      ),
+      'statusdue',
+    )[0];
+    const ids = [
+      ...pageEntries.map((e) => e.row.assignmentId),
+      ...(nextEntry ? [nextEntry.row.assignmentId] : []),
+    ];
+    const full = await this.presentMyAssignments(
+      user,
+      ids.length
+        ? await this.reviews.myAssignments(db, user.id, conferenceId, ids)
+        : [],
+    );
+    const byId = new Map(full.map((a) => [a.id, a]));
+    return {
+      rows: pageEntries.flatMap((e) => byId.get(e.row.assignmentId) ?? []),
+      total: matching.length,
+      facets: facetsOf(entries, declined.length, ctx),
+      next: nextEntry ? (byId.get(nextEntry.row.assignmentId) ?? null) : null,
+    };
   }
 
   /** One assignment: its reviewer, or a chair of the conference. 404 for anyone else. */

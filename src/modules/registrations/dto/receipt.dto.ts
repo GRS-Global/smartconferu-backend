@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -18,6 +18,7 @@ import {
 } from 'class-validator';
 import {
   ATTENDANCE_MODES,
+  TaxLineResponse,
   type AttendanceMode,
 } from '../../submissions/dto/submission.dto.js';
 import {
@@ -66,6 +67,19 @@ export class SaveRegistrationSettingsDto {
   })
   @IsBoolean()
   participationFormOpen: boolean;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    type: String,
+    maxLength: 60,
+    description:
+      "The organiser's tax registration number (GSTIN, VAT no.…), printed only on receipts that include tax. Left out: kept as it is; null: none.",
+  })
+  @IsOptional()
+  @Transform(trimToNull)
+  @IsString()
+  @MaxLength(60)
+  taxRegistrationNo?: string | null;
 }
 
 export class RegistrationSettingsResponse {
@@ -81,6 +95,12 @@ export class RegistrationSettingsResponse {
   })
   activeDesignId: string | null;
   @ApiProperty() participationFormOpen: boolean;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    description: 'Printed only on receipts that include tax.',
+  })
+  taxRegistrationNo: string | null;
   @ApiProperty({
     nullable: true,
     type: String,
@@ -164,13 +184,46 @@ export class ReceiptDataResponse {
   attendance: 'physical' | 'virtual' | null;
   @ApiProperty({ example: 1597 }) receiptNo: number;
   @ApiProperty({
+    example: '1597',
+    description: 'The number as printed: at least 4 digits (7 → "0007").',
+  })
+  receiptNumber: string;
+  @ApiProperty({
     example: '2026-11-18',
     description: 'The payment date (the day it was recorded when none).',
   })
   date: string;
-  @ApiProperty({ example: 260 }) amount: number;
+  @ApiProperty({
+    example: 306.8,
+    description: 'What was received: the fee plus its taxes.',
+  })
+  amount: number;
+  @ApiProperty({ example: 260, description: 'The fee before tax.' })
+  fee: number;
+  @ApiProperty({
+    type: [TaxLineResponse],
+    description:
+      'Each tax on the fee; empty: no tax (the receipt shows no tax section).',
+  })
+  taxes: TaxLineResponse[];
+  @ApiProperty({
+    example: 46.8,
+    description: 'All the taxes together (0: none).',
+  })
+  taxTotal: number;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    description:
+      "The organiser's tax registration number, only when the receipt includes tax.",
+  })
+  taxRegistrationNo: string | null;
   @ApiProperty({ example: 'USD' }) currency: string;
-  @ApiProperty({ example: 'Two Hundred And Sixty' }) amountInWords: string;
+  @ApiProperty({
+    example: 'Three Hundred And Six And Eighty Cents',
+    description: 'The amount received in words.',
+  })
+  amountInWords: string;
   @ApiProperty({ enum: PAYMENT_METHODS, nullable: true, type: String })
   method: PaymentMethod | null;
   @ApiProperty({ example: 'Online Payment', nullable: true, type: String })

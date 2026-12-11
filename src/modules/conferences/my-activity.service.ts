@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { submittedAsAuthor } from '../../core/rbac/authorship.js';
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, lt, or, sql } from 'drizzle-orm';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
 import {
@@ -15,7 +15,10 @@ import {
 import { EmailRecipientsService } from '../../core/email/email-recipients.service.js';
 import { AccessService } from '../../core/rbac/access.service.js';
 import { paperId } from '../submissions/submission.mapper.js';
-import type { ActivityEntryResponse } from './dto/activity.dto.js';
+import type {
+  ActivityEntryResponse,
+  ActivityPageResponse,
+} from './dto/activity.dto.js';
 
 type Data = Record<string, unknown>;
 interface Shown {
@@ -130,6 +133,11 @@ const AUTHOR: Record<string, (d: Data, paper: string) => Shown> = {
     action: 'Changed',
     description: `${p} was withdrawn.`,
   }),
+  'submission.restored': (_d, p) => ({
+    module: 'Submissions',
+    action: 'Changed',
+    description: `${p} was brought back after it was withdrawn.`,
+  }),
   'submission.fix_requested': (d, p) => ({
     module: 'Submissions',
     action: 'Sent',
@@ -163,7 +171,8 @@ export class MyActivityService {
     conferenceId: string,
     role: 'author' | 'reviewer',
     limit: number,
-  ): Promise<ActivityEntryResponse[]> {
+    before?: string,
+  ): Promise<ActivityPageResponse> {
     return this.database.transaction(async (tx) => {
       await this.access.requireConference(user, conferenceId, tx);
       const [conference] = await tx
@@ -184,7 +193,7 @@ export class MyActivityService {
       );
       const paperIds = papers.map((p) => p.id);
       if (paperIds.length === 0) {
-        return [];
+        return { entries: [], nextBefore: null };
       }
 
       // The papers this person is concerned with, and the ids that tie an audit row to them. A
@@ -234,7 +243,7 @@ export class MyActivityService {
           ? mineAsAuthor
           : new Set(myAssignments.map((a) => a.submissionId));
       if (mySubmissions.size === 0) {
-        return [];
+        return { entries: [], nextBefore: null };
       }
 
       const table = role === 'author' ? AUTHOR : REVIEWER;
@@ -261,9 +270,10 @@ export class MyActivityService {
                 eq(auditLog.action, 'submission.track_changed'),
               ),
             ),
+            before ? lt(auditLog.id, Number(before)) : undefined,
           ),
         )
-        .orderBy(desc(auditLog.occurredAt), desc(auditLog.id))
+        .orderBy(desc(auditLog.id))
         .limit(limit * 3);
 
       const chairs = new Set(
@@ -281,7 +291,10 @@ export class MyActivityService {
       );
 
       const kept: { r: (typeof rows)[number]; sid: string }[] = [];
+      // The audit rows read so far: the next page starts after the last one looked at.
+      let lastSeen: (typeof rows)[number] | undefined;
       for (const r of rows) {
+        lastSeen = r;
         const d = r.data as Data;
         let sid: string | null = null;
         if (r.entityType === 'conference') {
@@ -318,11 +331,16 @@ export class MyActivityService {
         }
       }
 
+      // More may follow when the page filled up, or when this batch of audit rows was full (some of them were not mine).
+      const nextBefore =
+        lastSeen && (kept.length >= limit || rows.length === limit * 3)
+          ? String(lastSeen.id)
+          : null;
       const people = await this.recipients.people(
         tx,
         kept.flatMap(({ r }) => (r.actorId ? [r.actorId] : [])),
       );
-      return kept.map(({ r, sid }): ActivityEntryResponse => {
+      const entries = kept.map(({ r, sid }): ActivityEntryResponse => {
         const shown = table[r.action](
           r.data as Data,
           label.get(sid) ?? 'a paper',
@@ -348,6 +366,7 @@ export class MyActivityService {
           newValue: shown.newValue ?? null,
         };
       });
+      return { entries, nextBefore };
     });
   }
 }

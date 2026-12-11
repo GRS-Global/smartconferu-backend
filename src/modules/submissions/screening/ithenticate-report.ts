@@ -84,3 +84,17 @@ export function readReportText(text: string): ReportReading {
 export async function readReportPdf(bytes: Uint8Array): Promise<ReportReading> {
   return readReportText(await pdfToText(bytes, PAGES));
 }
+
+/** Under this many characters (spaces left out) in the first pages, a report counts as blank: a real one has hundreds. */
+const BLANK_BELOW = 10;
+
+/** What a report PDF holds: its reading, and whether it is blank (no text at all, e.g. an empty page or a scanned picture). Throws when the PDF cannot be opened. */
+export async function inspectReportPdf(
+  bytes: Uint8Array,
+): Promise<{ reading: ReportReading; blank: boolean }> {
+  const text = await pdfToText(bytes, PAGES);
+  return {
+    reading: readReportText(text),
+    blank: text.replace(/\s+/g, '').length < BLANK_BELOW,
+  };
+}

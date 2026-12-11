@@ -26,6 +26,7 @@ export type ProfileRow = typeof profiles.$inferSelect & {
   email: string | null;
   emailVerifiedAt: Date | null;
   isSuperAdmin: boolean;
+  adminOnly: boolean;
   termsAcceptedAt: Date | null;
   termsVersion: string | null;
   /** False for accounts created through Google, Microsoft or ORCID that never set a password. */
@@ -57,6 +58,7 @@ export class UsersRepository {
         email: users.email,
         emailVerifiedAt: users.emailVerifiedAt,
         isSuperAdmin: users.isSuperAdmin,
+        adminOnly: users.adminOnly,
         termsAcceptedAt: users.termsAcceptedAt,
         termsVersion: users.termsVersion,
         hasPassword: sql<boolean>`${users.passwordHash} is not null`,
@@ -64,6 +66,38 @@ export class UsersRepository {
       .from(profiles)
       .innerJoin(users, eq(users.id, profiles.id))
       .where(eq(profiles.id, userId));
+    return row;
+  }
+
+  /**
+   * The oldest member with Public profile switched on whose address (first-last name, letters and digits only) is `slug`.
+   * Super Admin console accounts are never public.
+   */
+  async findPublicBySlug(tx: Executor, slug: string) {
+    const [row] = await tx
+      .select({
+        firstName: profiles.firstName,
+        lastName: profiles.lastName,
+        designation: profiles.designation,
+        affiliation: profiles.affiliation,
+        country: profiles.country,
+        orcidId: profiles.orcidId,
+        photoPath: profiles.photoPath,
+        createdAt: profiles.createdAt,
+        data: profileDetails.data,
+      })
+      .from(profiles)
+      .innerJoin(profileDetails, eq(profileDetails.userId, profiles.id))
+      .innerJoin(users, eq(users.id, profiles.id))
+      .where(
+        and(
+          eq(users.adminOnly, false),
+          sql`${profileDetails.data}->>'publicProfileEnabled' = 'true'`,
+          sql`regexp_replace(lower(coalesce(nullif(${profiles.firstName}, ''), 'your') || '-' || coalesce(nullif(${profiles.lastName}, ''), 'name')), '[^a-z0-9-]', '', 'g') = ${slug}`,
+        ),
+      )
+      .orderBy(asc(profiles.createdAt), asc(profiles.id))
+      .limit(1);
     return row;
   }
 
@@ -209,19 +243,27 @@ export class UsersRepository {
       .orderBy(asc(submissions.conferenceId), asc(submissions.paperNo));
   }
 
-  /** All papers of the given conferences (the ones the user chairs). */
-  async dashboardChairPapers(tx: Executor, conferenceIds: string[]) {
+  /** The papers of the given conferences (the ones the user chairs), counted per conference; drafts are not counted. */
+  async dashboardChairFigures(tx: Executor, conferenceIds: string[]) {
     if (conferenceIds.length === 0) return [];
+    const open = sql`${submissions.status} <> 'withdrawn'`;
     return tx
       .select({
-        submissionId: submissions.id,
         conferenceId: submissions.conferenceId,
-        status: submissions.status,
-        outcome: submissions.outcome,
+        received: sql<number>`count(*)::int`,
+        accepted: sql<number>`(count(*) filter (where ${open} and ${submissions.outcome} in ('accept', 'registered')))::int`,
+        rejected: sql<number>`(count(*) filter (where ${open} and ${submissions.outcome} = 'reject'))::int`,
+        withdrawn: sql<number>`(count(*) filter (where ${submissions.status} = 'withdrawn'))::int`,
+        registered: sql<number>`(count(*) filter (where ${open} and ${submissions.outcome} = 'registered'))::int`,
       })
       .from(submissions)
-      .where(inArray(submissions.conferenceId, conferenceIds))
-      .orderBy(asc(submissions.conferenceId), asc(submissions.paperNo));
+      .where(
+        and(
+          inArray(submissions.conferenceId, conferenceIds),
+          ne(submissions.status, 'draft'),
+        ),
+      )
+      .groupBy(submissions.conferenceId);
   }
 
   /** Papers assigned to the user as a reviewer, with whether their review is submitted. */

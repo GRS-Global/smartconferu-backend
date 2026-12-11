@@ -10,7 +10,9 @@ import type { DashboardResponse } from './dto/dashboard.response.js';
 import type { MeResponse, MyConferenceResponse } from './dto/me.response.js';
 import type { UpdateMeDto } from './dto/update-me.dto.js';
 import { ProfileRequestsService } from '../master-data/profile-requests.service.js';
+import type { PublicProfileResponse } from './dto/public-profile.response.js';
 import { guardProfileEmails } from './profile-emails.js';
+import { PUBLIC_SLUG, publicDetailsOf } from './public-profile.js';
 import { type ProfileUpdate, UsersRepository } from './users.repository.js';
 
 /** The signed-in user's own account. Every method only ever touches the caller's own rows. */
@@ -22,6 +24,20 @@ export class UsersService {
     private readonly profileRequests: ProfileRequestsService,
     private readonly storage: FileStorage,
   ) {}
+
+  /** A member's public profile by address; 404 when there is none or the member keeps it private. */
+  async getPublicProfile(slug: string): Promise<PublicProfileResponse> {
+    const row = PUBLIC_SLUG.test(slug)
+      ? await this.users.findPublicBySlug(this.database.db, slug)
+      : undefined;
+    if (!row) throw AppException.notFound('This public profile');
+    const { data, createdAt, ...profile } = row;
+    return {
+      ...profile,
+      createdAt: createdAt.toISOString(),
+      details: publicDetailsOf((data ?? {}) as Record<string, unknown>),
+    };
+  }
 
   getMe(user: AuthUser): Promise<MeResponse> {
     return this.loadMe(this.database.db, user.id);
@@ -117,10 +133,10 @@ export class UsersService {
           .map((m) => m.conferenceId),
       ),
     ];
-    const [authored, assignments, chairPapers] = await Promise.all([
+    const [authored, assignments, chairFigures] = await Promise.all([
       this.users.dashboardAuthorPapers(db, user.id),
       this.users.dashboardAssignments(db, user.id),
-      this.users.dashboardChairPapers(db, chairedIds),
+      this.users.dashboardChairFigures(db, chairedIds),
     ]);
 
     // Roles per conference: member roles count only while active; "author" comes from submissions,
@@ -149,7 +165,7 @@ export class UsersService {
         roles: [...(roles.get(c.conferenceId) ?? [])],
       })),
       authorPapers: authored.filter((p) => shown.has(p.conferenceId)),
-      chairPapers: chairPapers.filter((p) => shown.has(p.conferenceId)),
+      chairFigures: chairFigures.filter((p) => shown.has(p.conferenceId)),
       reviewerAssignments: assignments
         .filter((a) => shown.has(a.conferenceId))
         .map(({ reviewStatus, dueAt, ...a }) => ({
@@ -198,6 +214,7 @@ export class UsersService {
       orcidId: profile.orcidId,
       photoPath: profile.photoPath,
       isSuperAdmin: profile.isSuperAdmin,
+      adminOnly: profile.isSuperAdmin && profile.adminOnly,
       termsAcceptedAt: profile.termsAcceptedAt?.toISOString() ?? null,
       termsVersion: profile.termsVersion,
       details: details ?? {},
