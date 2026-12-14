@@ -267,8 +267,11 @@ export class CommunicationsService {
           : extra
             ? // A reason's label is its name (the choice the chair sees when sending).
               dto.label?.trim() || current?.label || 'New reason'
-            : // A platform email's label is the heading inside it: the chair can word it for this conference.
-              dto.label?.trim() || current?.label || base?.label || null,
+            : // A platform email's label is the heading inside it: the chair can word it for this conference
+              // (sent empty: back to the platform's heading; not sent: kept).
+              dto.label !== undefined
+              ? dto.label.trim() || base?.label || null
+              : current?.label || base?.label || null,
         isCustom: custom,
         updatedBy: user.id,
       };
@@ -578,6 +581,8 @@ export class CommunicationsService {
           const copy = copies.get(t.key);
           const subject = copy?.subject.trim() ? copy.subject : t.subject;
           const body = copy?.body.trim() ? copy.body : t.body;
+          // The heading inside the email: the conference's own wording, else the platform's (what the email is sent with).
+          const label = copy?.label?.trim() || t.label;
           const shown = toPlatform(t);
           if (CUSTOM_VERSION_EMAILS.includes(t.key)) {
             shown.canAddVersions = true;
@@ -593,11 +598,14 @@ export class CommunicationsService {
             ];
           }
           return Object.assign(shown, {
+            label,
             subject,
             body,
             updatedAt: (copy?.updatedAt ?? t.updatedAt).toISOString(),
             enabled: copy?.enabled ?? true,
-            customized: subject !== t.subject || body !== t.body,
+            customized:
+              subject !== t.subject || body !== t.body || label !== t.label,
+            defaultLabel: t.label,
             defaultSubject: t.subject,
             defaultBody: t.body,
           });

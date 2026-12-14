@@ -8,7 +8,6 @@ import {
 import type {
   TemplateEmail,
   OutgoingEmail,
-  WrittenEmail,
 } from '../../core/email/email-queue.service.js';
 import {
   EmailRecipientsService,
@@ -193,28 +192,33 @@ export class ReviewEmailsService {
     return emails;
   }
 
-  /** A reviewer asked for more time → the conference's chairs. */
+  /** A reviewer asked for more time → the conference's chairs (template reviewExtensionRequested). */
   extensionRequested(
     ctx: PaperContext,
     reviewer: Person,
     chairs: readonly Person[],
     ask: { date: string; reason: string | null; currentDue: string | null },
-  ): WrittenEmail[] {
+  ): TemplateEmail[] {
     const link = this.recipients.link(
       appPaths.chairPaper(ctx.conference.slug, this.pid(ctx), 'review'),
     );
     return chairs.map((chair) => ({
       ...this.base(ctx),
-      key: 'reviewExtensionRequested',
-      label: 'Reviewer asks for more time',
+      template: 'reviewExtensionRequested',
       recipientType: 'Chair',
       to: chair,
-      subject: `More time asked for ${this.pid(ctx)}`,
-      body:
-        `<p>Dear ${escapeHtml(firstName(chair.name, chair.email))},</p>` +
-        `<p>${escapeHtml(reviewer.name)} asks to move the review deadline of <b>${escapeHtml(ctx.submission.title)}</b> (${escapeHtml(this.pid(ctx))}) to <b>${escapeHtml(emailDate(ask.date))}</b>${ask.currentDue ? ` (now ${escapeHtml(emailDate(ask.currentDue))})` : ''}.</p>` +
-        (ask.reason ? `<p>“${multiline(ask.reason)}”</p>` : '') +
-        `<p>Approve or decline it on the paper's review page: <a href="${escapeHtml(link)}" style="color:#4F46E5">${escapeHtml(link)}</a></p>`,
+      values: {
+        first_name: firstName(chair.name, chair.email),
+        reviewer_name: reviewer.name,
+        paper_title: ctx.submission.title,
+        submission_id: String(ctx.submission.paperNo),
+        new_deadline: emailDate(ask.date),
+        current_deadline: ask.currentDue
+          ? emailDate(ask.currentDue)
+          : 'not set',
+        reason: ask.reason ? `<p>“${multiline(ask.reason)}”</p>` : '',
+        submission_link: link,
+      },
     }));
   }
 
@@ -298,16 +302,16 @@ export class ReviewEmailsService {
     }
     return {
       ...this.base(ctx),
-      key: 'reviewExtensionDeclined',
-      label: 'More time not approved',
+      template: 'reviewExtensionDeclined',
       recipientType: 'Reviewer',
       to: reviewer,
-      subject: `More time for ${this.pid(ctx)} was not approved`,
-      body:
-        `<p>Dear ${escapeHtml(firstName(reviewer.name, reviewer.email))},</p>` +
-        `<p>The chair could not move the deadline of your review of <b>${escapeHtml(ctx.submission.title)}</b> (${escapeHtml(this.pid(ctx))}); it stays as it was.</p>` +
-        (answer.note ? `<p>“${multiline(answer.note)}”</p>` : '') +
-        `<p><a href="${escapeHtml(this.reviewerLink(ctx))}" style="color:#4F46E5">${escapeHtml(this.reviewerLink(ctx))}</a></p>`,
+      values: {
+        first_name: firstName(reviewer.name, reviewer.email),
+        paper_title: ctx.submission.title,
+        submission_id: String(ctx.submission.paperNo),
+        chair_note: answer.note ? `<p>“${multiline(answer.note)}”</p>` : '',
+        review_link: this.reviewerLink(ctx),
+      },
     };
   }
 

@@ -7,7 +7,6 @@ import { AuditService } from '../../core/audit/audit.service.js';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
 import { EmailQueueService } from '../../core/email/email-queue.service.js';
-import { escapeHtml } from '../../core/email/email-render.js';
 import { EmailRecipientsService } from '../../core/email/email-recipients.service.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
@@ -286,18 +285,19 @@ export class SubmissionFilesService {
               tx,
               'revised_by_chair',
               [...people.values()].map((person) => ({
-                key: 'revisedByChair',
-                label: 'Revised paper added by the chair',
+                template: 'revisedByChair',
                 to: person,
                 recipientType: 'Author',
                 conference: info,
                 submissionId,
-                subject: `${pid}: the chair added your revised paper`,
-                body:
-                  `<p>Dear ${escapeHtml(person.name?.split(/\s+/)[0] || 'author')},</p>` +
-                  `<p>After the revision request, the conference chair uploaded <b>version ${version}</b> of your paper "${escapeHtml(submission.title)}" (${escapeHtml(pid)}) on your behalf.</p>` +
-                  `<p>It now goes through the initial check and plagiarism check again, and then back to the reviewers. Please open the paper and make sure it is the file you meant to send:</p>` +
-                  `<p>${escapeHtml(this.recipients.link(appPaths.authorPaper(info.slug, pid)))}</p>`,
+                values: {
+                  paper_title: submission.title,
+                  submission_id: String(submission.paperNo),
+                  version,
+                  submission_link: this.recipients.link(
+                    appPaths.authorPaper(info.slug, pid),
+                  ),
+                },
               })),
               { sentBy: user.id },
             );

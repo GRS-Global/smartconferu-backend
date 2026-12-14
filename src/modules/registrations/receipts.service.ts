@@ -7,7 +7,6 @@ import type { AuthUser } from '../../core/auth/auth-user.js';
 import { DatabaseService } from '../../core/database/database.service.js';
 import type { Executor } from '../../core/database/database.types.js';
 import { EmailQueueService } from '../../core/email/email-queue.service.js';
-import { escapeHtml } from '../../core/email/email-render.js';
 import { paperIdFormatOf } from '../../core/policy/conference-policy.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
@@ -234,14 +233,12 @@ export class ReceiptsService {
         }
         const token = row.receiptToken ?? randomBytes(24).toString('base64url');
         const url = `${this.appUrl}/receipt/${token}`;
-        const label = `${conference.acronym} receipt ${receiptNumber(row.receiptNo!)}`;
         // One call per email: two receipts to the same address (two papers) are both sent.
         const queued = await this.emails.enqueue(
           tx,
           'registration.receipt',
           {
-            key: 'payment_receipt',
-            label: 'Payment receipt',
+            template: 'paymentReceipt',
             to: { email: row.email, name: row.name },
             recipientType: row.category === 'author' ? 'Author' : 'Participant',
             conference: {
@@ -250,12 +247,11 @@ export class ReceiptsService {
               acronym: conference.acronym,
               contactEmail: conference.contactEmail,
             },
-            subject: `Your payment receipt: ${label}`,
-            body:
-              `<p>Dear ${escapeHtml(row.name)},</p>` +
-              `<p>Thank you for your payment to ${escapeHtml(conference.title)}. Your receipt (${receiptNumber(row.receiptNo!)}) is ready: open it to view, download or print it.</p>` +
-              `<p><a href="${url}">View your receipt</a></p>` +
-              `<p>Best regards,<br>The ${escapeHtml(conference.acronym)} Team</p>`,
+            values: {
+              full_name: row.name,
+              receipt_number: receiptNumber(row.receiptNo!),
+              receipt_link: url,
+            },
           },
           { sentBy: user.id },
         );

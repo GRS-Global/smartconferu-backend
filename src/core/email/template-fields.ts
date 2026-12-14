@@ -167,6 +167,13 @@ const LISTED: Readonly<Record<string, readonly string[]>> = {
     'updates_note',
   ],
   submissionWithdrawn: fields('first_name', 'submission_id', 'paper_title'),
+  revisedByChair: fields(
+    'first_name',
+    'paper_title',
+    'submission_id',
+    'version',
+    'submission_link',
+  ),
   // Decisions
   acceptance: DECISION,
   rejection: DECISION,
@@ -228,6 +235,23 @@ const LISTED: Readonly<Record<string, readonly string[]>> = {
     'submission_id',
     'review_link',
   ),
+  reviewExtensionRequested: fields(
+    'first_name',
+    'reviewer_name',
+    'paper_title',
+    'submission_id',
+    'new_deadline',
+    'current_deadline',
+    'reason',
+    'submission_link',
+  ),
+  reviewExtensionDeclined: fields(
+    'first_name',
+    'paper_title',
+    'submission_id',
+    'chair_note',
+    'review_link',
+  ),
   reviewEditedByChair: fields(
     'first_name',
     'paper_title',
@@ -266,6 +290,7 @@ const LISTED: Readonly<Record<string, readonly string[]>> = {
   ),
   registrationConfirmed: fields('first_name', 'registration_type'),
   registrationDeclined: fields('first_name'),
+  paymentReceipt: fields('full_name', 'receipt_number', 'receipt_link'),
   reviewerProfileReminder: fields(
     'first_name',
     'missing_fields',
