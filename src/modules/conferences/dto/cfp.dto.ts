@@ -87,6 +87,13 @@ export class DirectoryEntryResponse {
     description: 'When the CFP was published.',
   })
   publishedAt: string | null;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    description:
+      'The page address its chair chose: the CFP is shown at /cfp/<cfpPage>. Null when none was set.',
+  })
+  cfpPage: string | null;
 }
 
 /** A published (or closed) Call for Papers as visitors see it at /cfp/<page>. */
