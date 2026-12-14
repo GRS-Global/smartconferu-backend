@@ -595,6 +595,9 @@ describe('Conferences, CFP and team', () => {
         });
         expect(found.body.settings).toBeUndefined();
       }
+      // The directory (the home page's bookshelf) links to the same address.
+      const listed = await http().get(api('/public/cfps')).expect(200);
+      expect(listed.body).toMatchObject([{ id, cfpPage: 'ISBM2027call' }]);
       await http().get(api('/public/cfp-pages/nothing-here1')).expect(404);
       await http().get(api('/public/cfp-pages/bad.address')).expect(404);
 

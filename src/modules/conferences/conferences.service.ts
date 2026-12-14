@@ -531,6 +531,7 @@ export class ConferencesService {
       contactEmail: row.contactEmail,
       details: row.details as Record<string, unknown>,
       publishedAt: row.publishedAt?.toISOString() ?? null,
+      cfpPage: row.cfpPage?.trim() || null,
     }));
   }
 
