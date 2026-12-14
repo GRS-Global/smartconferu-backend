@@ -679,11 +679,21 @@ export class AuthService {
 
   // Passwords ----------------------------------------------------------------------------------
 
+  /**
+   * "Forgot password?" on the sign-in page. Says plainly when no account uses the address (or the account is
+   * disabled), so people aren't left waiting for an email that will never come. The controller's rate limit
+   * keeps this from being used to check addresses in bulk.
+   */
   async forgotPassword(email: string): Promise<void> {
     const user = await this.accounts.findByEmail(email);
-    if (!user?.email || user.status !== 'active') {
-      return;
+    if (!user?.email) {
+      throw fail(
+        HttpStatus.NOT_FOUND,
+        ErrorCode.AUTH_ACCOUNT_NOT_FOUND,
+        "We couldn't find an account with this email address. Check that it's spelled correctly, or create a new account.",
+      );
     }
+    this.assertActive(user);
     const token = await this.oneTimeTokens.issueLink(
       'reset_password',
       user.email,
