@@ -11,6 +11,8 @@ export const ErrorCode = {
   AUTH_EMAIL_NOT_VERIFIED: 'AUTH_EMAIL_NOT_VERIFIED',
   AUTH_ACCOUNT_LOCKED: 'AUTH_ACCOUNT_LOCKED',
   AUTH_ACCOUNT_DISABLED: 'AUTH_ACCOUNT_DISABLED',
+  /** No account uses this email address ("Forgot password?"). */
+  AUTH_ACCOUNT_NOT_FOUND: 'AUTH_ACCOUNT_NOT_FOUND',
   AUTH_SESSION_EXPIRED: 'AUTH_SESSION_EXPIRED',
   /** Another tab or window of the same browser renewed the sign-in a moment ago: try again (the session is fine). */
   AUTH_REFRESH_IN_PROGRESS: 'AUTH_REFRESH_IN_PROGRESS',

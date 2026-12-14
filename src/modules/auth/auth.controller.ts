@@ -313,7 +313,10 @@ export class AuthController {
   @Public()
   @Post('password/forgot')
   @HttpCode(HttpStatus.ACCEPTED)
-  @ApiOperation({ summary: 'Email a password reset link' })
+  @ApiOperation({
+    summary:
+      'Email a password reset link (404 AUTH_ACCOUNT_NOT_FOUND for an unknown address, 403 AUTH_ACCOUNT_DISABLED for a disabled account)',
+  })
   @ApiAcceptedResponse({ type: MessageResponse })
   async forgotPassword(@Body() dto: EmailDto): Promise<MessageResponse> {
     await this.auth.forgotPassword(dto.email);
