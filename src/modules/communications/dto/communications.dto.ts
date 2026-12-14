@@ -65,7 +65,7 @@ export class UpdateConferenceTemplateDto {
   @ApiPropertyOptional({
     maxLength: 200,
     description:
-      "A custom email's name; for a platform email, the heading shown inside it (the conference's own wording; empty goes back to the platform's heading, left out keeps the current one).",
+      "A custom email's name; for a platform email, the heading shown inside it (the conference's own wording; empty: the email has no heading; left out: kept).",
   })
   @IsOptional()
   @Transform(trim)
@@ -273,7 +273,7 @@ export class ConferenceTemplateResponse extends PlatformTemplateResponse {
   enabled: boolean;
   @ApiProperty({
     description:
-      'The heading inside the email, as this conference sends it (its own wording, else the platform default).',
+      'The heading inside the email, as this conference sends it (its own wording, else the platform default); empty: none.',
   })
   declare label: string;
   @ApiProperty({

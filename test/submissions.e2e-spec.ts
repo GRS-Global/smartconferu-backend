@@ -222,9 +222,10 @@ describe('Submissions, screening and the email queue', () => {
       expect(await templatesTo(chair.email)).toEqual([
         { template_key: 'newSubmissionAlert', status: 'sent' },
       ]);
-      // The email is the conference's template in the platform frame.
+      // The email is the conference's template in the platform frame, which adds nothing of its own (no conference line).
       const receipt = t.outbox().find((m) => m.to === author.email)!;
-      expect(receipt.html).toContain('ICX 2027');
+      expect(receipt.html).toContain('<h2');
+      expect(receipt.html).not.toContain('text-transform:uppercase');
       expect(receipt.text).toContain('Submission ID: 1');
 
       expect(await bell(chair.id)).toContain('new_submission');
