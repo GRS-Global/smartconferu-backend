@@ -4,7 +4,6 @@ import { frameEmail } from './email-render.js';
 describe('email frame', () => {
   const html = frameEmail('<p>Hello Ada</p>', {
     title: 'Submission received',
-    conferenceAcronym: 'ICTIS 2027',
   });
 
   it('carries no logo, platform name, sign-off or footer link', () => {
@@ -15,10 +14,15 @@ describe('email frame', () => {
     expect(html).not.toContain('unmonitored');
   });
 
-  it('keeps the heading, the message and the conference name', () => {
+  it('keeps the heading and the message, and adds nothing else', () => {
     expect(html).toContain('Submission received');
     expect(html).toContain('<p>Hello Ada</p>');
-    expect(html).toContain('ICTIS 2027');
+  });
+
+  it('leaves the heading out when the email has none', () => {
+    const bare = frameEmail('<p>Hello Ada</p>', { title: '' });
+    expect(bare).not.toContain('<h2');
+    expect(bare).toContain('<p>Hello Ada</p>');
   });
 
   it('keeps the account emails plain as well', () => {

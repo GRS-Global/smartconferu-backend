@@ -14,7 +14,10 @@ import {
   submissionAuthors,
   submissions,
 } from '../../core/database/schema/index.js';
-import { EmailQueueService } from '../../core/email/email-queue.service.js';
+import {
+  EmailQueueService,
+  headingOf,
+} from '../../core/email/email-queue.service.js';
 import type { WrittenEmail } from '../../core/email/email-queue.service.js';
 import { EmailRecipientsService } from '../../core/email/email-recipients.service.js';
 import {
@@ -267,11 +270,11 @@ export class CommunicationsService {
           : extra
             ? // A reason's label is its name (the choice the chair sees when sending).
               dto.label?.trim() || current?.label || 'New reason'
-            : // A platform email's label is the heading inside it: the chair can word it for this conference
-              // (sent empty: back to the platform's heading; not sent: kept).
+            : // A platform email's label is the heading inside it, as this conference words it: empty = no heading,
+              // null = the platform's heading; left out of the request: kept.
               dto.label !== undefined
-              ? dto.label.trim() || base?.label || null
-              : current?.label || base?.label || null,
+              ? dto.label.trim()
+              : (current?.label ?? null),
         isCustom: custom,
         updatedBy: user.id,
       };
@@ -582,7 +585,7 @@ export class CommunicationsService {
           const subject = copy?.subject.trim() ? copy.subject : t.subject;
           const body = copy?.body.trim() ? copy.body : t.body;
           // The heading inside the email: the conference's own wording, else the platform's (what the email is sent with).
-          const label = copy?.label?.trim() || t.label;
+          const label = headingOf(copy, t);
           const shown = toPlatform(t);
           if (CUSTOM_VERSION_EMAILS.includes(t.key)) {
             shown.canAddVersions = true;
@@ -1030,6 +1033,7 @@ export class CommunicationsService {
           return {
             key: 'custom',
             label,
+            heading: '', // the chair's own message: only what they wrote
             recipientType,
             conference,
             submissionId: one?.id ?? null,
@@ -1150,6 +1154,7 @@ export class CommunicationsService {
         {
           key,
           label: `Test: ${base.label}`,
+          heading: base.label,
           recipientType: 'Super Admin',
           to: { email: me.email, name: me.name },
           subject: `[Test] ${renderTemplate(subject, EMAIL_SAMPLE_VALUES, { html: false })}`,

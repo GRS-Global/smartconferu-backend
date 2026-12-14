@@ -339,7 +339,7 @@ describe('Notifications, email templates, Email Logs and custom emails', () => {
         .expect(404);
     });
 
-    it('shows the heading the conference saved, and an empty heading goes back to the default', async () => {
+    it('shows the heading the conference saved, and an empty heading means the email has none', async () => {
       const { chair, conferenceId } = await conference();
       const find = (body: {
         templates: Array<{ key: string; label: string; defaultLabel: string }>;
@@ -382,9 +382,47 @@ describe('Notifications, email templates, Email Logs and custom emails', () => {
         })
         .expect(200);
       expect(find(cleared.body)).toMatchObject({
-        label: before.defaultLabel,
-        customized: false,
+        label: '',
+        customized: true,
       });
+    });
+
+    it('sends only what the template has: no heading when it is empty, and no conference name added', async () => {
+      const { chair, conferenceId } = await conference();
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/submissionReceived`,
+          { label: '' },
+        )
+        .expect(200);
+      const author = await person();
+      await as(author.token)
+        .post(`/conferences/${conferenceId}/submissions`, {
+          title: 'A paper',
+          abstract: 'An abstract.',
+          keywords: ['test'],
+          authors: [
+            {
+              affiliation: 'Test University',
+              city: 'Pune',
+              country: 'India',
+              name: 'A',
+              email: author.email,
+              corresponding: true,
+            },
+          ],
+        })
+        .expect(201);
+      const sent = await t.db.query<{ html: string; body: string }>(
+        `select html, body from email_log where template_key = 'submissionReceived' and conference_id = $1`,
+        [conferenceId],
+      );
+      expect(sent.rows.length).toBeGreaterThan(0);
+      for (const row of sent.rows) {
+        expect(row.html).not.toContain('<h2');
+        expect(row.html).not.toContain('text-transform:uppercase');
+        expect(row.html).toContain(row.body);
+      }
     });
 
     it('refuses a merge field the email does not fill', async () => {

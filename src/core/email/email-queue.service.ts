@@ -56,7 +56,13 @@ export interface TemplateEmail extends EmailBase {
 export interface WrittenEmail extends EmailBase {
   /** Recorded as the template key in Email Logs, e.g. "custom". */
   key: string;
+  /** The email's name in Email Logs. */
   label: string;
+  /**
+   * The large title at the top of the email. Left out: the label (the platform's own emails); empty: none (a
+   * message the chair wrote has only what they wrote).
+   */
+  heading?: string;
   subject: string;
   body: string;
 }
@@ -102,10 +108,22 @@ export interface QueueResult {
 }
 
 interface Template {
+  /** The email's name (Email Logs). */
   label: string;
+  /** The large title inside the email; empty: the email has none. */
+  heading: string;
   subject: string;
   body: string;
 }
+
+/**
+ * The heading a conference sends an email with: its own wording once it saved one (empty = no heading at all),
+ * else the platform's.
+ */
+export const headingOf = (
+  copy: { label: string | null } | undefined,
+  base: { label: string },
+): string => (copy && copy.label !== null ? copy.label.trim() : base.label);
 
 /**
  * Queues emails: one or many in a single call. Each email is rendered now (template + values, in
@@ -188,6 +206,7 @@ export class EmailQueueService {
       let subject: string;
       let body: string;
       let label: string;
+      let heading: string;
       if ('template' in email) {
         const template = templates.resolve(
           email.template,
@@ -210,11 +229,13 @@ export class EmailQueueService {
           renderTemplate(template.body, values, { html: true }) +
           (email.afterBodyHtml ?? '');
         // The heading can use merge fields too ("Action required – {{conference_name}}").
-        label = renderTemplate(template.label, values, { html: false });
+        heading = renderTemplate(template.heading, values, { html: false });
+        label = heading || template.label;
       } else {
         subject = email.subject;
         body = email.body;
         label = email.label;
+        heading = email.heading ?? email.label;
       }
 
       const heldBack = this.heldBack(email.recipientType, key);
@@ -229,11 +250,7 @@ export class EmailQueueService {
         recipientType: email.recipientType ?? null,
         subject,
         body,
-        html: frameEmail(body, {
-          title: label,
-          conferenceName: email.conference?.title,
-          conferenceAcronym: email.conference?.acronym,
-        }),
+        html: frameEmail(body, { title: heading }),
         text: htmlToText(body),
         replyTo:
           email.conference?.contactEmail &&
@@ -295,9 +312,7 @@ export class EmailQueueService {
     return {
       subject: renderTemplate(template.subject, values, { html: false }),
       html: frameEmail(body, {
-        title: renderTemplate(template.label, values, { html: false }),
-        conferenceName: email.conference?.title,
-        conferenceAcronym: email.conference?.acronym,
+        title: renderTemplate(template.heading, values, { html: false }),
       }),
       text: htmlToText(body),
       off: false,
@@ -439,7 +454,8 @@ export class EmailQueueService {
             : undefined;
         if (reason) {
           return {
-            label: copy?.label?.trim() || base.label,
+            label: base.label,
+            heading: headingOf(copy, base),
             subject: reason.subject.trim() ? reason.subject : base.subject,
             body: reason.body.trim() ? reason.body : base.body,
           };
@@ -447,7 +463,8 @@ export class EmailQueueService {
         const words = platform.get(vKey) ?? base;
         const wordsCopy = platform.has(vKey) ? copyOf(vKey) : copy;
         return {
-          label: copy?.label?.trim() || base.label,
+          label: base.label,
+          heading: headingOf(copy, base),
           subject: wordsCopy?.subject.trim()
             ? wordsCopy.subject
             : words.subject,
