@@ -106,26 +106,19 @@ export function htmlToText(html: string): string {
 const FONT = 'Arial,Helvetica,sans-serif';
 
 export interface FrameOptions {
-  /** The email's name ("Submission received"), shown as its heading. */
+  /** The large title at the top ("Submission received"); empty: the email has none. */
   title: string;
-  conferenceName?: string | null;
-  conferenceAcronym?: string | null;
 }
 
 /**
  * The full HTML document of an email: the body in a plain frame. No logo, no platform name, no
- * sign-off and no footer links: the email carries only the conference's own name, its heading and
- * its message (see docs/EMAIL_BRANDING_REMOVED.md).
+ * sign-off, no footer links and no conference name added: the email carries only its heading (when it has
+ * one) and its message, as the template has them (see docs/EMAIL_BRANDING_REMOVED.md).
  */
 export function frameEmail(bodyHtml: string, options: FrameOptions): string {
-  const conf = options.conferenceAcronym || options.conferenceName || '';
-  const head = conf
-    ? `<div style="padding:22px 36px 0;font-family:${FONT};font-size:11px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:#6B7280;">${escapeHtml(conf)}</div>`
-    : '';
   const frame =
     `<div style="border:1px solid #E5E7EB;border-radius:10px;overflow:hidden;background:#FFFFFF;">` +
-    head +
-    `<div style="padding:18px 36px 34px;font-family:${FONT};font-size:14px;line-height:1.6;color:#111827;">` +
+    `<div style="padding:26px 36px 34px;font-family:${FONT};font-size:14px;line-height:1.6;color:#111827;">` +
     (options.title
       ? `<h2 style="margin:0 0 16px;font-size:22px;line-height:1.25;color:#111827;">${escapeHtml(options.title)}</h2>`
       : '') +

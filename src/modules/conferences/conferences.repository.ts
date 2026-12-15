@@ -286,6 +286,7 @@ export class ConferencesRepository {
       .select({
         ...getTableColumns(conferences),
         publishedAt: cfps.decidedAt,
+        cfpPage: sql<string | null>`${cfps.content}->>'publicSlug'`,
       })
       .from(conferences)
       .innerJoin(cfps, eq(cfps.conferenceId, conferences.id))

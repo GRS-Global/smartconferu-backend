@@ -339,6 +339,92 @@ describe('Notifications, email templates, Email Logs and custom emails', () => {
         .expect(404);
     });
 
+    it('shows the heading the conference saved, and an empty heading means the email has none', async () => {
+      const { chair, conferenceId } = await conference();
+      const find = (body: {
+        templates: Array<{ key: string; label: string; defaultLabel: string }>;
+      }) => body.templates.find((x) => x.key === 'acceptance');
+      const before = find(
+        (
+          await as(chair.token)
+            .get(`/conferences/${conferenceId}/email-templates`)
+            .expect(200)
+        ).body,
+      )!;
+      expect(before.label).toBe(before.defaultLabel);
+
+      // Only the heading changes: the list shows it (not the platform's), as changed.
+      const named = await as(chair.token)
+        .put(`/conferences/${conferenceId}/email-templates/acceptance`, {
+          label: 'Your paper is in, {{first_name}}',
+        })
+        .expect(200);
+      expect(find(named.body)).toMatchObject({
+        label: 'Your paper is in, {{first_name}}',
+        defaultLabel: before.defaultLabel,
+        customized: true,
+      });
+
+      // Another change that leaves the heading out keeps it.
+      const kept = await as(chair.token)
+        .put(`/conferences/${conferenceId}/email-templates/acceptance`, {
+          enabled: false,
+        })
+        .expect(200);
+      expect(find(kept.body)).toMatchObject({
+        label: 'Your paper is in, {{first_name}}',
+      });
+
+      const cleared = await as(chair.token)
+        .put(`/conferences/${conferenceId}/email-templates/acceptance`, {
+          label: '',
+          enabled: true,
+        })
+        .expect(200);
+      expect(find(cleared.body)).toMatchObject({
+        label: '',
+        customized: true,
+      });
+    });
+
+    it('sends only what the template has: no heading when it is empty, and no conference name added', async () => {
+      const { chair, conferenceId } = await conference();
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/submissionReceived`,
+          { label: '' },
+        )
+        .expect(200);
+      const author = await person();
+      await as(author.token)
+        .post(`/conferences/${conferenceId}/submissions`, {
+          title: 'A paper',
+          abstract: 'An abstract.',
+          keywords: ['test'],
+          authors: [
+            {
+              affiliation: 'Test University',
+              city: 'Pune',
+              country: 'India',
+              name: 'A',
+              email: author.email,
+              corresponding: true,
+            },
+          ],
+        })
+        .expect(201);
+      const sent = await t.db.query<{ html: string; body: string }>(
+        `select html, body from email_log where template_key = 'submissionReceived' and conference_id = $1`,
+        [conferenceId],
+      );
+      expect(sent.rows.length).toBeGreaterThan(0);
+      for (const row of sent.rows) {
+        expect(row.html).not.toContain('<h2');
+        expect(row.html).not.toContain('text-transform:uppercase');
+        expect(row.html).toContain(row.body);
+      }
+    });
+
     it('refuses a merge field the email does not fill', async () => {
       const { chair, conferenceId } = await conference();
       const put = (body: object) =>

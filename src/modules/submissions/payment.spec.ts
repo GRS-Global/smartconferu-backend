@@ -189,7 +189,17 @@ describe('amountInWords', () => {
     expect(amountInWords(2_500_000, 'EUR')).toBe(
       'Two Million Five Hundred Thousand',
     );
-    expect(amountInWords(0.99, 'GBP')).toBe('Zero And Ninety Nine Pence');
+    expect(amountInWords(0.99, 'GBP')).toBe('Ninety Nine Pence');
+    expect(amountInWords(0, 'USD')).toBe('Zero');
+  });
+
+  it('names only the minor units for an amount under one unit', () => {
+    expect(amountInWords(0.5, 'USD')).toBe('Fifty Cents');
+    expect(amountInWords(0.01, 'EUR')).toBe('One Cents');
+    expect(amountInWords(0.25, 'INR')).toBe('Twenty Five Paise');
+    expect(amountInWords(12345.67, 'GBP')).toBe(
+      'Twelve Thousand Three Hundred And Forty Five And Sixty Seven Pence',
+    );
   });
 
   it('uses lakh and crore for rupees', () => {

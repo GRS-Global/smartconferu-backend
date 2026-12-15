@@ -492,6 +492,14 @@ describe('/api/v1/auth', () => {
         .expect(400);
     });
 
+    it('says when no account uses the address asking for a reset link', async () => {
+      const res = await http()
+        .post('/api/v1/auth/password/forgot')
+        .send({ email: 'nobody-here@example.com' })
+        .expect(404);
+      expect(res.body.code).toBe('AUTH_ACCOUNT_NOT_FOUND');
+    });
+
     it('changes the password, keeping only the current session', async () => {
       const user = await t.createUser();
       const current = await signIn(user.email, user.password);

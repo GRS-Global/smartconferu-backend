@@ -365,6 +365,7 @@ export class SubmissionEmailsService {
         ...this.base(ctx),
         key: 'paperMessage',
         label: 'Message from the chair',
+        heading: '', // the chair's own message: only what they wrote
         recipientType: 'Author',
         to: a,
         subject: renderTemplate(message.subject, values, { html: false }),

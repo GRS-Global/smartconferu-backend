@@ -358,6 +358,20 @@
       "when": 1796904086799,
       "tag": "0050_correction-final-email",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1796981531708,
+      "tag": "0051_receipt-counter",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1797250634308,
+      "tag": "0052_written-emails-to-templates",
+      "breakpoints": true
     }
   ]
 }

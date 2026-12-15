@@ -381,6 +381,7 @@ export class CertificatesService {
       {
         key: 'certificate_issued',
         label: 'Certificate issued',
+        heading: '', // the chair wrote this email with the certificate: only what they wrote
         to: { email: row.email, name: row.name },
         recipientType: 'Recipient',
         conference: {

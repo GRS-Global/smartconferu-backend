@@ -80,9 +80,10 @@ export class ReceiptDesignsService {
     dto: CreateReceiptDesignDto,
     client: ClientInfo,
   ): Promise<ReceiptDesignResponse> {
-    checkDocument(dto.design);
     return this.database.transaction(async (tx) => {
+      // Who may first: someone who isn't a chair gets 404 whatever they sent.
       await this.participants.requireChair(tx, user, conferenceId);
+      checkDocument(dto.design);
       const [row] = await tx
         .insert(receiptDesigns)
         .values({
@@ -120,10 +121,11 @@ export class ReceiptDesignsService {
     dto: UpdateReceiptDesignDto,
     client: ClientInfo,
   ): Promise<ReceiptDesignResponse> {
-    if (dto.design) checkDocument(dto.design);
     return this.database.transaction(async (tx) => {
+      // Who may and which design first, so a stranger or a wrong id gets 404, not a 400.
       await this.participants.requireChair(tx, user, conferenceId);
       const before = await this.find(tx, conferenceId, id);
+      if (dto.design) checkDocument(dto.design);
       const [row] = await tx
         .update(receiptDesigns)
         .set({

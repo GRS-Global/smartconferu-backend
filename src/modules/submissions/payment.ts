@@ -4,6 +4,7 @@ import {
   paymentMethod,
   paymentStatus,
 } from '../../core/database/schema/index.js';
+import { hasMaxDecimals } from '../../core/validation/validators.js';
 
 /**
  * Registration fees as the chair records them, for accepted papers and for participants alike:
@@ -136,9 +137,7 @@ export function paymentProblems(
       add('amount', 'The amount must be more than 0.');
     } else if (values.amount >= MAX_AMOUNT) {
       add('amount', 'The amount is too large.');
-    } else if (
-      Math.abs(Math.round(values.amount * 100) - values.amount * 100) > 1e-6
-    ) {
+    } else if (!hasMaxDecimals(values.amount, 2)) {
       add('amount', 'Use at most 2 decimals.');
     }
   }
@@ -174,7 +173,7 @@ export function taxProblems(taxes: readonly TaxValue[]): string[] {
       errors.push(`The rate of ${name || 'a tax'} must be more than 0%.`);
     else if (t.rate > 100)
       errors.push(`The rate of ${name || 'a tax'} can't be more than 100%.`);
-    else if (Math.abs(Math.round(t.rate * 1000) - t.rate * 1000) > 1e-6)
+    else if (!hasMaxDecimals(t.rate, 3))
       errors.push(`Use at most 3 decimals in the rate of ${name || 'a tax'}.`);
   }
   return errors;
@@ -510,7 +509,7 @@ const MINOR_UNITS: Record<string, string> = {
 
 /**
  * A receipt's amount in words: 260 USD → "Two Hundred And Sixty"; 1250.5 USD → "One Thousand Two
- * Hundred And Fifty And Fifty Cents"; 125000 INR → "One Lakh Twenty Five Thousand".
+ * Hundred And Fifty And Fifty Cents"; 0.5 USD → "Fifty Cents"; 125000 INR → "One Lakh Twenty Five Thousand".
  */
 export function amountInWords(amount: number, currency: string): string {
   const cents = Math.round(amount * 100);
@@ -519,7 +518,9 @@ export function amountInWords(amount: number, currency: string): string {
   const words = wholeInWords(whole, currency === 'INR');
   if (minor === 0) return words;
   const unit = MINOR_UNITS[currency] ?? 'Cents';
-  return `${words} And ${hundreds(minor)}${unit ? ` ${unit}` : ''}`;
+  const minorWords = `${hundreds(minor)}${unit ? ` ${unit}` : ''}`;
+  // Under one unit there is no whole part to name: 0.5 USD → "Fifty Cents".
+  return whole === 0 ? minorWords : `${words} And ${minorWords}`;
 }
 
 const YES_NO: Record<string, boolean> = {

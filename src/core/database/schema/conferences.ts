@@ -59,6 +59,8 @@ export const conferences = pgTable(
     status: conferenceStatus().notNull().default('pending_approval'),
     adminNote: text('admin_note'),
     nextPaperNo: integer('next_paper_no').notNull().default(1),
+    /** The next payment receipt number; only goes up, so a number is never given out twice. */
+    nextReceiptNo: integer('next_receipt_no').notNull().default(1),
     details: jsonb().notNull().default({}),
     settings: jsonb().notNull().default({}),
     createdBy: uuid('created_by')

@@ -20,7 +20,10 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { IsJsonObjectOfSize } from '../../../core/validation/validators.js';
+import {
+  IsJsonObjectOfSize,
+  MaxDecimals,
+} from '../../../core/validation/validators.js';
 import {
   MAX_TAXES,
   MAX_TAX_NAME,
@@ -516,9 +519,12 @@ export class TaxDto {
     description: 'Percent, above 0 and up to 100 (3 decimals at most).',
   })
   @IsNumber(
-    { allowNaN: false, allowInfinity: false, maxDecimalPlaces: 3 },
+    { allowNaN: false, allowInfinity: false },
     { message: 'A tax rate is a number with at most 3 decimals.' },
   )
+  @MaxDecimals(3, {
+    message: 'A tax rate is a number with at most 3 decimals.',
+  })
   rate: number;
 }
 
@@ -562,9 +568,12 @@ export class PaymentFieldsDto {
   })
   @IsOptional()
   @IsNumber(
-    { allowNaN: false, allowInfinity: false, maxDecimalPlaces: 2 },
+    { allowNaN: false, allowInfinity: false },
     { message: 'amount must be a number with at most 2 decimals' },
   )
+  @MaxDecimals(2, {
+    message: 'amount must be a number with at most 2 decimals',
+  })
   amount: number | null;
 
   @ApiPropertyOptional({

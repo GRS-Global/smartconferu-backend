@@ -439,9 +439,14 @@ private note.
   2 decimals) and a currency (its own or the conference's); the details are allowed only when Paid;
   the payment date can't be in the future (one day of slack) or before 2000.
 - One email per conference (case-insensitive), or one per paper for authors (409 otherwise).
-- **Receipt number:** the first time a fee is recorded as Paid it gets the conference's next number
-  (1, 2, 3…, `receiptNo`), under an advisory lock so two at once never clash. It never changes, even
-  if the fee stops being Paid and is paid again.
+- **Receipt number:** the first time a fee is recorded as Paid (by hand or by an import) it gets the
+  conference's next number (1, 2, 3…, `receiptNo`) from its counter `conferences.next_receipt_no`; the
+  row lock on the conference keeps two at once from clashing. It never changes, even if the fee stops
+  being Paid and is paid again. The counter only goes up, so a number is never given out twice: a
+  deleted record (by hand, or with its paper or conference) leaves a gap. Migration 0051 started each
+  counter after the highest number in use or recorded in the conference's Activity Logs.
+- An amount or tax rate in exponent form (`1e-7`) is checked as a number: 400 "at most 2 decimals"
+  (3 for a tax rate), never a 500.
 - The paper page shows its authors' records (`participants`, with `receiptNo`, `receiptSentAt` and
   the `participation` form in short): chairs see all while the paper is accepted; an author only
   their own, once told it is accepted.
@@ -465,7 +470,8 @@ registration-summary, academic, soft; no products or quantities).
 - `GET|POST /conferences/{id}/receipt-designs`, `PATCH|DELETE …/receipt-designs/{designId}`,
   `POST …/receipt-designs/{designId}/use`. The first design of a conference is the one in use; the web app
   makes the conference's Default (Classic) design on the first visit. The design in use can't be deleted (422).
-  A document is at most 2 MB and must have an `elements` list.
+  A document is at most 2 MB and must have an `elements` list (checked after the chair check: someone who isn't a chair gets 404, or 403 if they are in the
+  conference, whatever they send; a design id of another conference is 404).
 - Every receipt (preview, PDF, emailed link) is drawn with the design in use: the receipt data carries it as
   `design` (null while none was made: the web app draws Classic).
 - Activity Logs: a design added, renamed, deleted or put in use (the studio's autosaves are not logged).
@@ -475,7 +481,7 @@ registration-summary, academic, soft; no products or quantities).
 `GET /submissions/{id}/participants/{participantId}/receipt-data` (chairs, and that author): number
 (`receiptNo`, and `receiptNumber` as printed: at least 4 digits, `0001`), date (the payment date),
 `amount` (what was received: the fee plus its taxes), `fee`, `taxes` (each with its amount; empty: no
-tax, and the receipt shows no tax section), `taxTotal`, `taxRegistrationNo` (only with taxes), currency, `amountInWords` (of the amount received) ("Two Hundred And Sixty"; lakh and crore
+tax, and the receipt shows no tax section), `taxTotal`, `taxRegistrationNo` (only with taxes), currency, `amountInWords` (of the amount received) ("Two Hundred And Sixty"; "Fifty Cents" under one unit; lakh and crore
 for INR), method label, reference, the name printed (the participation form's receipt name, else the
 payer, else the person), paper id and title, the conference (title, acronym, dates, venue, logo
 path), the organiser, the signature, the registration category and attendance, and the design in use. Only a
