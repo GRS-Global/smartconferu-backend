@@ -320,14 +320,19 @@ export class ScreeningRecordDto {
   record: Record<string, unknown>;
 }
 
-export const SCREENING_STAGES = ['correction', 'revision', 'reject'] as const;
+export const SCREENING_STAGES = [
+  'correction',
+  'revision',
+  'reject',
+  'clear',
+] as const;
 export const SCREENING_KINDS = ['main', 'reminder', 'last', 'final'] as const;
 
 export class ScreeningNoticeDto {
   @ApiProperty({
     enum: SCREENING_STAGES,
     description:
-      'correction = fix and upload again (Initial Check), revision = rewrite (Plagiarism Check), reject = not accepted at screening.',
+      'correction = fix and upload again (Initial Check), revision = rewrite (Plagiarism Check), reject = not accepted at screening, clear = the paper passed the Plagiarism Check (the optional "Plagiarism check passed" email).',
   })
   @IsIn(SCREENING_STAGES)
   stage: (typeof SCREENING_STAGES)[number];
@@ -358,6 +363,15 @@ export class ScreeningNoticeDto {
   skipFiles?: string[];
 
   @ApiPropertyOptional({
+    default: false,
+    description:
+      'Plagiarism check passed email only: also send the plagiarism report(s) added to this version (off by default).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  attachReport?: boolean;
+
+  @ApiPropertyOptional({
     description:
       'An email with versions (Plagiarism Check revision: similarity / ai / both / other; Initial Check correction: several / editable / english / scope / layout / pages / other, or "x_<id>" of a reason the conference added): the version to send. Without it, the version the paper was last sent, else the one that fits. A version the email does not have answers 400.',
   })
@@ -383,6 +397,15 @@ export class ScreeningPreviewDto {
   @IsOptional()
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   deadline?: string;
+
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'Plagiarism check passed email only: also send the plagiarism report(s) added to this version (off by default).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  attachReport?: boolean;
 
   @ApiPropertyOptional({
     description:

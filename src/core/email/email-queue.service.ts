@@ -19,6 +19,7 @@ import {
   type TemplateValues,
   VALID_EMAIL,
 } from './email-render.js';
+import { sanitizeEmailHtml } from './email-sanitize.js';
 import { isCustomVersionKey, versionKey } from './template-fields.js';
 
 /** The conference an email is about: its templates are used, its name fills the frame. */
@@ -226,8 +227,9 @@ export class EmailQueueService {
         };
         subject = renderTemplate(template.subject, values, { html: false });
         body =
-          renderTemplate(template.body, values, { html: true }) +
-          (email.afterBodyHtml ?? '');
+          renderTemplate(sanitizeEmailHtml(template.body), values, {
+            html: true,
+          }) + (email.afterBodyHtml ?? '');
         // The heading can use merge fields too ("Action required – {{conference_name}}").
         heading = renderTemplate(template.heading, values, { html: false });
         label = heading || template.label;
@@ -307,7 +309,7 @@ export class EmailQueueService {
       ...recipientNames(email, names.get(email.to.email.trim().toLowerCase())),
     };
     const body =
-      renderTemplate(template.body, values, { html: true }) +
+      renderTemplate(sanitizeEmailHtml(template.body), values, { html: true }) +
       (email.afterBodyHtml ?? '');
     return {
       subject: renderTemplate(template.subject, values, { html: false }),

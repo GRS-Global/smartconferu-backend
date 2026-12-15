@@ -258,6 +258,37 @@ describe('/api/v1/auth', () => {
       expect(reuse.body.code).toBe('AUTH_INVALID_CODE');
     });
 
+    it('removes the password of an account that was registered but never verified (security: pre-hijack)', async () => {
+      // A stranger registers the victim's address with a password they know.
+      await http()
+        .post('/api/v1/auth/register')
+        .send({
+          email: 'victim@example.org',
+          password: 'attacker knows this',
+          firstName: 'Vic',
+          lastName: 'Tim',
+          affiliation: 'Somewhere',
+          designation: 'Professor',
+          country: 'India',
+          termsVersion: '2026-10-01',
+        })
+        .expect(202);
+      // The real owner then proves the address with an emailed sign-in code.
+      await http()
+        .post('/api/v1/auth/sign-in/code')
+        .send({ email: 'victim@example.org' })
+        .expect(202);
+      await http()
+        .post('/api/v1/auth/sign-in/code/verify')
+        .send({
+          email: 'victim@example.org',
+          code: emailCode(lastEmail().text),
+        })
+        .expect(200);
+      // The stranger's password no longer opens the account.
+      await signIn('victim@example.org', 'attacker knows this').expect(401);
+    });
+
     it('stops accepting a code after 5 wrong guesses', async () => {
       const user = await t.createUser();
       await http()

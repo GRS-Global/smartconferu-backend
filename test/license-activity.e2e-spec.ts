@@ -434,6 +434,35 @@ describe('License requests and Activity Logs', () => {
         .expect(403);
     });
 
+    it('records a settings change and an edit of a committee member (keys only, never values)', async () => {
+      const s = await setup();
+      const member = await as(s.chair.token)
+        .post(`/conferences/${s.id}/members`, { email: s.reviewer.email })
+        .expect(201);
+      await as(s.chair.token)
+        .patch(`/conferences/${s.id}/members/${member.body.member.id}`, {
+          maxPapers: 7,
+        })
+        .expect(200);
+      await as(s.chair.token)
+        .patch(`/conferences/${s.id}/settings`, {
+          settings: { reviewLimits: { secret: 'do-not-log' } },
+        })
+        .expect(200);
+      const said = (
+        await as(s.chair.token).get(`/conferences/${s.id}/activity`).expect(200)
+      ).body.entries.map((e: { description: string }) => e.description);
+      expect(said).toContain('Changed the conference settings.');
+      expect(
+        said.some((d: string) => /Changed the details of .*Viewer/.test(d)),
+      ).toBe(true);
+      const { rows } = await t.db.query<{ data: unknown }>(
+        `select data from audit_log where action in ('conference.settings_updated','member.updated')`,
+      );
+      expect(rows).toHaveLength(2);
+      expect(JSON.stringify(rows)).not.toContain('do-not-log');
+    });
+
     it('pages the log with a cursor: no entry twice, none left out, null at the end', async () => {
       const s = await setup();
       for (let i = 1; i <= 5; i += 1) {
@@ -518,9 +547,6 @@ describe('License requests and Activity Logs', () => {
         .post(`/assignments/${aid}/remind`, {})
         .expect(204);
       await as(s.reviewer.token)
-        .post(`/assignments/${aid}/respond`, { accept: true })
-        .expect(200);
-      await as(s.reviewer.token)
         .post(`/assignments/${aid}/extension-request`, { date: '2099-05-30' })
         .expect(200);
       await as(s.chair.token)
@@ -546,18 +572,15 @@ describe('License requests and Activity Logs', () => {
       const text = rev.map((e) => e.description).join(' | ');
       expect(text).toMatch(/You were assigned as a reviewer for ICX-1/);
       expect(text).toMatch(/The chair sent you a reminder about ICX-1/);
-      expect(text).toMatch(/You accepted ICX-1/);
       expect(text).toMatch(/You asked for more time on ICX-1/);
       expect(rev.every((e) => e.module === 'Peer Review')).toBe(true);
       expect(rev.every((e) => e.reviewerName === null)).toBe(true);
       expect(
         rev.find((e) => /sent you a reminder/.test(e.description)),
       ).toMatchObject({ actorName: 'The chair', actorRole: 'chair' });
-      expect(rev.find((e) => /You accepted/.test(e.description))).toMatchObject(
-        {
-          actorRole: 'reviewer',
-        },
-      );
+      expect(
+        rev.find((e) => /asked for more time/.test(e.description)),
+      ).toMatchObject({ actorRole: 'reviewer' });
       // another reviewer, who was not given the paper, sees none of it
       expect(await mine(other.token, 'reviewer')).toEqual([]);
 

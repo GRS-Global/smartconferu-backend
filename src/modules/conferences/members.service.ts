@@ -41,7 +41,7 @@ function toMember(row: MemberWithPerson): MemberResponse {
     email: row.email ?? m.invitedEmail,
     affiliation: row.affiliation,
     photoPath: row.photoPath,
-    expertise: m.expertise,
+    expertise: [...new Set(m.expertise)],
     maxPapers: m.maxPapers,
     invitedAt: m.invitedAt.toISOString(),
     respondedAt: m.respondedAt?.toISOString() ?? null,
@@ -175,6 +175,7 @@ export class MembersService {
     conferenceId: string,
     memberId: string,
     dto: UpdateMemberDto,
+    client: ClientInfo,
   ): Promise<MemberResponse> {
     return this.database.transaction(async (tx) => {
       await this.requireChair(tx, user, conferenceId);
@@ -184,6 +185,9 @@ export class MembersService {
       );
       if (Object.keys(values).length > 0) {
         await this.members.update(tx, member.id, values);
+        await this.record(tx, 'member.updated', user, member, client, {
+          fields: Object.keys(values),
+        });
       }
       return toMember((await this.members.findWithPerson(tx, member.id))!);
     });

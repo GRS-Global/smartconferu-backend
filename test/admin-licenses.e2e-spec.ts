@@ -91,6 +91,49 @@ describe('Admin › conference licenses', () => {
     expect(row.licenseExpiry).toBe(inDays(30));
   });
 
+  it('ignores a license date sent by a chair, when creating and when editing (security)', async () => {
+    const { admin, chair, id } = await setup();
+    const expiryOf = async (conferenceId: string) =>
+      (
+        (await as(admin.token).get('/admin/conferences').expect(200)).body.find(
+          (c: { id: string }) => c.id === conferenceId,
+        ) as { licenseExpiry: string }
+      ).licenseExpiry;
+    expect(await expiryOf(id)).toBe('2027-07-03');
+
+    // Editing: the date the Super Admin's rules give stays.
+    await http()
+      .patch(api(`/conferences/${id}`))
+      .set('Authorization', `Bearer ${chair.token}`)
+      .send({ details: { licenseExpiry: '2099-12-31', organizer: 'GR' } })
+      .expect(200);
+    expect(await expiryOf(id)).toBe('2027-07-03');
+    const stored = await t.db.query<{ details: Record<string, unknown> }>(
+      'select details from conferences where id = $1',
+      [id],
+    );
+    expect(stored.rows[0].details).toMatchObject({ organizer: 'GR' });
+    expect(stored.rows[0].details).not.toHaveProperty('licenseExpiry');
+
+    // Creating: the same.
+    const created = await as(chair.token)
+      .post('/conferences', {
+        acronym: 'NEW 2027',
+        title: 'Another Conference 2027',
+        startDate: '2027-06-01',
+        endDate: '2027-06-03',
+        details: { licenseExpiry: '2099-12-31' },
+      })
+      .expect(201);
+    expect(await expiryOf(created.body.id)).toBe('2027-07-03');
+
+    // The Super Admin's own Extend license still works.
+    await as(admin.steppedUp)
+      .post(`/admin/conferences/${id}/license`, { expiry: '2027-12-01' })
+      .expect(204);
+    expect(await expiryOf(id)).toBe('2027-12-01');
+  });
+
   it('"Extend license" moves the date, ends the trial and tells the chairs', async () => {
     const { admin, chair, id } = await setup();
     // Later than the license end the conference starts with (2027-07-03).

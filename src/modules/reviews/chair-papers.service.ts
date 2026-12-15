@@ -432,7 +432,7 @@ export class ChairPapersService {
         ),
         email: p.email ?? p.member.invitedEmail ?? '',
         affiliation: p.affiliation ?? '',
-        tracks: p.member.expertise ?? [],
+        tracks: [...new Set(p.member.expertise ?? [])],
         status:
           p.member.status === 'active'
             ? 'active'

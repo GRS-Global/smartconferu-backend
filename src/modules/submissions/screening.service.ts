@@ -61,9 +61,10 @@ function checkEmailVersion(dto: {
   // A reminder has no fixed versions of its own: only the conference's own reasons (and its standard text) are for it.
   const reminder =
     dto.stage === 'correction' && (dto.kind ?? 'main') !== 'main';
-  const known = reminder
-    ? dto.version === 'standard' || CUSTOM_VERSION_ID.test(dto.version)
-    : email !== null && versionIdOf(email, dto.version) !== undefined;
+  const known =
+    reminder || dto.stage === 'clear'
+      ? dto.version === 'standard' || CUSTOM_VERSION_ID.test(dto.version)
+      : email !== null && versionIdOf(email, dto.version) !== undefined;
   if (!known) {
     throw AppException.validation(
       `This email has no version "${dto.version}".`,
@@ -281,6 +282,7 @@ export class ScreeningService {
         {
           stage: dto.stage,
           kind: dto.kind ?? 'main',
+          ...(dto.attachReport ? { attachReport: true } : {}),
           ...(dto.version ? { version: dto.version } : {}),
         },
         user,
@@ -311,6 +313,7 @@ export class ScreeningService {
           kind: dto.kind ?? 'main',
           coAuthors: dto.coAuthors ?? false,
           ...(dto.skipFiles?.length ? { skipFiles: dto.skipFiles } : {}),
+          ...(dto.attachReport ? { attachReport: true } : {}),
           ...(dto.version ? { version: dto.version } : {}),
         },
         user,

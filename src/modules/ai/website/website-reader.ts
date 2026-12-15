@@ -1,5 +1,8 @@
+import { lookup as dnsLookupCb } from 'node:dns';
 import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import http from 'node:http';
+import https from 'node:https';
+import { BlockList, isIP, type LookupFunction } from 'node:net';
 
 /**
  * Reads a conference website as text for "Fill from website": the home page, the pages its menu
@@ -28,31 +31,114 @@ interface Page {
 
 // ---------- safe fetching ----------
 
-function isPrivateIp(ip: string): boolean {
-  if (isIP(ip) === 6) {
-    const v = ip.toLowerCase();
-    if (v.startsWith('::ffff:')) {
-      return isPrivateIp(v.slice(7));
-    }
-    return (
-      v === '::' ||
-      v === '::1' ||
-      v.startsWith('fc') ||
-      v.startsWith('fd') ||
-      v.startsWith('fe80')
-    );
+/**
+ * Every address a public website must never resolve to. Node matches an IPv4-mapped IPv6 address
+ * (`::ffff:7f00:1`, the form a URL turns `[::ffff:127.0.0.1]` into) against the IPv4 rules, so
+ * they are covered too. NAT64 and 6to4 hide an IPv4 address inside an IPv6 one: blocked whole.
+ */
+const NON_PUBLIC = new BlockList();
+for (const [net, bits] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 3],
+] as const) {
+  NON_PUBLIC.addSubnet(net, bits, 'ipv4');
+}
+for (const [net, bits] of [
+  ['::', 96],
+  ['::1', 128],
+  ['64:ff9b::', 96],
+  ['64:ff9b:1::', 48],
+  ['100::', 64],
+  ['2001:db8::', 32],
+  ['2002::', 16],
+  ['fc00::', 7],
+  ['fe80::', 10],
+  ['fec0::', 10],
+  ['ff00::', 8],
+] as const) {
+  NON_PUBLIC.addSubnet(net, bits, 'ipv6');
+}
+
+export function isPrivateIp(ip: string): boolean {
+  const address = ip.split('%')[0];
+  const family = isIP(address);
+  if (family === 0) {
+    return true; // not an address we can judge: refuse
   }
-  const [a, b] = ip.split('.').map(Number);
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    a >= 224
-  );
+  return NON_PUBLIC.check(address, family === 4 ? 'ipv4' : 'ipv6');
+}
+
+/**
+ * Used as the connection's DNS lookup, so the address that is checked is the address that is
+ * connected to (a name that answers "public" to a first lookup and "127.0.0.1" to a second one
+ * cannot slip through).
+ */
+const publicOnlyLookup: LookupFunction = (hostname, options, callback) => {
+  dnsLookupCb(hostname, { all: true, verbatim: true }, (err, addrs) => {
+    if (err) {
+      callback(err, '', 4);
+      return;
+    }
+    if (addrs.length === 0 || addrs.some((a) => isPrivateIp(a.address))) {
+      callback(new WebsiteError("That address isn't a public website."), '', 4);
+      return;
+    }
+    if (options.all) {
+      (callback as unknown as (e: null, a: typeof addrs) => void)(null, addrs);
+      return;
+    }
+    callback(null, addrs[0].address, addrs[0].family);
+  });
+};
+
+interface Reply {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: http.IncomingMessage;
+}
+
+/** One GET to a checked address. No automatic redirects, no compression, one overall deadline. */
+function safeGet(url: URL, headers: Record<string, string>): Promise<Reply> {
+  return new Promise((resolve, reject) => {
+    const send = url.protocol === 'https:' ? https.request : http.request;
+    const req = send(
+      url,
+      {
+        method: 'GET',
+        headers: { ...headers, 'accept-encoding': 'identity' },
+        lookup: publicOnlyLookup,
+        signal: AbortSignal.timeout(PAGE_TIMEOUT_MS),
+      },
+      (res) =>
+        resolve({
+          status: res.statusCode ?? 0,
+          headers: res.headers,
+          body: res,
+        }),
+    );
+    req.on('error', (e) =>
+      reject(
+        e instanceof WebsiteError
+          ? e
+          : new WebsiteError(
+              "We couldn't read that website. Check the address and try again.",
+            ),
+      ),
+    );
+    req.end();
+  });
 }
 
 /** Blocks requests to localhost / private networks (SSRF), including via DNS names that resolve there. */
@@ -86,46 +172,50 @@ async function fetchPage(
   let url = new URL(rawUrl);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     await assertPublicUrl(url);
-    const res = await fetch(url, {
-      redirect: 'manual',
-      signal: AbortSignal.timeout(PAGE_TIMEOUT_MS),
-      headers: {
-        'user-agent': 'SmartconferuBot/1.0 (+conference auto-fill)',
-        accept: script
-          ? 'application/javascript,text/javascript,*/*'
-          : 'text/html,application/xhtml+xml',
-      },
+    const res = await safeGet(url, {
+      'user-agent': 'SmartconferuBot/1.0 (+conference auto-fill)',
+      accept: script
+        ? 'application/javascript,text/javascript,*/*'
+        : 'text/html,application/xhtml+xml',
     });
-    const location = res.headers.get('location');
+    const location = res.headers.location;
     if (res.status >= 300 && res.status < 400 && location) {
+      res.body.destroy();
       url = new URL(location, url);
       continue;
     }
-    if (!res.ok) {
+    if (res.status < 200 || res.status >= 300) {
+      res.body.destroy();
       throw new WebsiteError(`The website answered with HTTP ${res.status}.`);
     }
-    const type = res.headers.get('content-type') ?? '';
+    const type = res.headers['content-type'] ?? '';
     if (
       script
         ? !/javascript|ecmascript/i.test(type)
         : !/html|xml|text\/plain/i.test(type)
     ) {
+      res.body.destroy();
       throw new WebsiteError("That address isn't a web page.");
     }
     // At most PAGE_BYTE_LIMIT bytes (more for a script bundle: emails can sit near its end).
     const limit = script ? SCRIPT_BYTE_LIMIT : PAGE_BYTE_LIMIT;
-    const reader = res.body!.getReader();
-    const chunks: Uint8Array[] = [];
+    const chunks: Buffer[] = [];
     let size = 0;
-    while (size < limit) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
+    try {
+      for await (const chunk of res.body) {
+        chunks.push(chunk as Buffer);
+        size += (chunk as Buffer).length;
+        if (size >= limit) {
+          break;
+        }
       }
-      chunks.push(value);
-      size += value.length;
+    } catch {
+      throw new WebsiteError(
+        "We couldn't read that website. Check the address and try again.",
+      );
+    } finally {
+      res.body.destroy();
     }
-    reader.cancel().catch(() => undefined);
     return { url, html: new TextDecoder().decode(Buffer.concat(chunks)) };
   }
   throw new WebsiteError('The website redirected too many times.');

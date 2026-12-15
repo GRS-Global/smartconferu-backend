@@ -26,6 +26,7 @@ import {
   stripTags,
   VALID_EMAIL,
 } from '../../core/email/email-render.js';
+import { sanitizeEmailHtml } from '../../core/email/email-sanitize.js';
 import { EMAIL_SAMPLE_VALUES } from '../../core/email/email-samples.js';
 import { emailAttachesPaper } from '../../core/policy/conference-policy.js';
 import {
@@ -1039,7 +1040,9 @@ export class CommunicationsService {
             submissionId: one?.id ?? null,
             to,
             subject: renderTemplate(dto.subject, values, { html: false }),
-            body: renderTemplate(dto.body, values, { html: true }),
+            body: renderTemplate(sanitizeEmailHtml(dto.body), values, {
+              html: true,
+            }),
           };
         },
       );
@@ -1158,7 +1161,9 @@ export class CommunicationsService {
           recipientType: 'Super Admin',
           to: { email: me.email, name: me.name },
           subject: `[Test] ${renderTemplate(subject, EMAIL_SAMPLE_VALUES, { html: false })}`,
-          body: renderTemplate(body, EMAIL_SAMPLE_VALUES, { html: true }),
+          body: renderTemplate(sanitizeEmailHtml(body), EMAIL_SAMPLE_VALUES, {
+            html: true,
+          }),
         },
         { sentBy: user.id },
       );

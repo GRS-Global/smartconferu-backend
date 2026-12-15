@@ -164,6 +164,33 @@ describe('Submissions, screening and the email queue', () => {
   }
 
   describe('submitting', () => {
+    it('limits how many co-author emails one person can cause in a day (security: spam relay)', async () => {
+      const chair = await person({ firstName: 'Carla', lastName: 'Chair' });
+      const author = await person({ firstName: 'Ada', lastName: 'Author' });
+      const conferenceId = await openConference(chair);
+      const fifty = (batch: number) => [
+        { name: 'Ada Author', email: author.email, corresponding: true },
+        ...Array.from({ length: 49 }, (_, i) => ({
+          name: `Guest ${batch} ${i}`,
+          email: `guest-${batch}-${i}@spam.example`,
+        })),
+      ];
+      const send = (batch: number) =>
+        as(author.token).post(`/conferences/${conferenceId}/submissions`, {
+          ...paper(fifty(batch)),
+          title: `Many authors paper ${batch}`,
+        });
+      await send(1).expect(201);
+      await send(2).expect(201);
+      const refused = await send(3).expect(429);
+      expect(refused.body.code).toBe('RATE_LIMITED');
+      // Nothing of the refused paper was kept or mailed.
+      const { rows } = await t.db.query<{ n: number }>(
+        `select count(*)::int as n from email_log where to_email like 'guest-3-%'`,
+      );
+      expect(rows[0].n).toBe(0);
+    });
+
     it('creates the paper, links co-authors and queues the emails with it', async () => {
       const { chair, author, coAuthor, submission } = await submitted();
       expect(submission).toMatchObject({

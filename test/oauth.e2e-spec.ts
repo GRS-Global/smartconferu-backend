@@ -199,6 +199,38 @@ describe('Sign-in with Google, Microsoft and ORCID', () => {
       );
     });
 
+    it('removes the password of a never-verified account Google then proves (security: pre-hijack)', async () => {
+      await http()
+        .post('/api/v1/auth/register')
+        .send({
+          email: 'ada@gmail.com',
+          password: 'attacker knows this',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          affiliation: 'Somewhere',
+          designation: 'Professor',
+          country: 'India',
+          termsVersion: '2026-10-01',
+        })
+        .expect(202);
+      const result = await providerSignIn('google', ada);
+      expect(result.params.status).toBe('signed_in');
+      expect(await userCount()).toBe(1);
+      await http()
+        .post('/api/v1/auth/sign-in')
+        .send({ email: 'ada@gmail.com', password: 'attacker knows this' })
+        .expect(401);
+    });
+
+    it('keeps the password of an account that was already verified', async () => {
+      const existing = await t.createUser({ email: 'ada@gmail.com' });
+      await providerSignIn('google', ada);
+      await http()
+        .post('/api/v1/auth/sign-in')
+        .send({ email: existing.email, password: existing.password })
+        .expect(200);
+    });
+
     it('never links on an address Google has not verified', async () => {
       await t.createUser({ email: 'ada@gmail.com' });
       await providerSignIn('google', { ...ada, email_verified: false });

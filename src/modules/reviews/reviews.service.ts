@@ -698,16 +698,19 @@ export class ReviewsService {
               reviewerId: member.userId!,
               dueAt,
               assignedBy: user.id,
+              // A paper the chair gives is accepted from the start; the reviewer can still decline it (with a reason).
+              status: 'accepted',
+              respondedAt: new Date(),
             }),
           );
         } else if (found.status === 'declined' || found.status === 'removed') {
           given.push(
             await this.reviews.updateAssignment(tx, found.id, {
-              status: 'assigned',
+              status: 'accepted',
               dueAt,
               assignedBy: user.id,
               assignedAt: new Date(),
-              respondedAt: null,
+              respondedAt: new Date(),
               declineReason: null,
             }),
           );
@@ -916,13 +919,32 @@ export class ReviewsService {
         user,
         assignmentId,
       );
-      if (assignment.status !== 'assigned') {
+      if (assignment.status === 'accepted' && dto.accept) {
+        return this.reloadAssignment(tx, user, assignment.id, access); // already accepted when the chair gave it
+      }
+      if (
+        assignment.status !== 'assigned' &&
+        assignment.status !== 'accepted'
+      ) {
         throw AppException.businessRule(
-          'You have already answered for this paper.',
+          assignment.status === 'submitted'
+            ? 'Your review is already sent, so the paper can no longer be declined.'
+            : 'You have already answered for this paper.',
         );
       }
       if (submission.status === 'withdrawn') {
         throw AppException.businessRule('This paper has been withdrawn.');
+      }
+      if (!dto.accept && !dto.reason?.trim()) {
+        throw AppException.validation(
+          'Tell the chair why you are declining this paper.',
+          [
+            {
+              field: 'reason',
+              errors: ['Tell the chair why you are declining this paper.'],
+            },
+          ],
+        );
       }
       await this.reviews.updateAssignment(tx, assignment.id, {
         status: dto.accept ? 'accepted' : 'declined',

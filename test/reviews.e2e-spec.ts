@@ -358,7 +358,7 @@ describe('Peer review and decisions', () => {
       expect(res.body.view).toBe('chair');
       expect(res.body.assignments).toHaveLength(1);
       expect(res.body.assignments[0]).toMatchObject({
-        status: 'assigned',
+        status: 'accepted',
         byChair: false,
         reviewer: { userId: s.reviewer.id, name: 'Rae Viewer' },
         dueAt: '2027-04-30T23:59:59.000Z',
@@ -558,7 +558,7 @@ describe('Peer review and decisions', () => {
         .expect(200);
       expect(again.body.assignments[0]).toMatchObject({
         id: assignmentId,
-        status: 'assigned',
+        status: 'accepted',
       });
     });
   });
@@ -573,6 +573,41 @@ describe('Peer review and decisions', () => {
         .expect(200);
       return { ...s, assignmentId: res.body.assignments[0].id as string };
     }
+
+    it('gives the paper as already accepted, and a decline needs a reason', async () => {
+      const s = await assigned();
+      const mine = await as(s.reviewer.token)
+        .get('/me/review-assignments')
+        .expect(200);
+      expect(mine.body[0]).toMatchObject({
+        status: 'accepted',
+        can: { respond: true },
+      });
+      await as(s.reviewer.token)
+        .post(`/assignments/${s.assignmentId}/respond`, { accept: false })
+        .expect(400);
+      await as(s.reviewer.token)
+        .post(`/assignments/${s.assignmentId}/respond`, {
+          accept: false,
+          reason: '   ',
+        })
+        .expect(400);
+      // accepting again is harmless
+      await as(s.reviewer.token)
+        .post(`/assignments/${s.assignmentId}/respond`, { accept: true })
+        .expect(200);
+      const res = await as(s.reviewer.token)
+        .post(`/assignments/${s.assignmentId}/respond`, {
+          accept: false,
+          reason: 'Outside my area',
+        })
+        .expect(200);
+      expect(res.body).toMatchObject({
+        status: 'declined',
+        declineReason: 'Outside my area',
+      });
+      expect(await bell(s.chair.id)).toEqual(['assignment_declined']);
+    });
 
     it('lets the reviewer decline with a reason, and tells the chairs', async () => {
       const s = await assigned();
@@ -606,7 +641,7 @@ describe('Peer review and decisions', () => {
       expect(queue.body[0]).toMatchObject({
         id: s.assignmentId,
         status: 'accepted',
-        can: { respond: false, review: true },
+        can: { respond: true, review: true },
         paper: {
           paperId: 'ICX-1',
           title: 'Graph networks for protein folding',

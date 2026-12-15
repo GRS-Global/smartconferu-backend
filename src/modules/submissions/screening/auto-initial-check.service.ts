@@ -1,6 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { Executor, Tx } from '../../../core/database/database.types.js';
 import { PlanService } from '../../../core/plan/plan.service.js';
+import { FileStorage } from '../../../core/storage/file-storage.js';
+import { pdfFacts } from '../../ai/paper-text.js';
 import { ScreeningNoticeService } from '../screening-notice.service.js';
 import {
   type FileRow,
@@ -8,6 +10,7 @@ import {
   SubmissionsRepository,
 } from '../submissions.repository.js';
 import type { AutoCheck } from './auto-check.js';
+import { mismatchWithFile } from './auto-check-verify.js';
 import {
   evaluateCheck,
   type ScreeningConfig,
@@ -40,6 +43,7 @@ export class AutoInitialCheckService {
     private readonly submissions: SubmissionsRepository,
     private readonly plan: PlanService,
     private readonly notices: ScreeningNoticeService,
+    private readonly storage: FileStorage,
   ) {}
 
   /** AI mode is on for the conference (and part of its plan). */
@@ -115,6 +119,19 @@ export class AutoInitialCheckService {
     }
   }
 
+  /** Reads the stored file and compares it with the result; null when they agree. */
+  private async mismatchWithStoredFile(
+    file: FileRow,
+    auto: AutoCheck,
+  ): Promise<string | null> {
+    try {
+      const facts = await pdfFacts(await this.storage.get(file.storagePath));
+      return mismatchWithFile(auto, facts);
+    } catch {
+      return "The file could not be read to confirm the browser's result";
+    }
+  }
+
   /** Decides the version from a certain result. Returns what AI mode did, or undefined when it's off. */
   private async decide(
     tx: Tx,
@@ -166,6 +183,16 @@ export class AutoInitialCheckService {
           : 'Not sure of the layout or language',
         at,
       };
+    }
+
+    // The result came from the author's browser: before it decides anything, check it against the file.
+    const mismatch = await this.mismatchWithStoredFile(file, auto);
+    if (mismatch) {
+      this.logger.warn(
+        { submissionId: submission.id, version: file.version },
+        'Auto check result does not match the file; left for the chair',
+      );
+      return { outcome: 'left_for_chair', reason: mismatch, at };
     }
 
     const { criteria, settings } = config;

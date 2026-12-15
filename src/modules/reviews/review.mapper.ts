@@ -73,7 +73,10 @@ export function toAssignment(
         }
       : null,
     can: {
-      respond: own && a.status === 'assigned',
+      respond:
+        own &&
+        (a.status === 'assigned' ||
+          (a.status === 'accepted' && rules.canEditOwnReview(access))),
       review:
         own &&
         (b.review

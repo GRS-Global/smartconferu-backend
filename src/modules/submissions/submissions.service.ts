@@ -50,6 +50,8 @@ import { appPaths } from '../../core/http/app-paths.js';
 
 /** How many authors must give an email when an author submits (fewer when the paper has fewer authors). Same number in the frontend. */
 const AUTHOR_EMAILS_REQUIRED = 2;
+/** "Added as a co-author" emails one person's papers may send in 24 hours (chairs are not held by it). */
+const MAX_COAUTHOR_EMAILS_PER_DAY = 100;
 
 /**
  * The author list's rules. Each email once; at least one corresponding author, each with an email;
@@ -298,6 +300,9 @@ export class SubmissionsService {
         submission.id,
         authors,
       );
+      if (!onBehalf) {
+        await this.limitCoAuthorEmails(tx, user, added.length);
+      }
       const ctx = await this.context(tx, user, info, submission.id);
       const pid = paperId(info.acronym, submission.paperNo);
 
@@ -516,6 +521,9 @@ export class SubmissionsService {
         submissionId,
         list,
       );
+      if (!rules.isChair(access.conference)) {
+        await this.limitCoAuthorEmails(tx, user, added.length);
+      }
       const info = (await this.submissions.conferenceInfo(
         tx,
         submission.conferenceId,
@@ -859,7 +867,10 @@ export class SubmissionsService {
         client,
         'submission.authors_emailed',
         submissionId,
-        { recipients: people.length },
+        {
+          recipients: people.length,
+          subject: stripTags(dto.subject).slice(0, 200),
+        },
       );
       return { queued: result.queued, skipped: result.skipped };
     });
@@ -1047,6 +1058,33 @@ export class SubmissionsService {
       authors: bundle.authors,
       actor,
     };
+  }
+
+  /**
+   * One person can only have so many "you were added as a co-author" emails go out in a day, so
+   * the author list can't be used to mail strangers. Over the limit the whole change is refused
+   * (the caller's transaction rolls back). A chair adding authors is not held by it.
+   */
+  private async limitCoAuthorEmails(
+    tx: Tx,
+    user: AuthUser,
+    adding: number,
+  ): Promise<void> {
+    if (adding === 0) {
+      return;
+    }
+    const sent = await this.submissions.coAuthorEmailsSentBy(
+      tx,
+      user.id,
+      new Date(Date.now() - 24 * 3_600_000),
+    );
+    if (sent + adding > MAX_COAUTHOR_EMAILS_PER_DAY) {
+      throw new AppException(
+        HttpStatus.TOO_MANY_REQUESTS,
+        ErrorCode.RATE_LIMITED,
+        'You have added many co-authors today. Please try again tomorrow, or ask a chair of the conference to add the authors.',
+      );
+    }
   }
 
   /** Co-authors with an account are told in their bell that they were added. */

@@ -620,6 +620,51 @@ describe('Frontend connection helpers', () => {
       ).toBe(true);
     });
 
+    it('sends a chair email without forms, pictures, scripts or unsafe links (security: phishing)', async () => {
+      const { chair, author, paper } = await setup();
+      await as(chair.token)
+        .post(`/submissions/${paper.id}/email`, {
+          to: [author.email],
+          subject: 'Please confirm',
+          body:
+            '<p>Hi {{first_name}}, <b>please</b> sign in at ' +
+            '<a href="https://conf.example/confirm" onclick="steal()">our site</a> ' +
+            'or <a href="javascript:steal()">here</a>.</p>' +
+            '<img src="https://evil.example/pixel.gif">' +
+            '<form action="https://evil.example"><input name="password"></form>' +
+            '<script>steal()</script>',
+        })
+        .expect(200);
+      await t.sendQueuedEmails();
+      const mail = t
+        .outbox()
+        .find((m) => m.to === author.email && m.subject === 'Please confirm');
+      expect(mail).toBeDefined();
+      expect(mail!.html).toContain('href="https://conf.example/confirm"');
+      expect(mail!.html).toContain('<b>please</b>');
+      for (const bad of [
+        '<img',
+        '<form',
+        '<input',
+        '<script',
+        'javascript:',
+        'onclick',
+      ]) {
+        expect(mail!.html, bad).not.toContain(bad);
+      }
+      // The audit entry says who sent what to how many.
+      const audit = await t.db.query<{
+        data: { recipients: number; subject: string };
+      }>(
+        `select data from audit_log where action = 'submission.authors_emailed' and actor_id = $1`,
+        [chair.id],
+      );
+      expect(audit.rows[0].data).toEqual({
+        recipients: 1,
+        subject: 'Please confirm',
+      });
+    });
+
     it('asks the authors to fix something; a new version answers it', async () => {
       const { chair, author, paper } = await setup();
       const ask = (token: string, body: object) =>
