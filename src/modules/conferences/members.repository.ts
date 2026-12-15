@@ -235,7 +235,14 @@ export class MembersRepository {
     }
     return tx
       .insert(reviewAssignments)
-      .values(waiting.map((w) => ({ ...w, reviewerId })))
+      .values(
+        waiting.map((w) => ({
+          ...w,
+          reviewerId,
+          status: 'accepted' as const,
+          respondedAt: new Date(),
+        })),
+      )
       .onConflictDoNothing()
       .returning({
         submissionId: reviewAssignments.submissionId,

@@ -356,7 +356,7 @@ describe('Review rounds: a revised paper goes back to its reviewers', () => {
       [s.sam, s.samAssignment],
     ] as const) {
       const a = await as(who.token).get(`/assignments/${id}`).expect(200);
-      expect(a.body).toMatchObject({ status: 'assigned', review: null });
+      expect(a.body).toMatchObject({ status: 'accepted', review: null });
       const f = await as(who.token)
         .get(`/assignments/${id}/review-form`)
         .expect(200);
@@ -493,7 +493,7 @@ describe('Review rounds: a revised paper goes back to its reviewers', () => {
     const raeAssignment = await as(s.rae.token)
       .get(`/assignments/${s.raeAssignment}`)
       .expect(200);
-    expect(raeAssignment.body.status).toBe('assigned');
+    expect(raeAssignment.body.status).toBe('accepted');
     const [note] = await bell(s.chair.id, 'round_started');
     expect(note.body).toContain('Sam Second');
   });

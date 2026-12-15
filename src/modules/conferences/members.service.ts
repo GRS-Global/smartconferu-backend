@@ -41,7 +41,7 @@ function toMember(row: MemberWithPerson): MemberResponse {
     email: row.email ?? m.invitedEmail,
     affiliation: row.affiliation,
     photoPath: row.photoPath,
-    expertise: m.expertise,
+    expertise: [...new Set(m.expertise)],
     maxPapers: m.maxPapers,
     invitedAt: m.invitedAt.toISOString(),
     respondedAt: m.respondedAt?.toISOString() ?? null,

@@ -439,6 +439,16 @@ const REMINDER_VERSIONS: readonly TemplateVersion[] = [
   },
 ];
 
+/** The optional "Plagiarism check passed" email: its own words, plus the wordings the conference adds. */
+const PASSED_VERSIONS: readonly TemplateVersion[] = [
+  {
+    id: '',
+    choice: 'standard',
+    label: 'Standard email',
+    hint: 'The platform wording, or your own edit of it.',
+  },
+];
+
 export const TEMPLATE_VERSIONS: Readonly<
   Record<string, readonly TemplateVersion[]>
 > = {
@@ -451,6 +461,7 @@ export const TEMPLATE_VERSIONS: Readonly<
   screeningCorrectionReminder: REMINDER_VERSIONS,
   screeningCorrectionLastChance: REMINDER_VERSIONS,
   screeningCorrectionFinal: REMINDER_VERSIONS,
+  screeningPassed: PASSED_VERSIONS,
 };
 
 /**
@@ -473,6 +484,8 @@ export const REASON_FAMILIES: readonly (readonly string[])[] = [
     'screeningRevisionLastChance',
     'screeningRevisionFinal',
   ],
+  // The optional "Plagiarism check passed" email: it has no fixed versions, only reasons (wordings) the conference adds.
+  ['screeningPassed'],
 ];
 export const CUSTOM_VERSION_EMAILS: readonly string[] = REASON_FAMILIES.flat();
 /** The emails that share their reasons with this one (itself included), or [] when it takes none. */

@@ -1351,6 +1351,179 @@ describe('Paper files, screening settings and AI mode', () => {
       expect(await names('main')).not.toContain('paper.pdf');
     });
 
+    it('tells the author the Plagiarism Check is passed (optional email), with a wording the conference added, and the paper only when the conference switched that on', async () => {
+      const { chair, author, submissionId, conferenceId } = await waiting(
+        { similarity: 5, ai: 2 },
+        3,
+      );
+      const preview = (version?: string) =>
+        as(chair.token).post(
+          `/submissions/${submissionId}/screening/1/preview`,
+          { stage: 'clear', kind: 'main', ...(version ? { version } : {}) },
+        );
+      // The standard email, no reasons or figures: only wordings of the conference's own can be added.
+      const first = await preview().expect(200);
+      expect(first.body).toMatchObject({
+        templateKey: 'screeningPassed',
+        version: 'standard',
+        attachments: [],
+        attachPaper: false,
+      });
+      expect(first.body.subject).toMatch(/Plagiarism check passed/);
+      expect(first.body.versions).toHaveLength(1);
+      const listed = (
+        await as(chair.token)
+          .get(`/conferences/${conferenceId}/email-templates`)
+          .expect(200)
+      ).body.templates.find(
+        (x: { key: string }) => x.key === 'screeningPassed',
+      );
+      expect(listed.canAddVersions).toBe(true);
+      // The paper does not go with it unless the chair switches it on (off by default).
+      expect(listed.attachPaper).toBe(false);
+
+      // A wording of the conference's own is a choice, and what is sent when picked.
+      await as(chair.token)
+        .put(
+          `/conferences/${conferenceId}/email-templates/screeningPassed__x_warmcl1`,
+          {
+            label: 'Warm welcome',
+            subject: 'Great news about {{submission_id}}',
+            body: '<p>Dear {{first_name}}, {{paper_title}} is clear. Well done!</p>',
+          },
+        )
+        .expect(200);
+      const picked = await preview('x_warmcl1').expect(200);
+      expect(picked.body).toMatchObject({
+        version: 'x_warmcl1',
+        templateKey: 'screeningPassed__x_warmcl1',
+      });
+      expect(picked.body.versions).toHaveLength(2);
+      await preview('x_nope9999').expect(400);
+
+      const sent = await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'clear',
+          kind: 'main',
+          version: 'x_warmcl1',
+        })
+        .expect(200);
+      expect(sent.body.queued).toBeGreaterThan(0);
+      const mail = await t.db.query<{ subject: string }>(
+        'select subject from email_log where to_email = $1 order by created_at desc limit 1',
+        [author.email],
+      );
+      expect(mail.rows[0].subject).toMatch(/^Great news about /);
+      // With the switch on, the preview names the paper and the email carries it.
+      await as(chair.token)
+        .put(`/conferences/${conferenceId}/email-templates/screeningPassed`, {
+          attachPaper: true,
+        })
+        .expect(200);
+      // The first (no paper) email goes out before the next one is queued.
+      await t.sendQueuedEmails();
+      const withPaper = await preview('x_warmcl1').expect(200);
+      expect(withPaper.body.attachPaper).toBe(true);
+      expect(withPaper.body.attachments).toEqual(['paper.pdf']);
+      t.outbox().length = 0;
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'clear',
+          kind: 'main',
+          version: 'x_warmcl1',
+        })
+        .expect(200);
+      await t.sendQueuedEmails();
+      const carried = t
+        .outbox()
+        .filter((m) => m.to === author.email)
+        .at(-1)!;
+      expect(carried.attachments?.map((x) => x.filename)).toEqual([
+        'paper.pdf',
+      ]);
+      // Sending the standard one needs no version, and the sender must be a chair.
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'clear',
+          kind: 'main',
+        })
+        .expect(200);
+      await as(author.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'clear',
+          kind: 'main',
+        })
+        .expect(403);
+    });
+
+    it('the plagiarism report goes with the "check passed" email only when the chair asks for it', async () => {
+      const { chair, author, submissionId } = await setup();
+      await as(author.token)
+        .upload(submissionId, pdf(), 'paper.pdf')
+        .expect(201);
+      const stored = await http()
+        .post(api(`/submissions/${submissionId}/plagiarism-reports`))
+        .set('Authorization', `Bearer ${chair.token}`)
+        .attach(
+          'files',
+          textPdf(['Integrity Overview', '8% Overall Similarity']),
+          'r.pdf',
+        )
+        .expect(201);
+      const file = stored.body.reports[0] as { name: string; path: string };
+      await as(chair.token)
+        .put(`/submissions/${submissionId}/screening/1`, {
+          record: {
+            check: { decision: 'passed' },
+            report: {
+              similarity: 8,
+              ai: 1,
+              files: [file.name],
+              file: file.name,
+            },
+            paths: { [file.name]: file.path },
+            outcome: { kind: 'clear' },
+          },
+        })
+        .expect(200);
+      const preview = (attachReport?: boolean) =>
+        as(chair.token).post(
+          `/submissions/${submissionId}/screening/1/preview`,
+          {
+            stage: 'clear',
+            kind: 'main',
+            ...(attachReport ? { attachReport } : {}),
+          },
+        );
+      expect((await preview().expect(200)).body.attachments).toEqual([]);
+      expect((await preview(true).expect(200)).body.attachments).toEqual([
+        file.name,
+      ]);
+      const notify = (attachReport?: boolean) =>
+        as(chair.token)
+          .post(`/submissions/${submissionId}/screening/1/notify`, {
+            stage: 'clear',
+            kind: 'main',
+            ...(attachReport ? { attachReport } : {}),
+          })
+          .expect(200);
+      t.outbox().length = 0;
+      await notify();
+      await t.sendQueuedEmails();
+      expect(
+        t.outbox().find((m) => m.to === author.email)!.attachments ?? [],
+      ).toHaveLength(0);
+      t.outbox().length = 0;
+      await notify(true);
+      await t.sendQueuedEmails();
+      expect(
+        t
+          .outbox()
+          .find((m) => m.to === author.email)!
+          .attachments?.map((x) => x.filename),
+      ).toEqual([file.name]);
+    });
+
     it('the preview is for chairs of the conference only', async () => {
       const { author, submissionId } = await waiting(
         { similarity: 40, ai: 5 },

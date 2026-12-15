@@ -547,9 +547,6 @@ describe('License requests and Activity Logs', () => {
         .post(`/assignments/${aid}/remind`, {})
         .expect(204);
       await as(s.reviewer.token)
-        .post(`/assignments/${aid}/respond`, { accept: true })
-        .expect(200);
-      await as(s.reviewer.token)
         .post(`/assignments/${aid}/extension-request`, { date: '2099-05-30' })
         .expect(200);
       await as(s.chair.token)
@@ -575,18 +572,15 @@ describe('License requests and Activity Logs', () => {
       const text = rev.map((e) => e.description).join(' | ');
       expect(text).toMatch(/You were assigned as a reviewer for ICX-1/);
       expect(text).toMatch(/The chair sent you a reminder about ICX-1/);
-      expect(text).toMatch(/You accepted ICX-1/);
       expect(text).toMatch(/You asked for more time on ICX-1/);
       expect(rev.every((e) => e.module === 'Peer Review')).toBe(true);
       expect(rev.every((e) => e.reviewerName === null)).toBe(true);
       expect(
         rev.find((e) => /sent you a reminder/.test(e.description)),
       ).toMatchObject({ actorName: 'The chair', actorRole: 'chair' });
-      expect(rev.find((e) => /You accepted/.test(e.description))).toMatchObject(
-        {
-          actorRole: 'reviewer',
-        },
-      );
+      expect(
+        rev.find((e) => /asked for more time/.test(e.description)),
+      ).toMatchObject({ actorRole: 'reviewer' });
       // another reviewer, who was not given the paper, sees none of it
       expect(await mine(other.token, 'reviewer')).toEqual([]);
 

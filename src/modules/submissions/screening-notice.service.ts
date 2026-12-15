@@ -50,7 +50,7 @@ import {
 } from '../../core/time/time-zones.js';
 
 export interface ScreeningNotice {
-  stage: 'correction' | 'revision' | 'reject';
+  stage: 'correction' | 'revision' | 'reject' | 'clear';
   /** main: the first email; reminder: Reminder 1; last: Reminder 2 (the last day); final: the chair's Last chance after the deadline. */
   kind: 'main' | 'reminder' | 'last' | 'final';
   coAuthors: boolean;
@@ -60,6 +60,8 @@ export interface ScreeningNotice {
   bell?: boolean;
   /** Report files (names) the chair took off this email; they stay on the version. */
   skipFiles?: readonly string[];
+  /** Plagiarism check passed email: send the report(s) of the version too (default no). */
+  attachReport?: boolean;
   /** Plagiarism Check revision emails: the version the chair picked (else the saved one, else the report's). */
   version?: string;
 }
@@ -201,7 +203,7 @@ export class ScreeningNoticeService {
     tx: Tx,
     submission: SubmissionRow,
     version: number,
-    notice: Pick<ScreeningNotice, 'stage' | 'kind' | 'version'>,
+    notice: Pick<ScreeningNotice, 'stage' | 'kind' | 'version' | 'attachReport'>,
     by: AuthUser,
     deadline?: string,
   ) {
@@ -242,7 +244,11 @@ export class ScreeningNoticeService {
       ...(plagiarism ? { plagiarism } : {}),
       ...(correction ? { correction } : {}),
       ...(notice.version ? { version: notice.version } : {}),
+      ...(notice.attachReport ? { attachReport: true } : {}),
     });
+    if (notice.stage === 'clear') {
+      return this.clearPreview(tx, submission, emails, notice.version);
+    }
     const first = emails.find(
       (e): e is Extract<typeof e, { template: string }> => 'template' in e,
     );
@@ -315,6 +321,69 @@ export class ScreeningNoticeService {
   }
 
   /**
+   * The preview of the optional "Plagiarism check passed" email. It has no fixed versions (no figures, no reasons to
+   * tick): the chair can pick the standard wording or a wording the conference added in Email Templates.
+   */
+  private async clearPreview(
+    tx: Tx,
+    submission: SubmissionRow,
+    emails: Awaited<ReturnType<SubmissionEmailsService['screening']>>,
+    picked: string | undefined,
+  ) {
+    const first = emails.find(
+      (e): e is Extract<typeof e, { template: string }> => 'template' in e,
+    );
+    if (!first) {
+      throw AppException.businessRule(
+        'No author of this paper has an email address on file.',
+      );
+    }
+    await this.requireReason(
+      tx,
+      submission.conferenceId,
+      'screeningPassed',
+      picked,
+    );
+    const email = await this.emails.preview(tx, first);
+    const reasons = await this.reasonsOf(
+      tx,
+      submission.conferenceId,
+      'screeningPassed',
+    );
+    const shownId = email.templateKey.includes('__')
+      ? email.templateKey.split('__')[1]
+      : '';
+    return {
+      ...email,
+      attachments: (first.attachments ?? []).map((a) => a.fileName),
+      // Whether the conference sends the paper with this email (its switch in Email Templates; off by default).
+      attachPaper: emailAttachesPaper(
+        (
+          await tx
+            .select({ settings: conferences.settings })
+            .from(conferences)
+            .where(eq(conferences.id, submission.conferenceId))
+        )[0]?.settings,
+        'screeningPassed',
+      ),
+      versions: [
+        {
+          id: 'standard',
+          label: 'Standard email',
+          hint: 'The platform wording, or your own edit of it in Email Templates.',
+        },
+        ...reasons.map((r) => ({
+          id: r.id,
+          label: r.label,
+          hint: 'A wording you added in Email Templates.',
+        })),
+      ],
+      version: shownId || 'standard',
+      suggestedVersion: 'standard',
+    };
+  }
+
+  /**
    * What the email needs about the paper's check: for a Plagiarism Check revision the conference's limits
    * and place, for an Initial Check correction the check's values (saved, else found in the PDF) and what failed.
    */
@@ -325,7 +394,7 @@ export class ScreeningNoticeService {
     record: ScreeningRecord,
     stage: ScreeningNotice['stage'],
   ): Promise<{ plagiarism?: PlagiarismContext; correction?: CorrectionFacts }> {
-    if (stage === 'reject') return {};
+    if (stage === 'reject' || stage === 'clear') return {};
     const config = screeningConfigOf(
       await this.submissions.conferenceSettings(tx, submission.conferenceId),
     );
@@ -399,20 +468,26 @@ export class ScreeningNoticeService {
               correction: `Correction needed: ${pid}`,
               revision: `Revision required: ${pid}`,
               reject: `Not accepted at screening: ${pid}`,
+              clear: `Plagiarism check passed: ${pid}`,
             }[notice.stage],
-          body: screeningReasons(record, notice.stage).text.slice(0, 300),
+          body:
+            notice.stage === 'clear'
+              ? 'Your paper moves on to peer review.'
+              : screeningReasons(record, notice.stage).text.slice(0, 300),
           conferenceId: info.id,
           submissionId: submission.id,
           link: appPaths.authorPaper(info.slug, pid),
         },
       );
-    if (notice.stage === 'correction' || notice.stage === 'revision') {
+    if (notice.stage !== 'reject') {
       await this.requireReason(
         tx,
         submission.conferenceId,
         notice.stage === 'revision'
           ? 'screeningRevision'
-          : 'screeningCorrection',
+          : notice.stage === 'clear'
+            ? 'screeningPassed'
+            : 'screeningCorrection',
         notice.version,
       );
     }

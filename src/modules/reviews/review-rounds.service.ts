@@ -326,10 +326,10 @@ export class ReviewRoundsService implements OnModuleInit {
     for (const b of carried) {
       given.push(
         await this.reviews.updateAssignment(tx, b.assignment.id, {
-          status: 'assigned',
+          status: 'accepted',
           dueAt,
           assignedAt: now,
-          respondedAt: null,
+          respondedAt: now,
           declineReason: null,
         }),
       );

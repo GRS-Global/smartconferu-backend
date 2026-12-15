@@ -530,13 +530,15 @@ export class SubmissionEmailsService {
     ctx: PaperContext,
     notice: {
       record: ScreeningRecord;
-      stage: 'correction' | 'revision' | 'reject';
+      stage: 'correction' | 'revision' | 'reject' | 'clear';
       kind: 'main' | 'reminder' | 'last' | 'final';
       coAuthors: boolean;
       /** Only these authors (emails), for a reminder timed to each one's morning. */
       only?: readonly string[];
       /** Report files (names) left off this email. */
       skipFiles?: readonly string[];
+      /** Plagiarism check passed: send the version's report(s) too. */
+      attachReport?: boolean;
       /** Plagiarism Check revisions: the conference's limits and place, for the standard wording. */
       plagiarism?: PlagiarismContext;
       /** Initial Check corrections: the check's values and what failed, for the checklist and the version. */
@@ -547,9 +549,12 @@ export class SubmissionEmailsService {
   ): Promise<OutgoingEmail[]> {
     const { record, stage, kind } = notice;
     const pid = this.paperId(ctx);
-    const reasons = screeningReasons(record, stage);
+    const reasons = screeningReasons(
+      record,
+      stage === 'clear' ? 'revision' : stage,
+    );
     const suffix =
-      stage === 'reject'
+      stage === 'reject' || stage === 'clear'
         ? ''
         : (
             {
@@ -565,7 +570,9 @@ export class SubmissionEmailsService {
         ? `screeningCorrection${suffix}`
         : stage === 'revision'
           ? `screeningRevision${suffix}`
-          : 'deskRejection';
+          : stage === 'clear'
+            ? 'screeningPassed'
+            : 'deskRejection';
     const values = {
       submission_id: String(ctx.submission.paperNo),
       paper_title: ctx.submission.title,
@@ -604,7 +611,7 @@ export class SubmissionEmailsService {
     const coAuthors = only ? [] : all.coAuthors;
     // A Plagiarism Check revision or rejection carries the report(s) the chair added to that version.
     const reportFiles =
-      stage === 'correction'
+      stage === 'correction' || (stage === 'clear' && !notice.attachReport)
         ? []
         : screeningReportFiles(record, notice.skipFiles);
     // The conference can send the author's latest paper (PDF) with an Initial Check / Plagiarism Check email (Email Templates).
@@ -625,27 +632,33 @@ export class SubmissionEmailsService {
     // Initial Check correction's first email by the checks that failed. Such an email always names its
     // version ('' = its own text), so the dialog can offer the others.
     const hasVersions =
+      stage === 'clear' ||
       (stage === 'revision' && Boolean(notice.plagiarism)) ||
       (stage === 'correction' && Boolean(notice.correction));
     const version =
-      stage === 'revision' && notice.plagiarism
-        ? chosenVersion(
-            template,
-            record.outcome?.emailVersion,
-            notice.version,
-            () =>
-              plagiarismVersion(plagiarismFigures(record, notice.plagiarism!)),
-          )
-        : stage === 'correction' && notice.correction
+      stage === 'clear'
+        ? // Only a wording the conference added changes it (the email has no fixed versions).
+          chosenVersion(template, undefined, notice.version, () => '')
+        : stage === 'revision' && notice.plagiarism
           ? chosenVersion(
               template,
-              record.correction?.emailVersion,
+              record.outcome?.emailVersion,
               notice.version,
-              // The reminders have no fixed versions: only a reason of the conference's own changes them.
               () =>
-                kind === 'main' ? correctionVersion(notice.correction!) : '',
+                plagiarismVersion(
+                  plagiarismFigures(record, notice.plagiarism!),
+                ),
             )
-          : '';
+          : stage === 'correction' && notice.correction
+            ? chosenVersion(
+                template,
+                record.correction?.emailVersion,
+                notice.version,
+                // The reminders have no fixed versions: only a reason of the conference's own changes them.
+                () =>
+                  kind === 'main' ? correctionVersion(notice.correction!) : '',
+              )
+            : '';
     // Every author who gets this notice gets the same email, the conference's own wording for it (same version, reason,
     // deadline, report and paper), each greeted by their own first name.
     const mailTo = (a: Recipient): TemplateEmail => ({
@@ -659,7 +672,7 @@ export class SubmissionEmailsService {
       ...(attachments.length ? { attachments } : {}),
     });
     const out: OutgoingEmail[] = updates.map(mailTo);
-    if (notice.coAuthors && stage !== 'reject') {
+    if (notice.coAuthors && stage !== 'reject' && stage !== 'clear') {
       const already = new Set(updates.map((a) => key(a.email)));
       out.push(
         ...coAuthors.filter((c) => !already.has(key(c.email))).map(mailTo),
