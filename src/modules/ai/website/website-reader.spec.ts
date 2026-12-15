@@ -1,5 +1,6 @@
 import {
   assertPublicUrl,
+  isPrivateIp,
   pageToText,
   textLiterals,
   unscrambleEmail,
@@ -54,6 +55,44 @@ describe('website reader', () => {
       'ftp://icx.org/',
       'http://[::1]/',
       'http://user:pw@icx.org/',
+    ]) {
+      await expect(assertPublicUrl(new URL(url))).rejects.toThrow();
+    }
+  });
+
+  it('refuses every way of writing a private address (security)', async () => {
+    for (const ip of [
+      '127.0.0.1',
+      '169.254.169.254',
+      '10.1.2.3',
+      '192.168.1.1',
+      '172.20.0.1',
+      '100.64.0.1',
+      '198.18.0.1',
+      '192.0.0.8',
+      '0.0.0.0',
+      '::1',
+      '::',
+      '::7f00:1',
+      '::ffff:7f00:1', // what http://[::ffff:127.0.0.1]/ becomes
+      '::ffff:a9fe:a9fe', // cloud metadata, mapped
+      '::ffff:127.0.0.1',
+      '64:ff9b::7f00:1', // NAT64
+      '2002:7f00:1::', // 6to4
+      'fec0::1',
+      'fe90::1', // inside fe80::/10, not only fe80:
+      'fd12::1',
+      'not-an-ip',
+    ]) {
+      expect(isPrivateIp(ip), ip).toBe(true);
+    }
+    for (const ip of ['8.8.8.8', '93.184.216.34', '2606:4700::1111']) {
+      expect(isPrivateIp(ip), ip).toBe(false);
+    }
+    for (const url of [
+      'http://[::ffff:127.0.0.1]/',
+      'http://[::ffff:169.254.169.254]/latest/meta-data/',
+      'http://[64:ff9b::7f00:1]/',
     ]) {
       await expect(assertPublicUrl(new URL(url))).rejects.toThrow();
     }

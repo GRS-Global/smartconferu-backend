@@ -52,6 +52,8 @@ function checkDesignSize(design: unknown): void {
   }
 }
 
+const SERIAL_SHAPE = /^[A-Z0-9]{1,16}-[A-Z]{2,6}-\d{1,9}$/;
+
 /** Designs, sends, issued certificates, the public check of a certificate ID, and the certificates a person holds. */
 @Injectable()
 export class CertificatesService {
@@ -590,6 +592,9 @@ export class CertificatesService {
 
   /** The public check of a certificate ID: only what is printed on the certificate plus the conference's own details. Counts the check. */
   async verify(serial: string) {
+    // A real ID is letters, digits and dashes only: anything else is refused before it reaches the database.
+    if (!SERIAL_SHAPE.test(serial))
+      throw AppException.notFound('That certificate');
     const [row] = await this.database.db
       .select({
         c: issuedCertificates,
@@ -617,10 +622,12 @@ export class CertificatesService {
         ),
       );
     if (!row) throw AppException.notFound('That certificate');
-    await this.database.db
-      .update(issuedCertificates)
-      .set({ verifiedCount: sql`${issuedCertificates.verifiedCount} + 1` })
-      .where(eq(issuedCertificates.id, row.c.id));
+    // Only a certificate in force is counted (a withdrawn one is not worth a write for anyone).
+    if (!row.c.revokedAt)
+      await this.database.db
+        .update(issuedCertificates)
+        .set({ verifiedCount: sql`${issuedCertificates.verifiedCount} + 1` })
+        .where(eq(issuedCertificates.id, row.c.id));
     if (row.c.revokedAt) {
       // Withdrawn: say so, and nothing about the person.
       return {

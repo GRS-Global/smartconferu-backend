@@ -324,7 +324,7 @@ export class AuthService {
     this.assertActive(user);
     return this.database.transaction(async (tx) => {
       // Receiving the code proves the address.
-      await this.markEmailVerified(user, tx);
+      await this.markEmailVerifiedByOwner(user, tx);
       return this.completeSignIn(user, client, 'code', tx);
     });
   }
@@ -866,6 +866,40 @@ export class AuthService {
         emailVerifiedAt: user.emailVerifiedAt ?? new Date(),
       }),
     };
+  }
+
+  /**
+   * The owner of the address proved it without the password (a provider vouched for it, or an
+   * emailed sign-in code was entered). If the account was registered with a password and never
+   * verified, whoever registered it may be somebody else (a stranger can register your address):
+   * that password was never proven to be the owner's, so it is removed and every session is ended.
+   * The owner sets their own password with "Forgot password".
+   */
+  async markEmailVerifiedByOwner(user: UserRow, tx: Executor): Promise<void> {
+    if (!user.emailVerifiedAt && user.passwordHash) {
+      await this.accounts.update(
+        user.id,
+        { passwordHash: null, failedSignInCount: 0, lockedUntil: null },
+        tx,
+      );
+      await this.sessions.revokeAllForUser(
+        user.id,
+        'unproven_password_removed',
+        undefined,
+        tx,
+      );
+      await this.trustedDevices.forgetAllForUser(user.id, tx);
+      await this.audit.record(
+        {
+          action: 'auth.unproven_password_removed',
+          actorId: user.id,
+          entityType: 'user',
+          entityId: user.id,
+        },
+        tx,
+      );
+    }
+    await this.markEmailVerified(user, tx);
   }
 
   /** Marks the address proven and links what was waiting for it. */

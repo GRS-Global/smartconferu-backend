@@ -66,6 +66,62 @@ export async function pdfToText(
   }
 }
 
+/** What a PDF holds that can be counted: used to check a paper's automatic-check result against the file itself. */
+export interface PdfFacts {
+  /** Pages in the file. */
+  pages: number;
+  /** Pages looked at (the first ones). */
+  sampledPages: number;
+  /** Characters of text, spaces left out, on the sampled pages. */
+  chars: number;
+  /** Sampled pages with a real amount of text (more than 150 characters). */
+  textPages: number;
+  /** The text of the first pages (up to 9000 characters). */
+  sample: string;
+}
+
+export async function pdfFacts(
+  bytes: Uint8Array,
+  samplePages = 8,
+): Promise<PdfFacts> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(bytes),
+    disableFontFace: true,
+    verbosity: 0,
+  });
+  try {
+    const pdf = await task.promise;
+    const sampledPages = Math.min(pdf.numPages, samplePages);
+    let chars = 0;
+    let textPages = 0;
+    let sample = '';
+    for (let p = 1; p <= sampledPages; p++) {
+      const content = await (await pdf.getPage(p)).getTextContent();
+      const text = content.items
+        .map((item) => ('str' in item ? (item as TextItem).str : ''))
+        .join(' ');
+      const count = text.replace(/\s+/g, '').length;
+      chars += count;
+      if (count > 150) {
+        textPages += 1;
+      }
+      if (sample.length < 9000) {
+        sample += text + '\n';
+      }
+    }
+    return {
+      pages: pdf.numPages,
+      sampledPages,
+      chars,
+      textPages,
+      sample: sample.slice(0, 9000),
+    };
+  } finally {
+    await task.destroy();
+  }
+}
+
 const KNOWN_HEADINGS =
   /^(abstract|introduction|background|related work|literature review|preliminaries|method(s|ology)?|approach|proposed (method|model|system|approach|framework)|system (model|design|architecture)|materials and methods|experiment(s|al (setup|results))?|evaluation|results?( and discussion)?|discussion|analysis|limitations|future work|conclusions?( and future work)?|acknowledge?ments?|references|bibliography|appendix)\b/i;
 /** "3. Results", "3.2 Data Set", "IV. EVALUATION", "A. Data": short, numbered, starts with a capital. */

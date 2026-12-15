@@ -13,6 +13,7 @@ import {
   renderTemplate,
   VALID_EMAIL,
 } from '../../core/email/email-render.js';
+import { sanitizeEmailHtml } from '../../core/email/email-sanitize.js';
 import type {
   EmailConference,
   OutgoingEmail,
@@ -367,7 +368,9 @@ export class SubmissionEmailsService {
         recipientType: 'Author',
         to: a,
         subject: renderTemplate(message.subject, values, { html: false }),
-        body: renderTemplate(message.body, values, { html: true }),
+        body: renderTemplate(sanitizeEmailHtml(message.body), values, {
+          html: true,
+        }),
       };
     });
   }

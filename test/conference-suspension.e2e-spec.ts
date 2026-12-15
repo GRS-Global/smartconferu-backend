@@ -110,6 +110,87 @@ describe('Conference suspension', () => {
       .expect(200);
   });
 
+  it('also blocks certificate, logo and invitation-accept routes (not decline), and leaves other conferences alone', async () => {
+    const { chair, admin, id } = await setup();
+    const other = await as(chair.token)
+      .post('/conferences', { acronym: 'OTH 1', title: 'Another conference' })
+      .expect(201);
+    await as(admin.token)
+      .post(`/admin/conferences/${other.body.id}/decision`, { approve: true })
+      .expect(204);
+
+    const design = await as(chair.token)
+      .post(`/conferences/${id}/certificates/designs`, {
+        name: 'Plain',
+        typeKey: 'participation',
+        design: {},
+      })
+      .expect(201);
+    const reviewer = await person();
+    const invite = async (confId: string) =>
+      (
+        await as(chair.token)
+          .post(`/conferences/${confId}/members`, { email: reviewer.email })
+          .expect(201)
+      ).body.member.id as string;
+    const toAccept = await invite(id);
+    const toDecline = await invite(other.body.id);
+    const decliner = await person();
+    const toDeclineHere = (
+      await as(chair.token)
+        .post(`/conferences/${id}/members`, { email: decliner.email })
+        .expect(201)
+    ).body.member.id as string;
+
+    await as(admin.steppedUp)
+      .post(`/admin/conferences/${id}/suspend`, { reason: 'Test' })
+      .expect(204);
+
+    const del = (token: string, path: string) =>
+      http().delete(api(path)).set('Authorization', `Bearer ${token}`);
+    const patch = await as(chair.token)
+      .patch(`/certificate-designs/${design.body.id}`, { name: 'Changed' })
+      .expect(403);
+    expect(patch.body.code).toBe('CONFERENCE_SUSPENDED');
+    await del(chair.token, `/certificate-designs/${design.body.id}`).expect(
+      403,
+    );
+    await as(chair.token)
+      .post(`/conferences/${id}/certificates/designs`, {
+        name: 'New',
+        typeKey: 'participation',
+        design: {},
+      })
+      .expect(403);
+    await del(chair.token, `/files/conference-logo?conferenceId=${id}`).expect(
+      403,
+    );
+
+    const accept = await as(reviewer.token)
+      .post(`/invitations/${toAccept}/accept`)
+      .expect(403);
+    expect(accept.body.code).toBe('CONFERENCE_SUSPENDED');
+    // Saying no stays possible.
+    await as(decliner.token)
+      .post(`/invitations/${toDeclineHere}/decline`)
+      .expect(200);
+    await as(reviewer.token)
+      .post(`/invitations/${toDecline}/accept`)
+      .expect(200);
+
+    // The chair's other conference works as usual.
+    await as(chair.token)
+      .patch(`/conferences/${other.body.id}`, { about: 'Still fine' })
+      .expect(200);
+    await as(chair.token)
+      .post(`/conferences/${other.body.id}/certificates/designs`, {
+        name: 'Fine',
+        typeKey: 'participation',
+        design: {},
+      })
+      .expect(201);
+  });
+
   it('only suspends live or archived conferences', async () => {
     const chair = await person();
     const admin = await superAdmin();

@@ -12,6 +12,16 @@ import {
 import { DEFAULT_TEMPLATES } from '../src/core/email/default-templates.js';
 
 /** Enough of a PDF for the type check (the API doesn't read papers; the app does). */
+/** A real PDF of `pages` pages of English text, so the API can read it back (it checks the browser's automatic-check result against the file). */
+const readablePdf = (pages = 10) =>
+  textPdf(
+    Array.from(
+      { length: 14 },
+      (_, i) =>
+        `This is line ${i + 1} of the paper and it is about the methods that we used in the study of the data`,
+    ),
+    pages,
+  );
 const pdf = (tag = 'paper') => Buffer.from(`%PDF-1.7\n% ${tag}\n%%EOF\n`);
 /** A .docx starts like any ZIP file. */
 const docx = () =>
@@ -164,7 +174,14 @@ describe('Paper files, screening settings and AI mode', () => {
   ) =>
     (
       await as(token)
-        .upload(submissionId, pdf(), 'paper.pdf', { autoCheck: result(check) })
+        .upload(
+          submissionId,
+          check.editable === false
+            ? textPdf([], Number(check.pages ?? 10))
+            : readablePdf(Number(check.pages ?? 10)),
+          'paper.pdf',
+          { autoCheck: result(check) },
+        )
         .expect(201)
     ).body as {
       fileId: string;
@@ -2732,6 +2749,51 @@ describe('Paper files, screening settings and AI mode', () => {
       });
     });
 
+    it('does not trust a result that does not describe the file (security: self-pass)', async () => {
+      const { author, submissionId } = await setup({ aiMode: true });
+      const outcomeOf = async (
+        file: Buffer,
+        claim: Record<string, unknown> = {},
+      ) => {
+        const up = (
+          await as(author.token)
+            .upload(submissionId, file, 'paper.pdf', {
+              autoCheck: result(claim),
+            })
+            .expect(201)
+        ).body as { fileId: string };
+        const stored = await storedCheck(up.fileId);
+        return stored?.decision;
+      };
+      // Says 10 pages and all good, the file has 3.
+      const wrongPages = await outcomeOf(readablePdf(3));
+      expect(wrongPages?.outcome).toBe('left_for_chair');
+      expect(wrongPages?.reason).toMatch(/has 3 pages, not 10/);
+      // Says editable English, the file is a scan (no text).
+      const scan = await outcomeOf(textPdf([], 10));
+      expect(scan?.outcome).toBe('left_for_chair');
+      expect(scan?.reason).toMatch(/almost no text/);
+      // Says English, the text is not.
+      const french = await outcomeOf(
+        textPdf(
+          Array.from(
+            { length: 14 },
+            () =>
+              'La méthode décrite ici permet de mesurer les résultats obtenus lors des expériences menées sur le terrain pendant deux ans',
+          ),
+          10,
+        ),
+      );
+      expect(french?.outcome).toBe('left_for_chair');
+      expect(french?.reason).toMatch(/does not look like English/);
+      // A file that cannot be read at all cannot be confirmed.
+      const unreadable = await outcomeOf(pdf());
+      expect(unreadable?.outcome).toBe('left_for_chair');
+      expect(unreadable?.reason).toMatch(/could not be read/);
+      // Nothing was decided from any of them.
+      expect(await record(submissionId, 1)).toBeNull();
+    });
+
     it('sends back a scanned paper as not editable', async () => {
       const { author, submissionId } = await setup({ aiMode: true });
       await uploadChecked(author.token, submissionId, {
@@ -2794,7 +2856,9 @@ describe('Paper files, screening settings and AI mode', () => {
     it('decides a result that arrives after the upload, once', async () => {
       const { author, submissionId } = await setup({ aiMode: true });
       const file = (
-        await as(author.token).upload(submissionId, pdf(), 'p.pdf').expect(201)
+        await as(author.token)
+          .upload(submissionId, readablePdf(), 'p.pdf')
+          .expect(201)
       ).body as { fileId: string };
       const url = `/submissions/${submissionId}/files/${file.fileId}/auto-check`;
       const late = await as(author.token)

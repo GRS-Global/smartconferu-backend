@@ -8,8 +8,16 @@ import { eq } from 'drizzle-orm';
 import type { Request } from 'express';
 import { DatabaseService } from '../database/database.service.js';
 import {
+  certificateAssets,
+  certificateDesigns,
+  certificateDistributions,
+  certificateSignatures,
+  conferenceMembers,
   conferences,
+  issuedCertificates,
+  pendingReviewAssignments,
   reviewAssignments,
+  reviewExtensionRequests,
   reviews,
   submissions,
   users,
@@ -21,9 +29,12 @@ const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /**
  * A conference a Super Admin suspended is read-only for everyone else: no change goes through for
- * anything inside it (its settings, team, CFP, papers, reviews). The conference is found from the
- * route's :conferenceId (id or slug), :submissionId, :assignmentId or :reviewId. Reading still
- * works, and the admin console (/admin/…) and super admins in a verified session are not limited.
+ * anything inside it (its settings, team, CFP, papers, reviews, certificates, files). The conference is
+ * found from the route's :conferenceId (id or slug), :submissionId, :assignmentId or :reviewId, or,
+ * for the routes that name only a certificate, an extension request, a waiting assignment, an
+ * invitation or a file upload, from that record (see `conferenceOfRecord`). Reading still
+ * works, a person may still turn an invitation down, and the admin console (/admin/…) and super
+ * admins in a verified session are not limited.
  */
 @Injectable()
 export class SuspensionGuard implements CanActivate {
@@ -34,7 +45,9 @@ export class SuspensionGuard implements CanActivate {
     if (READS.has(request.method) || request.path.includes('/admin/')) {
       return true;
     }
-    const conferenceId = await this.conferenceOf(request.params ?? {});
+    const conferenceId =
+      (await this.conferenceOf(request.params ?? {})) ??
+      (await this.conferenceOfRecord(request));
     if (!conferenceId) {
       return true;
     }
@@ -62,6 +75,96 @@ export class SuspensionGuard implements CanActivate {
       ErrorCode.CONFERENCE_SUSPENDED,
       `${row.acronym} is suspended by Smartconferu, so nothing can be changed in it for now. Contact support@smartconferu.com.`,
     );
+  }
+
+  /**
+   * The routes that carry no conference in their address: found from the record they name
+   * (a certificate design / distribution / signature / picture / issued certificate, an
+   * extension request, a paper waiting for an invited reviewer, an invitation to accept) or, for
+   * file uploads, from the conferenceId / submissionId in the query.
+   */
+  private async conferenceOfRecord(request: Request): Promise<string | null> {
+    const path = request.path;
+    const db = this.database.db;
+    const id = (rx: RegExp): string | null => {
+      const m = rx.exec(path);
+      return m && UUID.test(m[1]) ? m[1] : null;
+    };
+    const certificateTables = [
+      [/\/certificate-designs\/([^/]+)/, certificateDesigns],
+      [/\/certificate-distributions\/([^/]+)/, certificateDistributions],
+      [/\/certificate-signatures\/([^/]+)/, certificateSignatures],
+      [/\/certificate-assets\/([^/]+)/, certificateAssets],
+    ] as const;
+    for (const [rx, table] of certificateTables) {
+      const value = id(rx);
+      if (value) {
+        const [row] = await db
+          .select({ id: table.conferenceId })
+          .from(table)
+          .where(eq(table.id, value));
+        return row?.id ?? null;
+      }
+    }
+    const serial =
+      /\/certificates\/issued\/([^/]+)\/(?:revoke|resend|reissue)\/?$/.exec(
+        path,
+      )?.[1];
+    if (serial) {
+      const [row] = await db
+        .select({ id: issuedCertificates.conferenceId })
+        .from(issuedCertificates)
+        .where(eq(issuedCertificates.serial, decodeURIComponent(serial)));
+      return row?.id ?? null;
+    }
+    const extensionId = id(/\/extension-requests\/([^/]+)\/decision\/?$/);
+    if (extensionId) {
+      const [row] = await db
+        .select({ id: submissions.conferenceId })
+        .from(reviewExtensionRequests)
+        .innerJoin(
+          reviewAssignments,
+          eq(reviewAssignments.id, reviewExtensionRequests.assignmentId),
+        )
+        .innerJoin(
+          submissions,
+          eq(submissions.id, reviewAssignments.submissionId),
+        )
+        .where(eq(reviewExtensionRequests.id, extensionId));
+      return row?.id ?? null;
+    }
+    const pendingId = id(/\/pending-assignments\/([^/]+)\/?$/);
+    if (pendingId) {
+      const [row] = await db
+        .select({ id: submissions.conferenceId })
+        .from(pendingReviewAssignments)
+        .innerJoin(
+          submissions,
+          eq(submissions.id, pendingReviewAssignments.submissionId),
+        )
+        .where(eq(pendingReviewAssignments.id, pendingId));
+      return row?.id ?? null;
+    }
+    // Turning an invitation down is still allowed; joining a suspended conference is not.
+    const memberId = id(/\/invitations\/([^/]+)\/accept\/?$/);
+    if (memberId) {
+      const [row] = await db
+        .select({ id: conferenceMembers.conferenceId })
+        .from(conferenceMembers)
+        .where(eq(conferenceMembers.id, memberId));
+      return row?.id ?? null;
+    }
+    // File uploads and the conference logo: the conference is in the query.
+    if (/\/files(?:\/conference-logo)?\/?$/.test(path)) {
+      const { conferenceId, submissionId } = request.query;
+      if (typeof conferenceId === 'string' && conferenceId) {
+        return this.conferenceOf({ conferenceId });
+      }
+      if (typeof submissionId === 'string' && submissionId) {
+        return this.conferenceOf({ submissionId });
+      }
+    }
+    return null;
   }
 
   private async conferenceOf(

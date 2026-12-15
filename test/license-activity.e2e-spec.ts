@@ -434,6 +434,35 @@ describe('License requests and Activity Logs', () => {
         .expect(403);
     });
 
+    it('records a settings change and an edit of a committee member (keys only, never values)', async () => {
+      const s = await setup();
+      const member = await as(s.chair.token)
+        .post(`/conferences/${s.id}/members`, { email: s.reviewer.email })
+        .expect(201);
+      await as(s.chair.token)
+        .patch(`/conferences/${s.id}/members/${member.body.member.id}`, {
+          maxPapers: 7,
+        })
+        .expect(200);
+      await as(s.chair.token)
+        .patch(`/conferences/${s.id}/settings`, {
+          settings: { reviewLimits: { secret: 'do-not-log' } },
+        })
+        .expect(200);
+      const said = (
+        await as(s.chair.token).get(`/conferences/${s.id}/activity`).expect(200)
+      ).body.entries.map((e: { description: string }) => e.description);
+      expect(said).toContain('Changed the conference settings.');
+      expect(
+        said.some((d: string) => /Changed the details of .*Viewer/.test(d)),
+      ).toBe(true);
+      const { rows } = await t.db.query<{ data: unknown }>(
+        `select data from audit_log where action in ('conference.settings_updated','member.updated')`,
+      );
+      expect(rows).toHaveLength(2);
+      expect(JSON.stringify(rows)).not.toContain('do-not-log');
+    });
+
     it('pages the log with a cursor: no entry twice, none left out, null at the end', async () => {
       const s = await setup();
       for (let i = 1; i <= 5; i += 1) {

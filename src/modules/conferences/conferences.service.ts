@@ -56,6 +56,22 @@ export function slugFromAcronym(acronym: string): string {
 const MAX_SLUG_SUFFIX = 50;
 
 /**
+ * Keys inside `details` that only the platform may set (a Super Admin's license decision). A chair
+ * sending them is not refused (the app sends the whole details object back), they are just ignored.
+ */
+const PLATFORM_DETAILS_KEYS = ['licenseExpiry'] as const;
+
+function withoutPlatformKeys(
+  details: Record<string, unknown>,
+): Record<string, unknown> {
+  const clean = { ...details };
+  for (const key of PLATFORM_DETAILS_KEYS) {
+    delete clean[key];
+  }
+  return clean;
+}
+
+/**
  * Conferences: a chair asks for one, a super admin approves it (ConferenceAdminService), and its
  * chairs run it — details, settings, archiving, and asking for it to be deleted.
  */
@@ -109,7 +125,7 @@ export class ConferencesService {
         secondaryArea: dto.secondaryArea ?? null,
         startDate: dto.startDate ?? null,
         endDate: dto.endDate ?? null,
-        details: dto.details ?? {},
+        details: withoutPlatformKeys(dto.details ?? {}),
         createdBy: user.id,
       });
       await this.notifications.notifySuperAdmins(tx, {
@@ -267,7 +283,7 @@ export class ConferencesService {
       if (details) {
         values.details = {
           ...(current.details as Record<string, unknown>),
-          ...details,
+          ...withoutPlatformKeys(details),
         };
       }
       if (Object.keys(values).length === 0) {
@@ -324,6 +340,7 @@ export class ConferencesService {
     user: AuthUser,
     conferenceId: string,
     patch: Record<string, unknown>,
+    client: ClientInfo,
   ): Promise<ConferenceResponse> {
     await this.database.transaction(async (tx) => {
       const access = await this.requireChair(tx, user, conferenceId);
@@ -361,6 +378,18 @@ export class ConferencesService {
         settings,
         ...(nextPaperNo === undefined ? {} : { nextPaperNo }),
       });
+      // Which settings were touched is recorded, never their values.
+      await this.audit.record(
+        {
+          action: 'conference.settings_updated',
+          actorId: user.id,
+          entityType: 'conference',
+          entityId: conferenceId,
+          client,
+          data: { keys: Object.keys(patch).slice(0, 40) },
+        },
+        tx,
+      );
     });
     return this.get(user, conferenceId);
   }

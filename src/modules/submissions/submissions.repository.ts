@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import { authoredBy, isOnBehalf } from '../../core/rbac/authorship.js';
 import { paperPolicyOf } from '../../core/policy/conference-policy.js';
 import type { PaperPolicy } from '../../core/rbac/access-rules.js';
@@ -12,6 +12,7 @@ import {
   conferences,
   decisionEvents,
   decisionTypes,
+  emailLog,
   profileDetails,
   profiles,
   reviewAssignments,
@@ -396,6 +397,25 @@ export class SubmissionsRepository {
    * are linked to an account with that email and returned: they are the ones to tell. An author
    * with no email yet is never returned (there is nobody to tell).
    */
+  /** How many "you were added as a co-author" emails this person's papers have sent since then. */
+  async coAuthorEmailsSentBy(
+    tx: Executor,
+    userId: string,
+    since: Date,
+  ): Promise<number> {
+    const [row] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(emailLog)
+      .where(
+        and(
+          eq(emailLog.sentBy, userId),
+          eq(emailLog.templateKey, 'coAuthorAdded'),
+          gte(emailLog.createdAt, since),
+        ),
+      );
+    return row?.n ?? 0;
+  }
+
   async replaceAuthors(
     tx: Tx,
     submissionId: string,

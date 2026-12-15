@@ -292,7 +292,7 @@ export class OAuthService {
         profile.verifiedEmail &&
         user.email === profile.verifiedEmail.toLowerCase()
       ) {
-        await this.auth.markEmailVerified(user, tx);
+        await this.auth.markEmailVerifiedByOwner(user, tx);
       }
       const outcome = await this.auth.completeSignIn(
         user,

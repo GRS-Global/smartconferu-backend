@@ -145,20 +145,24 @@ function vectorFor(text: string): number[] {
   return v;
 }
 
-/** A real one-page PDF whose text is these lines (Helvetica), readable by pdf.js. */
-export function textPdf(lines: readonly string[]): Buffer {
+/** A real PDF (one page unless `pages` says more, each with the same text) whose text is these lines (Helvetica), readable by pdf.js. */
+export function textPdf(lines: readonly string[], pages = 1): Buffer {
   const esc = (s: string) => s.replace(/[\\()]/g, (c) => `\\${c}`);
   const stream = [
     'BT /F1 9 Tf 40 800 Td 11 TL',
     ...lines.map((l) => `(${esc(l)}) Tj T*`),
     'ET',
   ].join('\n');
+  // 1 catalog, 2 page tree, 3 font, then a page object and its content stream for every page.
+  const pageIds = Array.from({ length: pages }, (_, i) => 4 + i * 2);
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
-    `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
+    `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pages} >>`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ...pageIds.flatMap((id) => [
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ${id + 1} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`,
+      `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
+    ]),
   ];
   let pdf = '%PDF-1.4\n';
   const offsets: number[] = [];

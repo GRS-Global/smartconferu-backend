@@ -89,6 +89,29 @@ describe('Account: email address and sessions', () => {
         .expect(400);
     });
 
+    it('ends every session when the address changes', async () => {
+      const user = await t.createUser({ email: 'old2@example.org' });
+      const first = await signIn(user, 'laptop');
+      const second = await signIn(user, 'phone');
+      await http()
+        .post('/api/v1/auth/email/change')
+        .set('Authorization', first.bearer)
+        .send({ newEmail: 'new2@example.org', currentPassword: user.password })
+        .expect(202);
+      const confirm = t.outbox().find((m) => m.to === 'new2@example.org')!;
+      await http()
+        .post('/api/v1/auth/email/change/confirm')
+        .send({ token: linkToken(confirm.text) })
+        .expect(204);
+      await refresh(first.refresh).expect(401);
+      await refresh(second.refresh).expect(401);
+      // Signing in again with the new address works.
+      await http()
+        .post('/api/v1/auth/sign-in')
+        .send({ email: 'new2@example.org', password: user.password })
+        .expect(200);
+    });
+
     it('needs the current password', async () => {
       const user = await t.createUser();
       const { bearer } = await signIn(user);

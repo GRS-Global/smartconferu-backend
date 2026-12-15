@@ -579,6 +579,16 @@ const SHOWN: Record<
     action: 'Rejected',
     description: 'An invitation to the committee was declined.',
   }),
+  'member.updated': (_d, f, _s, entityId) => ({
+    module: 'Committee',
+    action: 'Updated',
+    description: `Changed the details of ${f.member(entityId) || 'a committee member'}.`,
+  }),
+  'conference.settings_updated': () => ({
+    module: 'Settings',
+    action: 'Updated',
+    description: 'Changed the conference settings.',
+  }),
   'member.removed': (_d, f, _s, entityId) => ({
     module: 'Committee',
     action: 'Deleted',

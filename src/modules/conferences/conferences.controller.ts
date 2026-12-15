@@ -136,8 +136,14 @@ export class ConferencesController {
     @CurrentUser() user: AuthUser,
     @ConferenceId() conferenceId: string,
     @Body() dto: UpdateSettingsDto,
+    @Client() client: ClientInfo,
   ): Promise<ConferenceResponse> {
-    return this.conferences.updateSettings(user, conferenceId, dto.settings);
+    return this.conferences.updateSettings(
+      user,
+      conferenceId,
+      dto.settings,
+      client,
+    );
   }
 
   @Put(':conferenceId/setup-progress')
@@ -364,8 +370,9 @@ export class ConferencesController {
     @ConferenceId() conferenceId: string,
     @Param('memberId', ParseUUIDPipe) memberId: string,
     @Body() dto: UpdateMemberDto,
+    @Client() client: ClientInfo,
   ): Promise<MemberResponse> {
-    return this.members.update(user, conferenceId, memberId, dto);
+    return this.members.update(user, conferenceId, memberId, dto, client);
   }
 
   @Delete(':conferenceId/members/:memberId')

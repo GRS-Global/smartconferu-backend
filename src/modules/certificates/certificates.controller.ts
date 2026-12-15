@@ -30,6 +30,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import type { AuthUser } from '../../core/auth/auth-user.js';
+import { Throttle } from '@nestjs/throttler';
 import { CurrentUser, Public } from '../../core/auth/auth.decorators.js';
 import { Client, type ClientInfo } from '../../core/http/client-info.js';
 import { ConferenceRef } from '../../core/http/conference-ref.pipe.js';
@@ -226,6 +227,8 @@ export class CertificatesController {
   }
 
   @Public()
+  // Anyone may call this without signing in, so it is limited per address (a person checking a few IDs never reaches it).
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @Get('certificates/verify/:serial')
   @ApiOperation({
     summary:

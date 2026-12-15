@@ -24,6 +24,7 @@ import {
 } from '../users/profile-emails.js';
 import * as emails from './auth-emails.js';
 import { AuthRepository, type UserRow } from './auth.repository.js';
+import { TrustedDevicesService } from './trusted-devices.service.js';
 import { AuthService, type SignInOutcome } from './auth.service.js';
 import { MfaService, type TotpSetup } from './mfa.service.js';
 import { OneTimeTokensService } from './one-time-tokens.service.js';
@@ -50,6 +51,7 @@ export class AccountService {
     private readonly auth: AuthService,
     private readonly passwords: PasswordService,
     private readonly sessions: SessionsService,
+    private readonly trustedDevices: TrustedDevicesService,
     private readonly oneTimeTokens: OneTimeTokensService,
     private readonly mfa: MfaService,
     private readonly accessTokens: AccessTokenService,
@@ -174,6 +176,14 @@ export class AccountService {
         .set({ email: consumed.email, emailVerifiedAt: new Date() })
         .where(eq(users.id, user.id));
       await this.linking.linkByEmail(tx, user.id, consumed.email);
+      // The address is what recovers the account, so whoever held a session under the old one must sign in again.
+      await this.sessions.revokeAllForUser(
+        user.id,
+        'email_changed',
+        undefined,
+        tx,
+      );
+      await this.trustedDevices.forgetAllForUser(user.id, tx);
       await this.audit.record(
         {
           action: 'auth.email_changed',
