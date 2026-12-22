@@ -38,6 +38,8 @@ import {
   MyAssignmentResponse,
   MyReviewPageResponse,
   MyReviewRowsQuery,
+  NotifyAssignedDto,
+  NotifyAssignedResponse,
   NotifyDecisionDto,
   PaperReviewsResponse,
   RespondToAssignmentDto,
@@ -330,6 +332,29 @@ export class PendingAssignmentsController {
     @Client() client: ClientInfo,
   ): Promise<PaperReviewsResponse> {
     return this.reviews.removePending(user, pendingId, client);
+  }
+}
+
+/** One email for the several papers a chair gave a reviewer in one go. */
+@ApiTags('reviews')
+@ApiBearerAuth()
+@Controller('conferences/:conferenceId/review-assignments')
+export class ConferenceAssignmentsController {
+  constructor(private readonly reviews: ReviewsService) {}
+
+  @Post('notify')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Email a reviewer ONE message listing the papers just given to them (chairs). Pair it with assignments sent with holdEmail.',
+  })
+  @ApiOkResponse({ type: NotifyAssignedResponse })
+  notify(
+    @CurrentUser() user: AuthUser,
+    @ConferenceRef() conferenceId: string,
+    @Body() dto: NotifyAssignedDto,
+  ): Promise<NotifyAssignedResponse> {
+    return this.reviews.notifyAssigned(user, conferenceId, dto);
   }
 }
 

@@ -511,7 +511,7 @@ describe('Chair papers (paged)', () => {
           [paperId, u.id, status, due],
         )
       ).rows[0].id;
-    await mk(late, 'accepted', '2020-01-01T00:00:00Z');
+    const lateAssignment = await mk(late, 'accepted', '2020-01-01T00:00:00Z');
     const sent = await mk(fine, 'submitted', '2099-01-01T00:00:00Z');
     await t.db.query(
       `insert into reviews (assignment_id, submission_id, reviewer_id, score, status, submitted_at) values ($1, $2, $3, 4, 'submitted', now())`,
@@ -527,7 +527,7 @@ describe('Chair papers (paged)', () => {
         done: number;
         overdueNow: number;
         reviewStatus: string;
-        papers: Array<{ paperId: string; state: string }>;
+        papers: Array<{ paperId: string; state: string; assignmentId: string }>;
         tracks: string[];
       };
     const all = await q();
@@ -544,6 +544,11 @@ describe('Chair papers (paged)', () => {
     expect(row.papers.map((x) => [x.paperId, x.state])).toEqual([
       ['PGX-91', 'overdue'],
       ['PGX-92', 'done'],
+    ]);
+    // Each paper carries its review assignment, so the page can send that reviewer a reminder.
+    expect(row.papers.map((x) => x.assignmentId)).toEqual([
+      lateAssignment,
+      sent,
     ]);
     expect(mine(await q('ontime=overdue'))).toBeDefined();
     expect(mine(await q('load=alldone'))).toBeUndefined();
@@ -564,7 +569,9 @@ describe('Chair papers (paged)', () => {
       '/conferences/pg-2027/chair-papers/reviewer-rows',
       memberToken,
     ).expect(403);
-    // The papers a reviewer can be given: not decided, past the upload step; searched by id, title and track together.
+    // A paper still in the screening (its plagiarism check is not cleared) is never offered: only cleared ones can take a reviewer.
+    await paper(93, 'submitted', 'no_decision', 'PRT', 'Still in screening');
+    // The papers a reviewer can be given: not decided, past the upload step and through the plagiarism check; searched by id, title and track together.
     const assignable = await get(
       '/conferences/pg-2027/chair-papers?list=peer&prFilter=assignable&prQ=prt',
     ).expect(200);
@@ -575,6 +582,10 @@ describe('Chair papers (paged)', () => {
       '/conferences/pg-2027/chair-papers?list=peer&prFilter=assignable&prQ=zzzz',
     ).expect(200);
     expect(none.body.total).toBe(0);
+    const screening = await get(
+      '/conferences/pg-2027/chair-papers?list=peer&prFilter=assignable&prQ=screening',
+    ).expect(200);
+    expect(screening.body.total).toBe(0);
   });
 
   it('the review board can be kept to some papers', async () => {

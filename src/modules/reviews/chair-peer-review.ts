@@ -292,7 +292,8 @@ export function inBucket(e: PeerEntry, key: string, target: number): boolean {
     case 'unsent':
       return e.unsent;
     case 'assignable':
-      return !e.decided && e.stage !== 'upload';
+      // Only papers that are through screening (initial check and plagiarism check cleared): the same rule as canAssign.
+      return !e.decided && e.stage !== 'upload' && e.canAssign;
     default:
       return true;
   }

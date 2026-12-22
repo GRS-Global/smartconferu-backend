@@ -347,6 +347,86 @@ describe('Peer review and decisions', () => {
   };
 
   describe('assigning', () => {
+    it('holds the email for a bulk assignment and then sends ONE email that lists every paper', async () => {
+      const s = await setup();
+      const ids = [s.submissionId];
+      const paper = await as(s.author.token)
+        .post(`/conferences/${s.conferenceId}/submissions`, {
+          title: 'Second paper on quantum dots',
+          abstract: 'Abstract.',
+          keywords: ['qd'],
+          authors: [
+            {
+              name: 'Ada Author',
+              email: s.author.email,
+              corresponding: true,
+              affiliation: 'Test University',
+              city: 'Pune',
+              country: 'India',
+            },
+          ],
+        })
+        .expect(201);
+      ids.push(paper.body.id as string);
+      await t.db.query(
+        `update submissions set outcome = 'plagiarism_clear' where id = $1`,
+        [paper.body.id],
+      );
+      for (const id of ids) {
+        await as(s.chair.token)
+          .post(`/submissions/${id}/assignments`, {
+            memberIds: [s.reviewerMember],
+            dueDate: '2027-04-30',
+            holdEmail: true,
+          })
+          .expect(200);
+      }
+      // The papers are assigned (and the bell rings) but no email went out yet.
+      expect(await emailsTo(s.reviewer.email)).toEqual([]);
+      expect(await bell(s.reviewer.id)).toEqual([
+        'review_assigned',
+        'review_assigned',
+      ]);
+
+      const notify = await as(s.chair.token)
+        .post(`/conferences/${s.conferenceId}/review-assignments/notify`, {
+          memberId: s.reviewerMember,
+          submissionIds: ids,
+        })
+        .expect(200);
+      expect(notify.body).toEqual({ queued: 1, papers: 2 });
+      await t.sendQueuedEmails();
+      expect(await emailsTo(s.reviewer.email)).toEqual(['reviewAssignment']);
+      const mail = t.outbox().filter((m) => m.to === s.reviewer.email);
+      expect(mail).toHaveLength(1);
+      expect(mail[0]!.text).toContain('Graph networks for protein folding');
+      expect(mail[0]!.text).toContain('Second paper on quantum dots');
+      expect(mail[0]!.text).toContain('30 Apr 2027');
+
+      // Nothing is sent for a reviewer who holds none of the papers; a non-chair is refused.
+      const none = await as(s.chair.token).post(
+        `/conferences/${s.conferenceId}/review-assignments/notify`,
+        {
+          memberId: s.secondMember,
+          submissionIds: ids,
+        },
+      );
+      expect([404, 200]).toContain(none.status);
+      if (none.status === 200) {
+        expect(none.body).toEqual({ queued: 0, papers: 0 });
+      }
+      await as(s.author.token)
+        .post(`/conferences/${s.conferenceId}/review-assignments/notify`, {
+          memberId: s.reviewerMember,
+          submissionIds: ids,
+        })
+        .expect((res) => {
+          if (![403, 404].includes(res.status)) {
+            throw new Error(`expected 403/404, got ${res.status}`);
+          }
+        });
+    });
+
     it('gives the paper to active reviewers now and queues it for invited ones', async () => {
       const s = await setup();
       const res = await as(s.chair.token)

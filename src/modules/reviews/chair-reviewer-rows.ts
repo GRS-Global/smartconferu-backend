@@ -19,6 +19,8 @@ export interface MemberLite {
 export interface ReviewerPaper {
   paperId: string;
   paperDbId: string;
+  /** The review assignment ("pending-…" while the reviewer has not accepted the committee invitation); a reminder is sent to it. */
+  assignmentId: string;
   title: string;
   state: ReviewerState;
   due: string;
@@ -66,6 +68,7 @@ export function reviewerRowsOf(
               {
                 paperId: e.label,
                 paperDbId: e.row.id,
+                assignmentId: line.assignmentId,
                 title: e.row.title,
                 state: line.state,
                 due: line.due,

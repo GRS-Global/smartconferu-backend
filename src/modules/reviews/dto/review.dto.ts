@@ -79,6 +79,43 @@ export class AssignReviewersDto {
   @IsOptional()
   @Matches(DATE, { message: 'dueDate must be a date (YYYY-MM-DD)' })
   dueDate?: string | null;
+
+  @ApiPropertyOptional({
+    description:
+      'true: do not email the reviewer for this paper. Used when one reviewer is given several papers in a row: the caller then asks for ONE email that lists them all (POST conferences/:id/review-assignments/notify).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  holdEmail?: boolean;
+}
+
+export class NotifyAssignedDto {
+  @ApiProperty({
+    format: 'uuid',
+    description: 'The reviewer (conference_members id).',
+  })
+  @IsUUID('all')
+  memberId: string;
+
+  @ApiProperty({
+    type: [String],
+    format: 'uuid',
+    description: 'The papers given to that reviewer.',
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @ArrayUnique()
+  @IsUUID('all', { each: true })
+  submissionIds: string[];
+}
+
+export class NotifyAssignedResponse {
+  @ApiProperty({ description: 'Emails queued (0 or 1).' })
+  queued: number;
+
+  @ApiProperty({ description: 'Papers listed in the email.' })
+  papers: number;
 }
 
 export class StartRoundDto {
