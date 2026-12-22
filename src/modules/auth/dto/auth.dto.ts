@@ -273,4 +273,34 @@ export class ChangeEmailDto {
   @IsString()
   @MaxLength(PASSWORD_MAX_LENGTH)
   currentPassword?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Required when the account has no password: the 6-digit code from POST /auth/reauth/code.',
+  })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(12)
+  emailCode?: string;
+}
+
+export class DisableMfaDto extends MfaCodeDto {
+  @ApiPropertyOptional({
+    description: 'Required when the account has a password.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(PASSWORD_MAX_LENGTH)
+  currentPassword?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Required when the account has no password: the 6-digit code from POST /auth/reauth/code.',
+  })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(12)
+  emailCode?: string;
 }

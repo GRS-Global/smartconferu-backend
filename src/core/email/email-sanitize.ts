@@ -83,6 +83,22 @@ function hrefOf(attributes: string): string | null {
   return raw === undefined ? null : safeHref(raw);
 }
 
+/**
+ * Text a chair typed into one of the formatted-text boxes (CFP page, submission guidelines, reviewer instructions), made safe before
+ * it is stored: only the editor's own formatting stays (no scripts, pictures, forms, styles, event handlers or javascript: links).
+ * Plain text without any tag is left exactly as typed (the screens escape it themselves), so "a < b" is not changed.
+ */
+export function sanitizeStoredRichText<T>(value: T): T {
+  if (typeof value !== 'string' || !/<[a-zA-Z!/?]/.test(value)) return value;
+  // The editor writes links that open in a new tab; keep them as the editor makes them (the address is already checked and escaped).
+  return sanitizeEmailHtml(value)
+    .replace(/ style="color:#4F46E5"/g, '')
+    .replace(
+      /<a href="([^"]*)">/g,
+      '<a href="$1" target="_blank" rel="noopener noreferrer">',
+    ) as T;
+}
+
 export function sanitizeEmailHtml(input: string): string {
   const html = String(input ?? '')
     .replace(/<!--[\s\S]*?-->/g, '')

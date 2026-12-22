@@ -14,6 +14,7 @@ import type {
   SubmissionView,
 } from './dto/submission.dto.js';
 import type { PaperBundle, ParticipantRow } from './submissions.repository.js';
+import { DELETED_USER_TAG } from '../conferences/conference.mapper.js';
 
 type PaymentRow = Pick<
   ParticipantRow,
@@ -35,6 +36,16 @@ type PaymentRow = Pick<
   | 'receiptSize'
   | 'receiptUploadedAt'
 >;
+
+/** An author's name as shown: with "(Deleted user)" when their account was deleted (the paper keeps them as an author). */
+function authorName(
+  bundle: Pick<PaperBundle, 'deletedAuthorIds'>,
+  author: { name: string; userId: string | null },
+): string {
+  return author.userId && bundle.deletedAuthorIds.includes(author.userId)
+    ? `${author.name} (${DELETED_USER_TAG})`
+    : author.name;
+}
 
 /** Outcomes that are stages of a paper, not decisions. */
 export const STAGE_OUTCOMES = [
@@ -73,7 +84,7 @@ function registrationOf(
   return {
     attendance: r?.attendance ?? null,
     presenterEmail,
-    presenterName: presenter?.name ?? null,
+    presenterName: presenter ? authorName(bundle, presenter) : null,
     note: view === 'chair' ? (r?.note ?? null) : null,
     updatedAt: iso(r?.updatedAt ?? null),
     payments: {
@@ -313,7 +324,7 @@ export function toSubmission(
         : {},
     authors: rules.canSeeAuthors(access)
       ? authors.map((a) => ({
-          name: a.name,
+          name: authorName(bundle, a),
           email: a.email,
           affiliation: a.affiliation,
           department: a.department,

@@ -75,7 +75,7 @@ describe('Certificate public check', () => {
     return rows[0].serial;
   }
 
-  it('shows a certificate in force, counts the check, and does not count a withdrawn one', async () => {
+  it('shows a certificate in force and does not count the check', async () => {
     const serial = await issueOne();
     const found = await http()
       .get(api(`/certificates/verify/${serial}`))
@@ -89,7 +89,8 @@ describe('Certificate public check', () => {
         'select verified_count from issued_certificates where serial = $1',
         [serial],
       );
-    expect((await count()).rows[0].verified_count).toBe(2);
+    // anyone can call this route, so a check must not move any counter
+    expect((await count()).rows[0].verified_count).toBe(0);
 
     await t.db.query(
       'update issued_certificates set revoked_at = now() where serial = $1',
@@ -99,7 +100,35 @@ describe('Certificate public check', () => {
       .get(api(`/certificates/verify/${serial}`))
       .expect(200);
     expect(gone.body.revoked).toBe(true);
-    expect((await count()).rows[0].verified_count).toBe(2);
+    expect((await count()).rows[0].verified_count).toBe(0);
+  });
+
+  it('gives every new ID a random part that cannot be guessed from the running number', async () => {
+    const serial = await issueOne();
+    expect(serial).toMatch(/^[A-Z0-9]+-[A-Z]{2,6}-\d{3}-[A-Z2-9]{6}$/);
+    // the running number alone (the old, guessable form) or a wrong random part finds nothing
+    const [prefix, type, number] = serial.split('-');
+    await http()
+      .get(api(`/certificates/verify/${prefix}-${type}-${number}`))
+      .expect(404);
+    await http()
+      .get(api(`/certificates/verify/${prefix}-${type}-${number}-AAAAAA`))
+      .expect(404);
+    await http()
+      .get(api(`/certificates/verify/${serial}`))
+      .expect(200);
+  });
+
+  it('still opens an ID issued in the old format (running number only)', async () => {
+    const serial = await issueOne();
+    const old = serial.split('-').slice(0, 3).join('-');
+    await t.db.query(
+      'update issued_certificates set serial = $1 where serial = $2',
+      [old, serial],
+    );
+    await http()
+      .get(api(`/certificates/verify/${old}`))
+      .expect(200);
   });
 
   it('refuses anything that cannot be an ID before it reaches the database', async () => {

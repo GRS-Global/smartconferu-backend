@@ -158,22 +158,98 @@ describe('Two-step verification (authenticator app)', () => {
     expect(res.body.code).toBe('AUTH_SESSION_EXPIRED');
   });
 
-  it('turns off only with a valid code', async () => {
+  it('turns off only with the password and a valid code', async () => {
     const user = await t.createUser();
     const { secret, accessToken } = await withMfa(user);
     const bearer = `Bearer ${accessToken}`;
-    await http()
-      .post('/api/v1/auth/mfa/totp/disable')
-      .set('Authorization', bearer)
-      .send({ code: '000000' })
-      .expect(401);
-    await http()
-      .post('/api/v1/auth/mfa/totp/disable')
-      .set('Authorization', bearer)
-      .send({ code: codeAt(secret, 1) })
-      .expect(204);
+    const off = (body: Record<string, string>) =>
+      http()
+        .post('/api/v1/auth/mfa/totp/disable')
+        .set('Authorization', bearer)
+        .send(body);
+    // no password / wrong password: refused before the code is even looked at
+    const noPassword = await off({ code: codeAt(secret, 1) }).expect(400);
+    expect(noPassword.body.code).toBe('AUTH_INVALID_CREDENTIALS');
+    await off({
+      code: codeAt(secret, 1),
+      currentPassword: 'nope nope nope',
+    }).expect(400);
+    // right password, wrong code
+    await off({ code: '000000', currentPassword: user.password }).expect(401);
+    await off({
+      code: codeAt(secret, 1),
+      currentPassword: user.password,
+    }).expect(204);
     const after = await signIn(user);
     expect(after.body.accessToken).toBeDefined();
+  });
+
+  it('signs out the other devices and forgets trusted devices when turned off', async () => {
+    const user = await t.createUser();
+    const { secret, accessToken, recoveryCodes } = await withMfa(user);
+    // a second sign-in (after MFA is on) that must not survive
+    const other = await signIn(user);
+    const second = await verify(other.mfaCookie, recoveryCodes[0]).expect(200);
+    const otherRefresh = cookieFrom(
+      second.headers['set-cookie'],
+      'sc_refresh',
+    )!;
+    await http()
+      .post('/api/v1/auth/mfa/totp/disable')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({ code: codeAt(secret, 1), currentPassword: user.password })
+      .expect(204);
+    await http()
+      .post('/api/v1/auth/refresh')
+      .set('Origin', APP_ORIGIN)
+      .set('Cookie', otherRefresh)
+      .expect(401);
+    // the session that turned it off stays signed in
+    await http()
+      .get('/api/v1/me')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .expect(200);
+  });
+
+  it('asks an account without a password for an emailed code to turn it off', async () => {
+    const user = await t.createUser();
+    const { secret, accessToken } = await withMfa(user);
+    await t.db.query('update users set password_hash = null where id = $1', [
+      user.id,
+    ]);
+    const bearer = `Bearer ${accessToken}`;
+    const off = (body: Record<string, string>) =>
+      http()
+        .post('/api/v1/auth/mfa/totp/disable')
+        .set('Authorization', bearer)
+        .send(body);
+
+    const missing = await off({ code: codeAt(secret, 1) }).expect(400);
+    expect(missing.body.code).toBe('AUTH_INVALID_CODE');
+
+    await http()
+      .post('/api/v1/auth/reauth/code')
+      .set('Authorization', bearer)
+      .expect(204);
+    const mail = t.outbox().at(-1)!;
+    expect(mail.to).toBe(user.email);
+    const emailCode = /\b(\d{6})\b/.exec(mail.text)![1];
+    await off({ code: codeAt(secret, 1), emailCode: '000000' }).expect(400);
+    // a wrong guess does not use the real code up
+    await off({ code: codeAt(secret, 1), emailCode }).expect(204);
+    // the code works once
+    await off({ code: codeAt(secret, 2), emailCode }).expect(400);
+  });
+
+  it('sends no reauth code to an account that has a password', async () => {
+    const user = await t.createUser();
+    const { accessToken } = await withMfa(user);
+    const before = t.outbox().length;
+    await http()
+      .post('/api/v1/auth/reauth/code')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .expect(204);
+    expect(t.outbox().length).toBe(before);
   });
 
   it('signs out other devices when turned on', async () => {

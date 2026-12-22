@@ -143,6 +143,12 @@ const envSchema = z.object({
    */
   ALLOW_PAST_CONFERENCE_DATES: bool.default(true),
   /**
+   * A conference whose license date has passed is read-only for everyone (chairs, reviewers, authors): they can
+   * still read and download, but nothing can be changed until a Super Admin moves the date. On by default (owner's
+   * decision, 2026-12-15). Set LICENSE_EXPIRY_READ_ONLY=false while testing with conferences whose dates are over.
+   */
+  LICENSE_EXPIRY_READ_ONLY: bool.default(true),
+  /**
    * "Publish" on a Call for Papers opens it at once, without waiting for a Super Admin's approval, so a
    * chair can share the submission link straight away. On by default for now (owner's decision,
    * 2026-11-28); set CFP_AUTO_APPROVE=false to bring the Super Admin approval step back.

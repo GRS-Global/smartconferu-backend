@@ -372,6 +372,27 @@
       "when": 1797250634308,
       "tag": "0052_written-emails-to-templates",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1797336172919,
+      "tag": "0053_user-soft-delete",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797486469579,
+      "tag": "0054_revert-email-token",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797488700306,
+      "tag": "0055_reauth-code-token",
+      "breakpoints": true
     }
   ]
 }

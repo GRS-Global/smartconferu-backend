@@ -65,15 +65,15 @@ export class AccountService {
 
   // Email address ------------------------------------------------------------------------------
 
-  /** Emails a confirmation link to the new address; nothing changes until it's confirmed. */
-  async requestEmailChange(
-    auth: AuthUser,
-    newEmail: string,
+  /**
+   * Re-confirms the signed-in person before a sensitive change: the current password when the account has one, otherwise a code
+   * emailed to the account's address (see requestReauthCode). An account with neither a password nor an address has nothing to ask.
+   */
+  private async confirmIdentity(
+    user: UserRow,
     currentPassword: string | undefined,
-    client: ClientInfo,
+    emailCode: string | undefined,
   ): Promise<void> {
-    const user = await this.load(auth.id);
-    const address = normalizeEmail(newEmail);
     if (user.passwordHash) {
       const { valid } = await this.passwords.verify(
         user.passwordHash,
@@ -86,7 +86,49 @@ export class AccountService {
           'Your current password is incorrect.',
         );
       }
+      return;
     }
+    if (!user.email) return;
+    const consumed = emailCode
+      ? await this.oneTimeTokens.verifyCode(
+          'reauth_code',
+          user.email,
+          emailCode,
+        )
+      : null;
+    if (!consumed || consumed.userId !== user.id) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        ErrorCode.AUTH_INVALID_CODE,
+        'That code is wrong or has expired. Ask for a new one.',
+      );
+    }
+  }
+
+  /** Emails the confirmation code to an account without a password (accounts with a password use the password instead). */
+  async requestReauthCode(auth: AuthUser): Promise<void> {
+    const user = await this.load(auth.id);
+    if (user.passwordHash || !user.email) return;
+    const code = await this.oneTimeTokens.issueCode(
+      'reauth_code',
+      user.email,
+      user.id,
+      emails.REAUTH_CODE_TTL_MINUTES,
+    );
+    await this.email.sendQuietly(emails.reauthCode(user.email, code));
+  }
+
+  /** Emails a confirmation link to the new address; nothing changes until it's confirmed. */
+  async requestEmailChange(
+    auth: AuthUser,
+    newEmail: string,
+    currentPassword: string | undefined,
+    emailCode: string | undefined,
+    client: ClientInfo,
+  ): Promise<void> {
+    const user = await this.load(auth.id);
+    const address = normalizeEmail(newEmail);
+    await this.confirmIdentity(user, currentPassword, emailCode);
     if (address === user.email) {
       throw AppException.validation('That is already your email address.');
     }
@@ -193,13 +235,103 @@ export class AccountService {
         },
         tx,
       );
-      return { old: user.email, next: consumed.email };
+      // The old address gets a "this wasn't me" link for a week: it puts the old address back (revertEmailChange).
+      const revert = user.email
+        ? await this.oneTimeTokens.issueLink(
+            'revert_email',
+            user.email,
+            user.id,
+            emails.REVERT_EMAIL_TTL_MINUTES,
+            tx,
+          )
+        : null;
+      return { old: user.email, next: consumed.email, revert };
     });
     if (previous.old) {
       await this.email.sendQuietly(
-        emails.emailChanged(previous.old, previous.next),
+        emails.emailChanged(
+          previous.old,
+          previous.next,
+          previous.revert
+            ? `${this.appUrl}/revert-email?token=${encodeURIComponent(previous.revert)}`
+            : undefined,
+        ),
       );
     }
+  }
+
+  /**
+   * From the link sent to the OLD address ("this wasn't me"): the old address is the account's email again, the new
+   * one is let go, every session and trusted device ends, pending email changes are cancelled, and a link to set a
+   * new password goes to the old address (whoever had the account may know the password).
+   */
+  async revertEmailChange(token: string, client: ClientInfo): Promise<void> {
+    const restored = await this.database.transaction(async (tx) => {
+      const consumed = await this.oneTimeTokens.consumeLink(
+        'revert_email',
+        token,
+        tx,
+      );
+      const user = consumed?.userId
+        ? await this.accounts.findById(consumed.userId, tx)
+        : undefined;
+      if (!consumed || !user || user.email === consumed.email) {
+        throw new AppException(
+          HttpStatus.BAD_REQUEST,
+          ErrorCode.AUTH_INVALID_LINK,
+          'This link has expired or was already used. Please ask for a new one.',
+        );
+      }
+      this.auth.assertActive(user);
+      // Someone may have registered the old address since.
+      const owner = await this.accounts.findByEmail(consumed.email, tx);
+      if (owner && owner.id !== user.id) {
+        throw new AppException(
+          HttpStatus.CONFLICT,
+          ErrorCode.AUTH_EMAIL_IN_USE,
+          'That address is now used by another account. Please contact support.',
+        );
+      }
+      await tx
+        .update(users)
+        .set({ email: consumed.email, emailVerifiedAt: new Date() })
+        .where(eq(users.id, user.id));
+      await this.sessions.revokeAllForUser(
+        user.id,
+        'email_reverted',
+        undefined,
+        tx,
+      );
+      await this.trustedDevices.forgetAllForUser(user.id, tx);
+      await this.oneTimeTokens.cancelForUser(
+        user.id,
+        ['change_email', 'reset_password', 'revert_email'],
+        tx,
+      );
+      const reset = await this.oneTimeTokens.issueLink(
+        'reset_password',
+        consumed.email,
+        user.id,
+        emails.RESET_PASSWORD_TTL_MINUTES,
+        tx,
+      );
+      await this.audit.record(
+        {
+          action: 'auth.email_reverted',
+          actorId: user.id,
+          client,
+          data: { from: user.email, to: consumed.email },
+        },
+        tx,
+      );
+      return { email: consumed.email, reset };
+    });
+    await this.email.sendQuietly(
+      emails.emailRestored(
+        restored.email,
+        `${this.appUrl}/reset-password?token=${encodeURIComponent(restored.reset)}`,
+      ),
+    );
   }
 
   // Profile email addresses --------------------------------------------------------------------
@@ -375,11 +507,21 @@ export class AccountService {
   async disableMfa(
     auth: AuthUser,
     code: string,
+    currentPassword: string | undefined,
+    emailCode: string | undefined,
     client: ClientInfo,
   ): Promise<void> {
     const user = await this.load(auth.id);
+    await this.confirmIdentity(user, currentPassword, emailCode);
     await this.mfa.verify(user.id, code);
     await this.mfa.disable(user.id);
+    // Whoever turned it off from a borrowed session must not keep other sessions or remembered devices.
+    await this.sessions.revokeAllForUser(
+      user.id,
+      'mfa_disabled',
+      auth.sessionId,
+    );
+    await this.trustedDevices.forgetAllForUser(user.id);
     await this.audit.record({
       action: 'auth.mfa_disabled',
       actorId: user.id,

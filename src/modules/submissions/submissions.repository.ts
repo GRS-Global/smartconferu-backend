@@ -73,6 +73,8 @@ export interface NewAuthor {
 export interface PaperBundle {
   submission: SubmissionRow;
   authors: AuthorRow[];
+  /** Accounts of its authors that were deleted (their names show "(Deleted user)"). */
+  deletedAuthorIds: string[];
   files: FileRow[];
   registration: RegistrationRow | null;
   /** The authors' own registrations and payments. */
@@ -587,9 +589,32 @@ export class SubmissionsRepository {
               )
               .where(inArray(conferenceParticipants.submissionId, ids)),
       ]);
+    const linked = [
+      ...new Set(authors.map((a) => a.userId).filter((u): u is string => !!u)),
+    ];
+    const deleted = new Set(
+      linked.length === 0
+        ? []
+        : (
+            await executor
+              .select({ id: users.id })
+              .from(users)
+              .where(
+                and(inArray(users.id, linked), eq(users.status, 'deleted')),
+              )
+          ).map((u) => u.id),
+    );
     return rows.map((submission) => ({
       submission,
       authors: authors.filter((a) => a.submissionId === submission.id),
+      deletedAuthorIds: authors
+        .filter(
+          (a) =>
+            a.submissionId === submission.id &&
+            a.userId &&
+            deleted.has(a.userId),
+        )
+        .map((a) => a.userId!),
       files: files.filter((f) => f.submissionId === submission.id),
       registration:
         registrations.find((r) => r.submissionId === submission.id) ?? null,
@@ -678,7 +703,7 @@ export class SubmissionsRepository {
       executor
         .select({
           submissionId: submissionAuthors.submissionId,
-          name: submissionAuthors.name,
+          name: sql<string>`${submissionAuthors.name} || case when ${users.status} = 'deleted' then ' (Deleted user)' else '' end`,
           email: submissionAuthors.email,
           corresponding: submissionAuthors.isCorresponding,
         })
@@ -687,6 +712,7 @@ export class SubmissionsRepository {
           submissions,
           eq(submissions.id, submissionAuthors.submissionId),
         )
+        .leftJoin(users, eq(users.id, submissionAuthors.userId))
         .where(inConference)
         .orderBy(asc(submissionAuthors.position)),
       executor

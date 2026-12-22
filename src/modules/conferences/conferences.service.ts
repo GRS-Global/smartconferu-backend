@@ -43,6 +43,8 @@ import type {
 } from './dto/cfp.dto.js';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../config/env.js';
+import { settingsProblems } from './settings-keys.js';
+import { sanitizeStoredRichText } from '../../core/email/email-sanitize.js';
 import { DEFAULT_SUBMISSION_GUIDELINES } from './default-guidelines.js';
 
 /** "ISBM 2027-28" → "isbm202728": the URL id of a conference. */
@@ -335,7 +337,7 @@ export class ConferencesService {
     }
   }
 
-  /** Replaces the given top-level settings keys; null removes a key. */
+  /** Replaces the given top-level settings keys; null removes a key. The two formatted-text boxes inside settings are cleaned on the way in. */
   async updateSettings(
     user: AuthUser,
     conferenceId: string,
@@ -345,6 +347,14 @@ export class ConferencesService {
     await this.database.transaction(async (tx) => {
       const access = await this.requireChair(tx, user, conferenceId);
       this.assertEditable(access);
+      // Only the settings Conference Settings really saves: the platform's own keys and unknown ones are refused.
+      const problems = settingsProblems(patch);
+      if (problems.length > 0) {
+        throw AppException.validation(
+          'Some of these are not conference settings you can change.',
+          problems,
+        );
+      }
       const current = await this.conferences.lockForUpdate(tx, conferenceId);
       const settings = {
         ...((current?.settings ?? {}) as Record<string, unknown>),
@@ -353,7 +363,7 @@ export class ConferencesService {
         if (value === null) {
           delete settings[key];
         } else {
-          settings[key] = value;
+          settings[key] = cleanRichSettings(key, value);
         }
       }
       // "Starting Submission Number" (Submissions settings): when the chair changes it, the next paper gets that number, as long as it is above every number
@@ -799,4 +809,29 @@ export class ConferencesService {
       tx,
     );
   }
+}
+
+/**
+ * The formatted-text boxes kept inside the settings JSON (submission guidelines, reviewer instructions): only the editor's own
+ * formatting is stored, whatever was sent. Every other key is stored as given.
+ */
+function cleanRichSettings(key: string, value: unknown): unknown {
+  const field =
+    key === 'submissionPolicy'
+      ? 'guidelines'
+      : key === 'reviewInstructions'
+        ? 'text'
+        : null;
+  if (
+    !field ||
+    typeof value !== 'object' ||
+    value === null ||
+    Array.isArray(value)
+  ) {
+    return value;
+  }
+  const box = value as Record<string, unknown>;
+  return field in box
+    ? { ...box, [field]: sanitizeStoredRichText(box[field]) }
+    : value;
 }

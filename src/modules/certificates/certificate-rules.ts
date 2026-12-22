@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import type { CertTypeKey } from './dto/certificates.dto.js';
 
 /* Rules shared by the certificate services. Kept in step with the designer's own rules in
@@ -21,14 +22,27 @@ export function serialPrefix(acronym: string, typeKey: CertTypeKey): string {
   return `${letters || 'CNF'}${year ? year.slice(2) : ''}-${TYPE_CODE[typeKey] ?? 'GEN'}-`;
 }
 
+/** No 0 / O / 1 / I / L: the ID is also typed in from a printed copy. */
+const SECRET_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export const SECRET_LENGTH = 6;
+
+/** A random part that cannot be guessed (31^6, about 887 million), so a stranger cannot walk through 001, 002, 003… */
+export const randomSecret = (): string =>
+  Array.from(
+    { length: SECRET_LENGTH },
+    () => SECRET_ALPHABET[randomInt(SECRET_ALPHABET.length)],
+  ).join('');
+
+/** "ISBM26-AUT-" + 3-digit running number + "-" + random part, e.g. ISBM26-AUT-001-7KQ4M9. */
 export const serialOf = (prefix: string, index: number) =>
-  `${prefix}${String(index).padStart(3, '0')}`;
+  `${prefix}${String(index).padStart(3, '0')}-${randomSecret()}`;
 
 /** The numeric tail of a serial that starts with `prefix`; -1 when it does not. */
 export function serialIndex(serial: string, prefix: string): number {
   if (!serial.startsWith(prefix)) return -1;
-  const tail = serial.slice(prefix.length);
-  return /^\d+$/.test(tail) ? Number(tail) : -1;
+  // Old IDs end in the number alone; new ones carry the random part after a dash.
+  const found = /^(\d+)(?:-[A-Z0-9]{6})?$/.exec(serial.slice(prefix.length));
+  return found ? Number(found[1]) : -1;
 }
 
 export interface MergeConference {

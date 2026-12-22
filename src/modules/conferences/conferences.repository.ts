@@ -432,6 +432,7 @@ export class ConferencesRepository {
       .select({
         ...withCfp,
         requesterEmail: users.email,
+        requesterStatus: users.status,
         requesterFirstName: profiles.firstName,
         requesterLastName: profiles.lastName,
         requesterAffiliation: profiles.affiliation,
@@ -491,6 +492,7 @@ export class ConferencesRepository {
         cfpSubmittedAt: cfps.submittedAt,
         cfpPage: sql<string | null>`${cfps.content}->>'publicSlug'`,
         requesterEmail: users.email,
+        requesterStatus: users.status,
         requesterFirstName: profiles.firstName,
         requesterLastName: profiles.lastName,
         requesterAffiliation: profiles.affiliation,
@@ -572,6 +574,7 @@ export class ConferencesRepository {
         acronym: conferences.acronym,
         title: conferences.title,
         requesterEmail: users.email,
+        requesterStatus: users.status,
         requesterFirstName: profiles.firstName,
         requesterLastName: profiles.lastName,
       })

@@ -203,7 +203,10 @@ export class ScreeningNoticeService {
     tx: Tx,
     submission: SubmissionRow,
     version: number,
-    notice: Pick<ScreeningNotice, 'stage' | 'kind' | 'version' | 'attachReport'>,
+    notice: Pick<
+      ScreeningNotice,
+      'stage' | 'kind' | 'version' | 'attachReport'
+    >,
     by: AuthUser,
     deadline?: string,
   ) {

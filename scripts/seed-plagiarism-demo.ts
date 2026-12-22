@@ -133,11 +133,11 @@ try {
       };
     }
     await sql`update submissions set screening = ${sql.json({ 1: record } as never)} where id = ${paper.id}`;
-    // The chair's screening actions need a paper file to point at (the app refuses "no file to screen yet"), so give the paper a small placeholder
+    // The chair's screening actions need a paper file to point at (the app refuses "no file to screen yet"), so give the paper a small placeholder (named .demo, not .pdf, so the AI backlog job skips it instead of failing on a file that is not in storage)
     // file record when it has none. Nothing is written to file storage: opening or downloading it will show "not found".
     await sql`
       insert into submission_files (submission_id, kind, version, storage_path, file_name, size_bytes, uploaded_by)
-      select s.id, 'paper', 1, 'seed-demo/' || s.id || '/paper-v1.pdf', 'paper-v1.pdf', 0, s.submitter_id
+      select s.id, 'paper', 1, 'seed-demo/' || s.id || '/paper-v1.demo', 'paper-v1.demo', 0, s.submitter_id
       from submissions s
       where s.id = ${paper.id} and s.submitter_id is not null
         and not exists (select 1 from submission_files f where f.submission_id = s.id and f.kind <> 'supplementary')`;

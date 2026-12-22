@@ -285,6 +285,74 @@ describe('Notifications, email templates, Email Logs and custom emails', () => {
     });
   });
 
+  describe('what a chair types in an email is cleaned when it is saved', () => {
+    const DIRTY =
+      '<p onclick="x()">Dear {{first_name}},</p><script>alert(1)</script><img src=x onerror=alert(1)><svg onload=alert(1)></svg><a href="java&#x09;script:alert(1)">bad</a> <a href="https://example.org/a" onmouseover="x()">good</a> <b>bold</b>';
+
+    it('keeps only plain formatting and placeholders, for the conference copy, a custom email and the platform default', async () => {
+      const { chair, conferenceId } = await conference();
+      const saved = await as(chair.token)
+        .put(`/conferences/${conferenceId}/email-templates/acceptance`, {
+          body: DIRTY,
+        })
+        .expect(200);
+      const body: string = saved.body.templates.find(
+        (x: { key: string }) => x.key === 'acceptance',
+      ).body;
+      expect(body).toContain('Dear {{first_name}},');
+      expect(body).toContain('<b>bold</b>');
+      expect(body).toContain('href="https://example.org/a"');
+      for (const bad of [
+        'script',
+        'onerror',
+        'onload',
+        'onclick',
+        'onmouseover',
+        '<img',
+        '<svg',
+        'javascript',
+      ])
+        expect(body.toLowerCase()).not.toContain(bad);
+
+      const admin = await superAdmin();
+      await as(admin.token)
+        .put('/admin/email-templates/rejection', {
+          subject: 'Rejection',
+          body: DIRTY,
+        })
+        .expect(200);
+      const list = await as(admin.token)
+        .get('/admin/email-templates')
+        .expect(200);
+      const platform: string = list.body.find(
+        (x: { key: string }) => x.key === 'rejection',
+      ).body;
+      expect(platform).toContain('Dear {{first_name}},');
+      expect(platform.toLowerCase()).not.toContain('onerror');
+      expect(platform.toLowerCase()).not.toContain('<script');
+    });
+
+    it('leaves plain text and a normal formatted email exactly as typed', async () => {
+      const { chair, conferenceId } = await conference();
+      const plain =
+        'Dear {{first_name}},\nYour paper "{{paper_title}}" is accepted. 1 < 2.';
+      const html =
+        '<p>Dear {{first_name}},</p><ul><li>one</li></ul><p><a href="https://example.org" target="_blank" rel="noopener noreferrer">site</a></p>';
+      for (const body of [plain, html]) {
+        const res = await as(chair.token)
+          .put(`/conferences/${conferenceId}/email-templates/acceptance`, {
+            body,
+          })
+          .expect(200);
+        expect(
+          res.body.templates.find(
+            (x: { key: string }) => x.key === 'acceptance',
+          ).body,
+        ).toBe(body);
+      }
+    });
+  });
+
   describe('conference email templates', () => {
     it('changes, turns off and resets an email, and keeps account emails out of reach', async () => {
       const { chair, conferenceId } = await conference();

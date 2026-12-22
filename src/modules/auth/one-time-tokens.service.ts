@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { Env } from '../../config/env.js';
 import {
   hmac,
@@ -15,8 +15,13 @@ import type { Executor } from '../../core/database/database.types.js';
 import { authTokens } from '../../core/database/schema/index.js';
 
 export type LinkPurpose =
-  'verify_email' | 'reset_password' | 'change_email' | 'verify_profile_email';
-export type CodePurpose = 'login_code' | 'merge_account' | 'mfa_email_code';
+  | 'verify_email'
+  | 'reset_password'
+  | 'change_email'
+  | 'verify_profile_email'
+  | 'revert_email';
+export type CodePurpose =
+  'login_code' | 'merge_account' | 'mfa_email_code' | 'reauth_code';
 
 /** Wrong guesses allowed per code before it stops working. */
 const MAX_CODE_ATTEMPTS = 5;
@@ -83,6 +88,24 @@ export class OneTimeTokensService {
       )
       .returning({ userId: authTokens.userId, email: authTokens.email });
     return row ?? null;
+  }
+
+  /** Cancels every unused link of these kinds that was issued to this account (e.g. the pending email changes when the password changes). */
+  async cancelForUser(
+    userId: string,
+    purposes: readonly LinkPurpose[],
+    executor: Executor = this.database.db,
+  ): Promise<void> {
+    await executor
+      .update(authTokens)
+      .set({ consumedAt: new Date() })
+      .where(
+        and(
+          eq(authTokens.userId, userId),
+          inArray(authTokens.purpose, [...purposes]),
+          isNull(authTokens.consumedAt),
+        ),
+      );
   }
 
   async issueCode(

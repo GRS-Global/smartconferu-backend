@@ -30,6 +30,7 @@ import { AuthCookies, MFA_COOKIE, REFRESH_COOKIE } from './auth-cookies.js';
 import {
   ChangeEmailDto,
   DeleteAccountDto,
+  DisableMfaDto,
   EmailDto,
   MessageResponse,
   MfaCodeDto,
@@ -115,6 +116,19 @@ export class AccountController {
 
   // Email address ------------------------------------------------------------------------------
 
+  @Post('reauth/code')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Email a confirmation code to an account that has no password (needed to change the email or turn two-step off). Does nothing for accounts with a password.',
+  })
+  @ApiNoContentResponse()
+  async reauthCode(@CurrentUser() user: AuthUser): Promise<void> {
+    await this.account.requestReauthCode(user);
+  }
+
   @Post('email/change')
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiBearerAuth()
@@ -132,6 +146,7 @@ export class AccountController {
       user,
       dto.newEmail,
       dto.currentPassword,
+      dto.emailCode,
       client,
     );
     return { message: 'Check the new address for a confirmation link.' };
@@ -147,6 +162,22 @@ export class AccountController {
     @Client() client: ClientInfo,
   ): Promise<void> {
     await this.account.confirmEmailChange(dto.token, client);
+  }
+
+  @Public()
+  @Post('email/revert')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({
+    summary:
+      'From the link sent to the old address after an email change ("this wasn\'t me", 7 days): puts the old address back, ends every session and emails a link to set a new password',
+  })
+  @ApiNoContentResponse()
+  async revertEmail(
+    @Body() dto: TokenDto,
+    @Client() client: ClientInfo,
+  ): Promise<void> {
+    await this.account.revertEmailChange(dto.token, client);
   }
 
   @Post('profile-emails/verify')
@@ -261,10 +292,16 @@ export class AccountController {
   @ApiNoContentResponse()
   async disableTotp(
     @CurrentUser() user: AuthUser,
-    @Body() dto: MfaCodeDto,
+    @Body() dto: DisableMfaDto,
     @Client() client: ClientInfo,
   ): Promise<void> {
-    await this.account.disableMfa(user, dto.code, client);
+    await this.account.disableMfa(
+      user,
+      dto.code,
+      dto.currentPassword,
+      dto.emailCode,
+      client,
+    );
   }
 
   @Post('mfa/recovery-codes')

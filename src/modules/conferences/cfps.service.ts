@@ -18,6 +18,7 @@ import {
   type CfpRow,
   ConferencesRepository,
 } from './conferences.repository.js';
+import { sanitizeStoredRichText } from '../../core/email/email-sanitize.js';
 import type { CfpResponse, UpdateCfpDto } from './dto/cfp.dto.js';
 
 function toCfp(row: CfpRow): CfpResponse {
@@ -106,7 +107,11 @@ export class CfpsService {
             'That page address is already used by another Call for Papers. Choose a different one.',
           );
         }
-        values.content = dto.content;
+        // The page text is shown to everyone who opens the CFP: keep only the editor's own formatting.
+        values.content =
+          typeof dto.content.doc === 'string'
+            ? { ...dto.content, doc: sanitizeStoredRichText(dto.content.doc) }
+            : dto.content;
       }
       if (dto.theme !== undefined) values.theme = dto.theme;
       if (Object.keys(values).length === 0) {

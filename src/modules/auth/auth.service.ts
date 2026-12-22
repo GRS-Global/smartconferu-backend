@@ -14,6 +14,7 @@ import type { Executor } from '../../core/database/database.types.js';
 import { EmailService } from '../../core/email/email.service.js';
 import { AppException, ErrorCode } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
+import { guardProfileLinks } from '../users/profile-links.js';
 import { AccountLinkingService } from '../users/account-linking.service.js';
 import * as emails from './auth-emails.js';
 import { AuthRepository, type UserRow } from './auth.repository.js';
@@ -118,6 +119,13 @@ export class AuthService {
   async register(dto: RegisterDto, client: ClientInfo): Promise<void> {
     const email = normalizeEmail(dto.email);
     this.assertStrongPassword(dto.password, email);
+    const links = guardProfileLinks(dto.details ?? {});
+    if (links.problems.length > 0) {
+      throw AppException.validation(
+        'Some web addresses are not valid.',
+        links.problems,
+      );
+    }
 
     // Hashed up front so both branches take the same time.
     const passwordHash = await this.passwords.hash(dto.password);
@@ -150,7 +158,7 @@ export class AuthService {
           affiliation: dto.affiliation,
           country: dto.country,
           termsVersion: dto.termsVersion,
-          details: dto.details,
+          details: dto.details === undefined ? undefined : links.details,
         },
         tx,
       );
@@ -765,6 +773,8 @@ export class AuthService {
         undefined,
         tx,
       );
+      // A change of address someone asked for earlier must not go through after the password changed.
+      await this.oneTimeTokens.cancelForUser(found.id, ['change_email'], tx);
       await this.trustedDevices.forgetAllForUser(found.id, tx);
       await this.audit.record(
         { action: 'auth.password_reset', actorId: found.id, client },
@@ -816,6 +826,7 @@ export class AuthService {
         auth.sessionId,
         tx,
       );
+      await this.oneTimeTokens.cancelForUser(user.id, ['change_email'], tx);
       await this.trustedDevices.forgetAllForUser(user.id, tx);
       await this.audit.record(
         { action: 'auth.password_changed', actorId: user.id, client },
@@ -926,7 +937,9 @@ export class AuthService {
       throw fail(
         HttpStatus.FORBIDDEN,
         ErrorCode.AUTH_ACCOUNT_DISABLED,
-        'This account has been disabled. Please contact support.',
+        user.status === 'deleted'
+          ? 'This account was deleted. Please contact support.'
+          : 'This account has been disabled. Please contact support.',
       );
     }
   }

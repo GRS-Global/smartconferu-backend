@@ -632,6 +632,11 @@ export class AdminService {
       if (target.status === status) {
         return;
       }
+      if (target.status === 'deleted' && status === 'disabled') {
+        throw AppException.businessRule(
+          'This account was deleted by its owner. Restore it first if it should be suspended.',
+        );
+      }
       await tx.update(users).set({ status }).where(eq(users.id, id));
       if (status === 'disabled') {
         await tx
@@ -644,7 +649,9 @@ export class AdminService {
           action:
             status === 'disabled'
               ? 'admin.user_suspended'
-              : 'admin.user_reactivated',
+              : target.status === 'deleted'
+                ? 'admin.user_restored'
+                : 'admin.user_reactivated',
           actorId: admin.id,
           entityType: 'user',
           entityId: id,
@@ -730,6 +737,7 @@ export class AdminService {
         isNull(users.emailVerifiedAt),
       ),
       suspended: eq(users.status, 'disabled'),
+      deleted: eq(users.status, 'deleted'),
     } as const;
     return [
       // Admins are listed on the Admins page, not here.

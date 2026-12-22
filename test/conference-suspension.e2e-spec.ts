@@ -191,6 +191,40 @@ describe('Conference suspension', () => {
       .expect(201);
   });
 
+  it('is read-only for everyone once the license date has passed, until it is moved', async () => {
+    const { chair, admin, id } = await setup();
+    await as(chair.token)
+      .patch(`/conferences/${id}`, { about: 'Before' })
+      .expect(200);
+    await t.db.query(
+      `update conferences set details = details || '{"licenseExpiry":"2020-01-01"}'::jsonb where id = $1`,
+      [id],
+    );
+    const blocked = await as(chair.token)
+      .patch(`/conferences/${id}`, { about: 'After expiry' })
+      .expect(403);
+    expect(blocked.body.code).toBe('LICENSE_EXPIRED');
+    // Reading and downloading still work; so does asking for the license to be extended.
+    await as(chair.token).get(`/conferences/${id}`).expect(200);
+    await as(chair.token)
+      .post(`/conferences/${id}/license-request`, {
+        requestedDate: '2099-01-01',
+        reason: 'The proceedings are still being finished',
+      })
+      .expect(200);
+    // A Super Admin in a verified session can still work, and moving the date lifts the lock.
+    await as(admin.steppedUp)
+      .patch(`/conferences/${id}`, { about: 'By admin' })
+      .expect(200);
+    await t.db.query(
+      `update conferences set details = details || '{"licenseExpiry":"2099-01-01"}'::jsonb where id = $1`,
+      [id],
+    );
+    await as(chair.token)
+      .patch(`/conferences/${id}`, { about: 'Extended' })
+      .expect(200);
+  });
+
   it('only suspends live or archived conferences', async () => {
     const chair = await person();
     const admin = await superAdmin();

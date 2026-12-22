@@ -6,14 +6,17 @@ import {
   auditLog,
   conferenceMembers,
   conferences,
+  profiles,
   submissionAuthors,
   submissions,
+  users,
 } from '../../core/database/schema/index.js';
 import { EmailRecipientsService } from '../../core/email/email-recipients.service.js';
 import { AppException } from '../../core/errors/app.exception.js';
 import { canViewEmailLog } from '../../core/rbac/access-rules.js';
 import { AccessService } from '../../core/rbac/access.service.js';
 import { paperId } from '../submissions/submission.mapper.js';
+import { DELETED_USER_TAG } from './conference.mapper.js';
 import type {
   ActivityEntryResponse,
   ActivityPageResponse,
@@ -719,8 +722,32 @@ export class ActivityService {
         }
       }
       const people = await this.recipients.people(tx, [...wanted]);
+      // A person whose account was deleted keeps their name in the log, tagged.
+      const gone = new Map<string, string>();
+      if (wanted.size > 0) {
+        const deletedRows = await tx
+          .select({
+            id: users.id,
+            email: users.email,
+            firstName: profiles.firstName,
+            lastName: profiles.lastName,
+          })
+          .from(users)
+          .leftJoin(profiles, eq(profiles.id, users.id))
+          .where(
+            and(inArray(users.id, [...wanted]), eq(users.status, 'deleted')),
+          );
+        for (const u of deletedRows) {
+          gone.set(
+            u.id,
+            `${[u.firstName, u.lastName].filter(Boolean).join(' ').trim() || u.email || 'Someone'} (${DELETED_USER_TAG})`,
+          );
+        }
+      }
       const nameOf = (id: unknown) =>
-        typeof id === 'string' ? (people.get(id)?.name ?? '') : '';
+        typeof id === 'string'
+          ? (people.get(id)?.name ?? gone.get(id) ?? '')
+          : '';
 
       const chairs = new Set(
         members.filter((m) => m.role !== 'reviewer').map((m) => m.userId),
