@@ -103,11 +103,17 @@ export function toConference(
   };
 }
 
-/** "Ada Lovelace", or the email, or a fallback. */
+/** What is added to the name of a person whose account was deleted (their records stay). */
+export const DELETED_USER_TAG = 'Deleted user';
+
+/** "Ada Lovelace", or the email, or a fallback; "Ada Lovelace (Deleted user)" when the account was deleted. */
 export function displayName(
   firstName: string | null | undefined,
   lastName: string | null | undefined,
   fallback: string,
+  userStatus?: string | null,
 ): string {
-  return [firstName, lastName].filter(Boolean).join(' ').trim() || fallback;
+  const name =
+    [firstName, lastName].filter(Boolean).join(' ').trim() || fallback;
+  return userStatus === 'deleted' ? `${name} (${DELETED_USER_TAG})` : name;
 }

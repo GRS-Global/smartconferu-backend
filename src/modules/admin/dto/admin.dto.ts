@@ -38,13 +38,13 @@ export class UsersQuery extends PageQuery {
   role?: 'chair' | 'reviewer' | 'author';
 
   @ApiPropertyOptional({
-    enum: ['active', 'unverified', 'suspended'],
+    enum: ['active', 'unverified', 'suspended', 'deleted'],
     description:
       'active: can sign in and the email is confirmed; unverified: the email is not confirmed yet; suspended.',
   })
   @IsOptional()
-  @IsIn(['active', 'unverified', 'suspended'])
-  state?: 'active' | 'unverified' | 'suspended';
+  @IsIn(['active', 'unverified', 'suspended', 'deleted'])
+  state?: 'active' | 'unverified' | 'suspended' | 'deleted';
 
   @ApiPropertyOptional({
     minimum: 1,
@@ -218,7 +218,7 @@ export class AdminUserResponse {
     description: 'super_admin, chair, cfp_manager, reviewer, author.',
   })
   roles: string[];
-  @ApiProperty({ enum: ['active', 'disabled'] }) status: string;
+  @ApiProperty({ enum: ['active', 'disabled', 'deleted'] }) status: string;
   @ApiProperty() emailVerified: boolean;
   @ApiProperty() twoStepOn: boolean;
   @ApiProperty({ format: 'date-time' }) createdAt: string;

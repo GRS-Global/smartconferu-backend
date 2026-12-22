@@ -4,6 +4,7 @@ import {
   HttpStatus,
   Injectable,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { eq } from 'drizzle-orm';
 import type { Request } from 'express';
 import { DatabaseService } from '../database/database.service.js';
@@ -22,13 +23,15 @@ import {
   submissions,
   users,
 } from '../database/schema/index.js';
+import type { Env } from '../../config/env.js';
+import { licenseExpiryOf } from '../plan/license-expiry.js';
 import { AppException, ErrorCode } from '../errors/app.exception.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /**
- * A conference a Super Admin suspended is read-only for everyone else: no change goes through for
+ * A conference whose license date has passed is read-only the same way (LICENSE_EXPIRY_READ_ONLY, error LICENSE_EXPIRED). A conference a Super Admin suspended is read-only for everyone else: no change goes through for
  * anything inside it (its settings, team, CFP, papers, reviews, certificates, files). The conference is
  * found from the route's :conferenceId (id or slug), :submissionId, :assignmentId or :reviewId, or,
  * for the routes that name only a certificate, an extension request, a waiting assignment, an
@@ -38,7 +41,16 @@ const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
  */
 @Injectable()
 export class SuspensionGuard implements CanActivate {
-  constructor(private readonly database: DatabaseService) {}
+  private readonly licenseReadOnly: boolean;
+
+  constructor(
+    private readonly database: DatabaseService,
+    config: ConfigService<Env, true>,
+  ) {
+    this.licenseReadOnly = config.get('LICENSE_EXPIRY_READ_ONLY', {
+      infer: true,
+    });
+  }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<Request>();
@@ -55,10 +67,21 @@ export class SuspensionGuard implements CanActivate {
       .select({
         suspendedAt: conferences.suspendedAt,
         acronym: conferences.acronym,
+        details: conferences.details,
+        createdAt: conferences.createdAt,
+        endDate: conferences.endDate,
       })
       .from(conferences)
       .where(eq(conferences.id, conferenceId));
-    if (!row?.suspendedAt) {
+    if (!row) {
+      return true;
+    }
+    // Once the license date has passed the conference is read-only too, except asking for it to be extended.
+    const expired =
+      this.licenseReadOnly &&
+      !/\/license-request\/?$/.test(request.path) &&
+      licenseExpiryOf(row).expiry < new Date().toISOString().slice(0, 10);
+    if (!row.suspendedAt && !expired) {
       return true;
     }
     if (request.user?.mfa) {
@@ -69,6 +92,13 @@ export class SuspensionGuard implements CanActivate {
       if (me?.isSuperAdmin) {
         return true;
       }
+    }
+    if (!row.suspendedAt) {
+      throw new AppException(
+        HttpStatus.FORBIDDEN,
+        ErrorCode.LICENSE_EXPIRED,
+        `The license of ${row.acronym} has expired, so it is read-only: nothing can be changed, but everything can still be viewed and downloaded. The chair can ask for the license to be extended.`,
+      );
     }
     throw new AppException(
       HttpStatus.FORBIDDEN,

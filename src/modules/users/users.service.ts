@@ -12,6 +12,7 @@ import type { UpdateMeDto } from './dto/update-me.dto.js';
 import { ProfileRequestsService } from '../master-data/profile-requests.service.js';
 import type { PublicProfileResponse } from './dto/public-profile.response.js';
 import { guardProfileEmails } from './profile-emails.js';
+import { guardProfileLinks } from './profile-links.js';
 import { PUBLIC_SLUG, publicDetailsOf } from './public-profile.js';
 import { type ProfileUpdate, UsersRepository } from './users.repository.js';
 
@@ -81,7 +82,14 @@ export class UsersService {
         // The extra email addresses are only "verified" when the server says so.
         const account = await this.users.findProfile(tx, user.id);
         const stored = await this.users.findDetails(tx, user.id);
-        const guarded = guardProfileEmails(details, stored, {
+        const links = guardProfileLinks(details);
+        if (links.problems.length > 0) {
+          throw AppException.validation(
+            'Some web addresses are not valid.',
+            links.problems,
+          );
+        }
+        const guarded = guardProfileEmails(links.details, stored, {
           email: account?.email ?? null,
           verified: account?.emailVerifiedAt != null,
         });

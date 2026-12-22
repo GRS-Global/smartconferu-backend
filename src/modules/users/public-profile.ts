@@ -4,6 +4,8 @@
  * display settings, and the Super Admin's review notes are never part of it.
  */
 
+import { onlyWebAddresses } from './profile-links.js';
+
 /** firstName-lastName in lower case, letters and digits only: the same rule as `profileSlug` in the frontend. */
 export const PUBLIC_SLUG = /^[a-z0-9-]{1,200}$/;
 
@@ -63,5 +65,5 @@ export function publicDetailsOf(
     if (data[key] !== undefined) out[key] = data[key];
   }
   out.timeline = publicTimeline(data.timeline);
-  return out;
+  return onlyWebAddresses(out);
 }

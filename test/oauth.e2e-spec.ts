@@ -308,9 +308,13 @@ describe('Sign-in with Google, Microsoft and ORCID', () => {
         .post('/api/v1/auth/email/change/confirm')
         .send({ token: linkToken(t.outbox().at(-1)!.text) })
         .expect(204);
+      // Every session is ended when the address changes, so the old token stops working at once.
+      await http().get('/api/v1/me').set('Authorization', bearer).expect(401);
+      const again = await providerSignIn('orcid', orcid);
+      const fresh = await accessTokenFrom(again.refresh!);
       const me = await http()
         .get('/api/v1/me')
-        .set('Authorization', bearer)
+        .set('Authorization', `Bearer ${fresh}`)
         .expect(200);
       expect(me.body).toMatchObject({
         email: 'josiah@brown.edu',

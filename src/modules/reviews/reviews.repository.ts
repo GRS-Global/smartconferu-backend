@@ -55,9 +55,10 @@ export const ACTIVE_ASSIGNMENTS = [
   'submitted',
 ] as const;
 
+// A reviewer whose account was deleted keeps their reviews; the name says so.
 const personName = sql<string>`coalesce(
   nullif(trim(${profiles.firstName} || ' ' || ${profiles.lastName}), ''),
-  ${users.email}, 'Reviewer')`;
+  ${users.email}, 'Reviewer') || case when ${users.status} = 'deleted' then ' (Deleted user)' else '' end`;
 
 @Injectable()
 export class ReviewsRepository {
@@ -181,7 +182,7 @@ export class ReviewsRepository {
         invitedEmail: conferenceMembers.invitedEmail,
         name: sql<
           string | null
-        >`nullif(trim(${profiles.firstName} || ' ' || ${profiles.lastName}), '')`,
+        >`nullif(trim(${profiles.firstName} || ' ' || ${profiles.lastName}), '') || case when ${users.status} = 'deleted' then ' (Deleted user)' else '' end`,
         email: users.email,
       })
       .from(pendingReviewAssignments)
@@ -431,7 +432,7 @@ export class ReviewsRepository {
         invitedEmail: conferenceMembers.invitedEmail,
         name: sql<
           string | null
-        >`nullif(trim(${profiles.firstName} || ' ' || ${profiles.lastName}), '')`,
+        >`nullif(trim(${profiles.firstName} || ' ' || ${profiles.lastName}), '') || case when ${users.status} = 'deleted' then ' (Deleted user)' else '' end`,
         email: users.email,
       })
       .from(pendingReviewAssignments)

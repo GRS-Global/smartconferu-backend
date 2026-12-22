@@ -26,7 +26,10 @@ import {
   stripTags,
   VALID_EMAIL,
 } from '../../core/email/email-render.js';
-import { sanitizeEmailHtml } from '../../core/email/email-sanitize.js';
+import {
+  sanitizeEmailHtml,
+  sanitizeStoredRichText,
+} from '../../core/email/email-sanitize.js';
 import { EMAIL_SAMPLE_VALUES } from '../../core/email/email-samples.js';
 import { emailAttachesPaper } from '../../core/policy/conference-policy.js';
 import {
@@ -264,7 +267,11 @@ export class CommunicationsService {
       const values = {
         enabled: dto.enabled ?? current?.enabled ?? true,
         subject: dto.subject ?? current?.subject ?? base?.subject ?? '',
-        body: dto.body ?? current?.body ?? base?.body ?? '',
+        // What the chair typed is cleaned before it is stored (the editor shows it again), as at send time.
+        body:
+          dto.body !== undefined
+            ? sanitizeStoredRichText(dto.body)
+            : (current?.body ?? base?.body ?? ''),
         label: custom
           ? (dto.label ?? current?.label ?? 'Untitled Email') ||
             'Untitled Email'
@@ -1085,6 +1092,7 @@ export class CommunicationsService {
     dto: UpdatePlatformTemplateDto,
     client: ClientInfo,
   ): Promise<PlatformTemplateResponse> {
+    const body = sanitizeStoredRichText(dto.body);
     return this.database.transaction(async (tx) => {
       const [base] = await tx
         .select()
@@ -1098,7 +1106,7 @@ export class CommunicationsService {
         .update(emailTemplates)
         .set({
           subject: dto.subject,
-          body: dto.body,
+          body,
           updatedBy: user.id,
           updatedAt: new Date(),
         })
@@ -1107,7 +1115,7 @@ export class CommunicationsService {
       // Copies nobody changed keep following the platform default.
       await tx
         .update(conferenceEmailTemplates)
-        .set({ subject: dto.subject, body: dto.body, updatedAt: new Date() })
+        .set({ subject: dto.subject, body, updatedAt: new Date() })
         .where(
           and(
             eq(conferenceEmailTemplates.key, key),

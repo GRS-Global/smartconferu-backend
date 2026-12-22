@@ -24,6 +24,7 @@ const OPEN_OUTCOMES = [
 const memberWithPerson = {
   member: conferenceMembers,
   email: users.email,
+  userStatus: users.status,
   firstName: profiles.firstName,
   lastName: profiles.lastName,
   affiliation: profiles.affiliation,

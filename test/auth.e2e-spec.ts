@@ -419,6 +419,32 @@ describe('/api/v1/auth', () => {
       await refresh(cookie).expect(401);
     });
 
+    it('stops a still-valid access token at once after sign-out or when the account is suspended', async () => {
+      const user = await t.createUser();
+      const login = await signIn(user.email, user.password);
+      const cookie = refreshCookie(login.headers['set-cookie']);
+      const bearer = `Bearer ${login.body.accessToken as string}`;
+      const me = () => http().get('/api/v1/me').set('Authorization', bearer);
+      await me().expect(200);
+      await http()
+        .post('/api/v1/auth/sign-out')
+        .set('Origin', APP_ORIGIN)
+        .set('Cookie', cookie)
+        .expect(204);
+      const ended = await me().expect(401);
+      expect(ended.body.code).toBe('AUTH_SESSION_EXPIRED');
+
+      // A suspended account: its other, still-valid token stops working too.
+      const other = await t.createUser();
+      const second = await signIn(other.email, other.password);
+      const token = `Bearer ${second.body.accessToken as string}`;
+      await http().get('/api/v1/me').set('Authorization', token).expect(200);
+      await t.db.query("update users set status = 'disabled' where id = $1", [
+        other.id,
+      ]);
+      await http().get('/api/v1/me').set('Authorization', token).expect(401);
+    });
+
     it('keeps the first device signed in when the same account signs in on another device', async () => {
       const user = await t.createUser();
       const laptop = await signIn(user.email, user.password);

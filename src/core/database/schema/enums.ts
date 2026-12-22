@@ -2,7 +2,11 @@ import { pgEnum } from 'drizzle-orm/pg-core';
 
 // Identity -----------------------------------------------------------------------------------
 
-export const userStatus = pgEnum('user_status', ['active', 'disabled']);
+export const userStatus = pgEnum('user_status', [
+  'active',
+  'disabled',
+  'deleted',
+]);
 
 /** External sign-in providers; email + password is not an identity row. */
 export const authProvider = pgEnum('auth_provider', [
@@ -22,6 +26,10 @@ export const authTokenPurpose = pgEnum('auth_token_purpose', [
   'mfa_email_code',
   /** Proves a personal / professional address saved under My Profile › Email addresses. */
   'verify_profile_email',
+  /** Sent to the OLD address after an email change: "this wasn't me" puts the old address back. */
+  'revert_email',
+  /** Emailed code that re-confirms a signed-in person who has no password, before a sensitive change. */
+  'reauth_code',
 ]);
 
 // Conferences --------------------------------------------------------------------------------

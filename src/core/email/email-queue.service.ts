@@ -190,6 +190,8 @@ export class EmailQueueService {
     const templates = await this.loadTemplates(executor, list);
     const names = await this.accountNames(executor, list);
     const contacts = await this.contactEmails(executor, list);
+    // A person whose account was deleted hears nothing from the conferences any more.
+    const gone = await this.deletedAddresses(executor, list);
     const seen = new Set<string>();
     const rows: (typeof emailLog.$inferInsert)[] = [];
     let skipped = 0;
@@ -198,7 +200,11 @@ export class EmailQueueService {
       const address = email.to.email.trim();
       const key = 'template' in email ? email.template : email.key;
       const dedupe = `${key}:${address.toLowerCase()}`;
-      if (!VALID_EMAIL.test(address) || seen.has(dedupe)) {
+      if (
+        !VALID_EMAIL.test(address) ||
+        seen.has(dedupe) ||
+        gone.has(address.toLowerCase())
+      ) {
         skipped += 1;
         continue;
       }
@@ -353,6 +359,29 @@ export class EmailQueueService {
   }
 
   /** The profile names of the accounts these template emails go to, by lower-case address. */
+  /** The addresses (lower case) of accounts that were deleted: nothing is sent to them. */
+  private async deletedAddresses(
+    executor: Executor,
+    emails: readonly OutgoingEmail[],
+  ): Promise<Set<string>> {
+    const addresses = [
+      ...new Set(
+        emails.map((e) => e.to.email.trim().toLowerCase()).filter(Boolean),
+      ),
+    ];
+    if (addresses.length === 0) return new Set();
+    const rows = await executor
+      .select({ email: users.email })
+      .from(users)
+      .where(
+        and(
+          eq(users.status, 'deleted'),
+          inArray(sql`lower(${users.email})`, addresses),
+        ),
+      );
+    return new Set(rows.map((r) => (r.email ?? '').toLowerCase()));
+  }
+
   private async accountNames(
     executor: Executor,
     emails: readonly OutgoingEmail[],

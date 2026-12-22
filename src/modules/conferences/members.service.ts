@@ -37,6 +37,7 @@ function toMember(row: MemberWithPerson): MemberResponse {
       row.firstName,
       row.lastName,
       m.displayName ?? row.email ?? m.invitedEmail ?? 'Invited',
+      row.userStatus,
     ),
     email: row.email ?? m.invitedEmail,
     affiliation: row.affiliation,

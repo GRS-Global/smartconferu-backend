@@ -1,4 +1,6 @@
 import request from 'supertest';
+import { DatabaseService } from '../src/core/database/database.service.js';
+import { EmailQueueService } from '../src/core/email/email-queue.service.js';
 import {
   createTestApp,
   type TestApp,
@@ -424,23 +426,124 @@ describe('Frontend connection helpers', () => {
         .expect(401);
     });
 
-    it('refuses while the account owns records that belong to conferences', async () => {
-      const { author, chair } = await setup();
-
-      const chairRes = await del(chair.token, 'DELETE').expect(409);
-      expect(chairRes.body.code).toBe('CONFLICT');
-      expect(chairRes.body.details.blockers.join(' ')).toMatch(
-        /conference you created/,
+    it('keeps an account that belongs to conference records: only its status becomes deleted', async () => {
+      const { author, chair, conf, paper } = await setup();
+      const reviewer = await person({
+        firstName: 'Rita',
+        lastName: 'Reviewer',
+      });
+      await t.db.query(
+        "insert into conference_members (conference_id, user_id, role, status) values ($1, $2, 'reviewer', 'active')",
+        [conf.id, reviewer.id],
+      );
+      // Its own record: a review written by Rita, so her account belongs to the conference.
+      await t.db.query(
+        "insert into review_assignments (submission_id, reviewer_id, status) values ($1, $2, 'accepted')",
+        [paper.id, reviewer.id],
+      );
+      await t.db.query(
+        "insert into reviews (assignment_id, submission_id, reviewer_id, status) select id, submission_id, reviewer_id, 'draft' from review_assignments where reviewer_id = $1",
+        [reviewer.id],
       );
 
-      const authorRes = await del(author.token, 'DELETE').expect(409);
-      expect(authorRes.body.details.blockers.join(' ')).toMatch(
-        /paper you submitted/,
+      // The author (paper submitted) is soft deleted: nothing is removed.
+      await del(author.token, 'DELETE').expect(204);
+      const row = await t.db.query<{ status: string; email: string }>(
+        'select status, email from users where id = $1',
+        [author.id],
       );
+      expect(row.rows).toEqual([{ status: 'deleted', email: author.email }]);
+      const profile = await t.db.query('select 1 from profiles where id = $1', [
+        author.id,
+      ]);
+      expect(profile.rows).toHaveLength(1); // personal details stay
+      const paperLeft = await t.db.query(
+        'select 1 from submissions where id = $1',
+        [paper.id],
+      );
+      expect(paperLeft.rows).toHaveLength(1);
+      const open = await t.db.query(
+        'select 1 from sessions where user_id = $1 and revoked_at is null',
+        [author.id],
+      );
+      expect(open.rows).toHaveLength(0);
 
-      // nothing was changed
-      await as(chair.token).get('/me').expect(200);
-      await as(author.token).get('/me').expect(200);
+      // The paper still lists them as an author, with the tag; so does the chair's activity log.
+      const shownPaper = await as(chair.token)
+        .get(`/submissions/${paper.id}`)
+        .expect(200);
+      expect(shownPaper.body.authors[0].name).toBe('Ada Author (Deleted user)');
+      const log = await as(chair.token)
+        .get(`/conferences/${conf.id}/activity`)
+        .expect(200);
+      expect(
+        log.body.entries.map((e: { actorName: string }) => e.actorName),
+      ).toContain('Ada Author (Deleted user)');
+
+      // No sign-in, the live token stops, and the address can't start a new account.
+      const refused = await http()
+        .post(api('/auth/sign-in'))
+        .send({ email: author.email, password: author.password })
+        .expect(403);
+      expect(refused.body.code).toBe('AUTH_ACCOUNT_DISABLED');
+      expect(refused.body.message).toMatch(/was deleted/);
+      await as(author.token).get('/me').expect(401);
+      await http().post(api('/auth/register')).send({
+        email: author.email,
+        password: 'a long enough passphrase 1',
+        firstName: 'New',
+        lastName: 'Person',
+        affiliation: 'Somewhere',
+        designation: 'Dr',
+        country: 'India',
+        termsVersion: '2026-01',
+      });
+      const count = await t.db.query<{ n: number }>(
+        'select count(*)::int n from users where lower(email) = lower($1)',
+        [author.email],
+      );
+      expect(count.rows[0].n).toBe(1);
+
+      // A team member who is deleted still shows in the team, with the name and "Deleted user".
+      await del(reviewer.token, 'DELETE').expect(204);
+      const team = await as(chair.token)
+        .get(`/conferences/${conf.id}/members`)
+        .expect(200);
+      expect(
+        team.body.find((m: { userId: string }) => m.userId === reviewer.id)
+          .name,
+      ).toBe('Rita Reviewer (Deleted user)');
+
+      // Nothing is emailed to a deleted account any more.
+      const queued = await t.app
+        .get(EmailQueueService)
+        .enqueue(t.app.get(DatabaseService).db, 'test', {
+          key: 'custom',
+          label: 'Test',
+          subject: 'Hello',
+          body: '<p>Hello</p>',
+          to: { email: author.email },
+        });
+      expect(queued).toEqual({ queued: 0, skipped: 1 });
+
+      // The chair is soft deleted too: the conference stays, and is archived (no new papers).
+      await del(chair.token, 'DELETE').expect(204);
+      const left = await t.db.query<{ status: string }>(
+        'select status from conferences where id = $1',
+        [conf.id],
+      );
+      expect(left.rows).toEqual([{ status: 'archived' }]);
+
+      // A Super Admin can restore a deleted account: it signs in again (the archived conference stays archived).
+      const admin = await superAdmin();
+      const restored = await as(admin.token)
+        .post(`/admin/users/${author.id}/reactivate`)
+        .expect(200);
+      expect(restored.body.status).toBe('active');
+      await http()
+        .post(api('/auth/sign-in'))
+        .send({ email: author.email, password: author.password })
+        .expect(200);
     });
   });
 

@@ -5,6 +5,8 @@ export const VERIFY_EMAIL_TTL_MINUTES = 24 * 60;
 export const RESET_PASSWORD_TTL_MINUTES = 60;
 export const LOGIN_CODE_TTL_MINUTES = 10;
 export const CHANGE_EMAIL_TTL_MINUTES = 24 * 60;
+/** How long the "this wasn't me" link in the email sent to the old address works. */
+export const REVERT_EMAIL_TTL_MINUTES = 7 * 24 * 60;
 export const MERGE_CODE_TTL_MINUTES = 10;
 export const VERIFY_PROFILE_EMAIL_TTL_MINUTES = 24 * 60;
 
@@ -55,15 +57,52 @@ export const emailChangeRequested = (
     ],
   });
 
-export const emailChanged = (to: string, newEmail: string): EmailMessage =>
+export const emailChanged = (
+  to: string,
+  newEmail: string,
+  revertUrl?: string,
+): EmailMessage =>
   renderEmail({
     to,
     subject: 'Your email address was changed',
     heading: 'Your email address was changed',
     paragraphs: [
       `Your account now uses ${newEmail}. This address will no longer receive account emails.`,
-      "If this wasn't you, contact the conference team straight away.",
+      revertUrl
+        ? "If this wasn't you, use the button below within 7 days. It puts this address back, signs everyone out and lets you set a new password."
+        : "If this wasn't you, contact the conference team straight away.",
     ],
+    ...(revertUrl
+      ? { button: { label: "This wasn't me", url: revertUrl } }
+      : {}),
+  });
+
+export const emailRestored = (to: string, resetUrl: string): EmailMessage =>
+  renderEmail({
+    to,
+    subject: 'Your email address was put back',
+    heading: 'Your email address was put back',
+    paragraphs: [
+      'This address is the sign-in email of your account again, and every device was signed out.',
+      'Because someone else may have had access, set a new password now.',
+    ],
+    button: { label: 'Set a new password', url: resetUrl },
+    footnote: 'The link works for 1 hour.',
+  });
+
+export const REAUTH_CODE_TTL_MINUTES = 10;
+
+export const reauthCode = (to: string, code: string): EmailMessage =>
+  renderEmail({
+    to,
+    subject: `Your confirmation code: ${code}`,
+    heading: 'Confirm it is you',
+    paragraphs: [
+      'You are about to change something sensitive on your account (your email address or two-step verification). Enter this code to confirm it is you:',
+    ],
+    code,
+    footnote:
+      "The code works once and expires after 10 minutes. If you didn't ask for it, someone may be using your account: change your password or sign-in method.",
   });
 
 export const mergeCode = (to: string, code: string): EmailMessage =>

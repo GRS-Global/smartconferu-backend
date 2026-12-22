@@ -228,7 +228,7 @@ export class CertificatesController {
 
   @Public()
   // Anyone may call this without signing in, so it is limited per address (a person checking a few IDs never reaches it).
-  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Get('certificates/verify/:serial')
   @ApiOperation({
     summary:
