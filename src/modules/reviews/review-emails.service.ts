@@ -84,6 +84,40 @@ export class ReviewEmailsService {
     }));
   }
 
+  /** ONE "Papers assigned to you" email that lists every paper a reviewer was just given (a chair's bulk assignment). */
+  assignedMany(
+    ctx: PaperContext,
+    person: Person,
+    papers: readonly { paperNo: number; title: string; dueAt: Date | null }[],
+    reviewDeadline: Date | null,
+  ): TemplateEmail {
+    const due = papers
+      .map((p) => p.dueAt)
+      .filter((d): d is Date => d !== null)
+      .sort((a, b) => a.getTime() - b.getTime())[0];
+    return {
+      ...this.base(ctx),
+      template: 'reviewAssignment',
+      recipientType: 'Reviewer',
+      to: person,
+      values: {
+        first_name: firstName(person.name, person.email),
+        paper_list: [...papers]
+          .sort((a, b) => a.paperNo - b.paperNo)
+          .map(
+            (p) =>
+              `${escapeHtml(paperId(ctx.conference.acronym, p.paperNo))} · ${escapeHtml(p.title)}`,
+          )
+          .join('<br>'),
+        review_deadline:
+          emailDate(due ?? null) ||
+          emailDate(reviewDeadline) ||
+          'the date the chair set',
+        review_link: this.reviewerLink(ctx),
+      },
+    };
+  }
+
   /** "Revised paper to review": the reviewers of the earlier version get the new version for a new round. */
   revised(
     ctx: PaperContext,

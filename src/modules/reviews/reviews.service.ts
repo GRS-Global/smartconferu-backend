@@ -43,6 +43,8 @@ import type {
   ReviewFormResponse,
   AssignmentResponse,
   AssignReviewersDto,
+  NotifyAssignedDto,
+  NotifyAssignedResponse,
   MyAssignmentResponse,
   MyReviewPageResponse,
   MyReviewRowsQuery,
@@ -561,6 +563,90 @@ export class ReviewsService {
     return result;
   }
 
+  /**
+   * One email to a reviewer about several papers a chair has just given them (the papers were assigned
+   * with holdEmail). Only papers the reviewer really holds (assigned or accepted) in this conference
+   * are listed, and only papers this chair may manage.
+   */
+  async notifyAssigned(
+    user: AuthUser,
+    conferenceId: string,
+    dto: NotifyAssignedDto,
+  ): Promise<NotifyAssignedResponse> {
+    return this.database.transaction(async (tx) => {
+      const [member] = await this.reviews.members(tx, conferenceId, [
+        dto.memberId,
+      ]);
+      if (!member?.userId) {
+        throw AppException.notFound('The reviewer');
+      }
+      const papers: { paperNo: number; title: string; dueAt: Date | null }[] =
+        [];
+      let first: string | null = null;
+      for (const submissionId of dto.submissionIds) {
+        const submission = await this.submissions.findForUpdate(
+          tx,
+          submissionId,
+        );
+        const access = submission
+          ? await this.access.submissionAccess(user, submissionId, tx)
+          : undefined;
+        if (
+          !submission ||
+          submission.conferenceId !== conferenceId ||
+          !access ||
+          !rules.canViewSubmission(access)
+        ) {
+          throw AppException.notFound('The paper');
+        }
+        if (!rules.canManageReviews(access)) {
+          throw AppException.forbidden(
+            'Only a chair of this conference can manage its reviews.',
+          );
+        }
+        const held = (
+          await this.reviews.existingAssignments(tx, submissionId, [
+            member.userId,
+          ])
+        ).find((a) => ['assigned', 'accepted'].includes(a.status));
+        if (!held) {
+          continue;
+        }
+        first ??= submissionId;
+        papers.push({
+          paperNo: submission.paperNo,
+          title: submission.title,
+          dueAt: held.dueAt,
+        });
+      }
+      if (!first || papers.length === 0) {
+        return { queued: 0, papers: 0 };
+      }
+      const ctx = await this.context(tx, user, conferenceId, first);
+      const person = (await this.recipients.people(tx, [member.userId])).get(
+        member.userId,
+      );
+      if (!person) {
+        return { queued: 0, papers: 0 };
+      }
+      const dates = await this.reviews.conferenceDates(tx, conferenceId);
+      await this.emails.enqueue(
+        tx,
+        'reviews_assigned',
+        [
+          this.reviewEmails.assignedMany(
+            ctx,
+            person,
+            papers,
+            dates?.reviewDeadline ?? null,
+          ),
+        ],
+        { sentBy: user.id },
+      );
+      return { queued: 1, papers: papers.length };
+    });
+  }
+
   private async assignInTransaction(
     user: AuthUser,
     submissionId: string,
@@ -761,19 +847,21 @@ export class ReviewsService {
           tx,
           submission.conferenceId,
         );
-        await this.emails.enqueue(
-          tx,
-          'reviews_assigned',
-          this.reviewEmails.assigned(
-            ctx,
-            given.flatMap((a) => {
-              const person = people.get(a.reviewerId);
-              return person ? [{ person, dueAt: a.dueAt }] : [];
-            }),
-            dates?.reviewDeadline ?? null,
-          ),
-          { sentBy: user.id },
-        );
+        if (!dto.holdEmail) {
+          await this.emails.enqueue(
+            tx,
+            'reviews_assigned',
+            this.reviewEmails.assigned(
+              ctx,
+              given.flatMap((a) => {
+                const person = people.get(a.reviewerId);
+                return person ? [{ person, dueAt: a.dueAt }] : [];
+              }),
+              dates?.reviewDeadline ?? null,
+            ),
+            { sentBy: user.id },
+          );
+        }
       }
       await this.record(
         tx,

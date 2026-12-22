@@ -14,6 +14,7 @@ import { ReviewEmailsService } from './review-emails.service.js';
 import {
   AssignmentsController,
   ChairReviewsController,
+  ConferenceAssignmentsController,
   DecisionTypesController,
   ExtensionRequestsController,
   MyReviewsController,
@@ -35,6 +36,7 @@ import { ReviewsService } from './reviews.service.js';
     AssignmentsController,
     PendingAssignmentsController,
     ChairReviewsController,
+    ConferenceAssignmentsController,
     DecisionTypesController,
     ChairOverviewController,
     ChairPapersController,
