@@ -87,6 +87,10 @@ export interface ReviewerLine {
   key: string;
   assignmentId: string;
   name: string;
+  email: string | null;
+  /** As in the profile, null when the person never filled it in (or has no account yet). */
+  firstName: string | null;
+  lastName: string | null;
   state: ReviewerState;
   due: string;
   extension: boolean;
@@ -124,6 +128,9 @@ export function reviewerLinesOf(
       key: `u:${a.reviewerId}`,
       assignmentId: a.id,
       name: b.reviewer.name,
+      email: b.reviewer.email,
+      firstName: b.reviewer.firstName ?? null,
+      lastName: b.reviewer.lastName ?? null,
       state,
       due,
       extension: b.extension?.status === 'pending',
@@ -139,6 +146,9 @@ export function reviewerLinesOf(
       key: `m:${w.pending.memberId}`,
       assignmentId: `pending-${w.pending.memberId}`,
       name: w.name,
+      email: w.email,
+      firstName: null,
+      lastName: null,
       state: 'invite',
       due: day(w.pending.dueAt) || deadline,
       extension: false,
