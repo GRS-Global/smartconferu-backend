@@ -1,4 +1,10 @@
 import type { ChairIndexRow } from '../submissions/submissions.repository.js';
+import {
+  isDecision,
+  PLAIN_DECISION,
+  typeOf,
+  type DecisionTypeLite,
+} from './chair-paper-index.js';
 import { reviewerLinesOf, type ReviewerState } from './chair-peer-review.js';
 import type { AssignmentBundle, PendingBundle } from './reviews.repository.js';
 
@@ -12,6 +18,8 @@ export interface ReviewRowOut {
   paperId: string;
   paperDbId: string;
   title: string;
+  /** The chair's decision on the paper, as the Decision column of Peer Review names it; null while there is none. */
+  decision: string | null;
   reviewer: string;
   reviewerEmail: string | null;
   reviewerFirstName: string | null;
@@ -37,6 +45,7 @@ export function reviewRowsOf(
   papers: Array<{ row: ChairIndexRow; label: string }>,
   assignments: AssignmentBundle[],
   pending: PendingBundle[],
+  types: DecisionTypeLite[],
   deadline: string,
   now: number,
 ): ReviewRowOut[] {
@@ -54,8 +63,13 @@ export function reviewRowsOf(
   }
   return [...papers]
     .sort((a, b) => a.row.paperNo - b.row.paperNo)
-    .flatMap(({ row, label }) =>
-      reviewerLinesOf(
+    .flatMap(({ row, label }) => {
+      const decision = isDecision(row.outcome)
+        ? (typeOf(row, types)?.label ??
+          PLAIN_DECISION[row.outcome] ??
+          row.outcome)
+        : null;
+      return reviewerLinesOf(
         byPaper.get(row.id) ?? [],
         waiting.get(row.id) ?? [],
         deadline,
@@ -65,6 +79,7 @@ export function reviewRowsOf(
         paperId: label,
         paperDbId: row.id,
         title: row.title,
+        decision,
         reviewer: x.name,
         reviewerEmail: x.email,
         reviewerFirstName: x.firstName,
@@ -79,8 +94,8 @@ export function reviewRowsOf(
               answers: (x.review.answers ?? {}) as Record<string, unknown>,
             }
           : null,
-      })),
-    );
+      }));
+    });
 }
 
 export function reviewRowsPass(r: ReviewRowOut, f: ReviewRowsFilters): boolean {

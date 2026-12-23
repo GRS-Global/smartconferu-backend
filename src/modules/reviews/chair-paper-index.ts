@@ -133,7 +133,7 @@ const OUTCOME_LABELS: Record<string, string> = {
   registered: 'Registered',
   reject: 'Reject',
 };
-const PLAIN_DECISION: Record<string, string> = {
+export const PLAIN_DECISION: Record<string, string> = {
   accept: 'Accept',
   registered: 'Registered',
   reject: 'Reject',

@@ -483,6 +483,27 @@ describe('Chair papers (paged)', () => {
           r.reviewerEmail,
       ).toBe(r.reviewer);
     }
+    // The chair's decision on the paper, the same on each of its reviews; none while the paper is undecided.
+    const setOutcome = async (outcome: string) => {
+      const { rows } = await t.db.query<{ outcome: string }>(
+        `select outcome from submissions where conference_id = $1 and paper_no = 92`,
+        [conferenceId],
+      );
+      await t.db.query(
+        `update submissions set outcome = $2 where conference_id = $1 and paper_no = 92`,
+        [conferenceId, outcome],
+      );
+      return rows[0].outcome;
+    };
+    const decisions = async () =>
+      (await q('search=PGX-92')).body.rows.map(
+        (r: { decision: string | null }) => r.decision,
+      );
+    const before = await setOutcome('no_decision');
+    expect(await decisions()).toEqual([null, null]);
+    await setOutcome('revise');
+    expect(await decisions()).toEqual(['Revision', 'Revision']);
+    await setOutcome(before);
     const desc = keys(await q('dir=desc&search=PGX-9'));
     expect(desc[0]).toBe('PGX-92');
     expect(desc[desc.length - 1]).toBe(

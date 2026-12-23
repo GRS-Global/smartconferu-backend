@@ -474,11 +474,12 @@ export class ChairPapersService {
         'Only a chair of this conference can see this list.',
       );
     }
-    const [rows, info, assignments, pending] = await Promise.all([
+    const [rows, info, assignments, pending, types] = await Promise.all([
       this.submissions.chairIndex(db, conferenceId),
       this.submissions.conferenceInfo(db, conferenceId),
       this.reviews.assignmentsOfConference(db, conferenceId),
       this.reviews.pendingOfConference(db, conferenceId),
+      this.decisions.decisionTypes(user, conferenceId),
     ]);
     const acronym = info?.acronym ?? '';
     const deadline = info?.reviewDeadline
@@ -490,6 +491,7 @@ export class ChairPapersService {
         .map((row) => ({ row, label: paperId(acronym, row.paperNo) })),
       assignments,
       pending,
+      types,
       deadline,
       Date.now(),
     );
