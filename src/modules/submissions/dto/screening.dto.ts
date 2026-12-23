@@ -211,3 +211,24 @@ export class PlagiarismReportsResponse {
   @ApiProperty({ type: [PlagiarismReportResponse] })
   reports: PlagiarismReportResponse[];
 }
+
+export class PaperReportFileResponse {
+  @ApiProperty({
+    description:
+      'The report file name, e.g. smartcom_800_plagiarism_similarity_report.pdf.',
+  })
+  fileName: string;
+
+  @ApiProperty({
+    description: 'Storage path: open it with GET /files?path=…',
+  })
+  path: string;
+
+  @ApiProperty({ enum: ['similarity', 'ai', 'other'] })
+  kind: 'similarity' | 'ai' | 'other';
+}
+
+export class PaperReportFilesResponse {
+  @ApiProperty({ type: [PaperReportFileResponse] })
+  reports: PaperReportFileResponse[];
+}

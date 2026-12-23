@@ -1456,6 +1456,60 @@ describe('Paper files, screening settings and AI mode', () => {
         .expect(403);
     });
 
+    it('the review screens list the plagiarism reports for chairs and assigned reviewers only', async () => {
+      const { chair, author, submissionId, conferenceId } = await setup();
+      const reviewer = await person();
+      const other = await person();
+      await as(author.token)
+        .upload(submissionId, pdf(), 'paper.pdf')
+        .expect(201);
+      const stored = await http()
+        .post(api(`/submissions/${submissionId}/plagiarism-reports`))
+        .set('Authorization', `Bearer ${chair.token}`)
+        .attach(
+          'files',
+          textPdf(['Integrity Overview', '8% Overall Similarity']),
+          'r.pdf',
+        )
+        .expect(201);
+      const file = stored.body.reports[0] as { name: string; path: string };
+      await as(chair.token)
+        .put(`/submissions/${submissionId}/screening/1`, {
+          record: {
+            check: { decision: 'passed' },
+            report: { similarity: 8, files: [file.name], file: file.name },
+            paths: { [file.name]: file.path },
+          },
+        })
+        .expect(200);
+      await t.db.query(
+        `insert into conference_members (conference_id, user_id, role, status) values ($1, $2, 'reviewer', 'active')`,
+        [conferenceId, reviewer.id],
+      );
+      await t.db.query(
+        `insert into review_assignments (submission_id, reviewer_id, status) values ($1, $2, 'accepted')`,
+        [submissionId, reviewer.id],
+      );
+      await t.db.query(
+        `update conferences set review_mode = 'single_blind' where id = $1`,
+        [conferenceId],
+      );
+      for (const who of [chair, reviewer]) {
+        const res = await as(who.token)
+          .get(`/submissions/${submissionId}/plagiarism-reports`)
+          .expect(200);
+        expect(res.body.reports).toHaveLength(1);
+        expect(res.body.reports[0].path).toBe(file.path);
+        await as(who.token)
+          .get(`/files?path=${encodeURIComponent(file.path)}`)
+          .expect(200);
+      }
+      // Someone with no part in the paper learns nothing.
+      await as(other.token)
+        .get(`/submissions/${submissionId}/plagiarism-reports`)
+        .expect(404);
+    });
+
     it('the plagiarism report goes with the "check passed" email only when the chair asks for it', async () => {
       const { chair, author, submissionId } = await setup();
       await as(author.token)

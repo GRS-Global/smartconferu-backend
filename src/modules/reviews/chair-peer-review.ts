@@ -293,7 +293,10 @@ export function inBucket(e: PeerEntry, key: string, target: number): boolean {
       return e.unsent;
     case 'assignable':
       // Only papers that are through screening (initial check and plagiarism check cleared): the same rule as canAssign.
-      return !e.decided && e.stage !== 'upload' && e.canAssign;
+      // A paper that already has all the reviewers it needs (3 of 3) takes no more, so it is not offered.
+      return (
+        !e.decided && e.stage !== 'upload' && e.canAssign && short(e, target)
+      );
     default:
       return true;
   }

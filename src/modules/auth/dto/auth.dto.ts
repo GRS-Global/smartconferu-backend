@@ -181,6 +181,30 @@ export class SessionResponse {
   user: AccountSummaryResponse;
 }
 
+export class AccountChoiceResponse {
+  @ApiProperty() id: string;
+  @ApiProperty() email: string;
+  @ApiProperty({
+    description: 'The name on the profile; the email if there is none.',
+  })
+  name: string;
+  @ApiProperty({
+    description: 'The account this browser is working as right now.',
+  })
+  active: boolean;
+}
+
+export class AccountsResponse {
+  @ApiProperty({
+    description:
+      '"Switch account" is switched on for the platform (Super Admin setting). Off: accounts is empty and the app shows no switching.',
+  })
+  enabled: boolean;
+
+  @ApiProperty({ type: [AccountChoiceResponse] })
+  accounts: AccountChoiceResponse[];
+}
+
 export class MessageResponse {
   @ApiProperty()
   message: string;

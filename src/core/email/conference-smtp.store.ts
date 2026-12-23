@@ -6,7 +6,10 @@ import { eq, sql } from 'drizzle-orm';
 import type { Env } from '../../config/env.js';
 import { decrypt, encrypt } from '../auth/secrets.js';
 import { DatabaseService } from '../database/database.service.js';
-import { conferenceSmtpSettings } from '../database/schema/index.js';
+import {
+  conferenceSmtpSettings,
+  platformSettings,
+} from '../database/schema/index.js';
 import { SmtpTransport, type SmtpSettings } from './email.transport.js';
 
 type SmtpRow = typeof conferenceSmtpSettings.$inferSelect;
@@ -144,8 +147,24 @@ export class ConferenceSmtpStore {
     return row;
   }
 
+  /** Has the Super Admin made the Email Server available (Platform settings)? Off: every conference sends through the platform's sender. */
+  async platformEnabled(): Promise<boolean> {
+    try {
+      const [row] = await this.database.db
+        .select({ on: platformSettings.emailServerEnabled })
+        .from(platformSettings)
+        .where(eq(platformSettings.id, 1));
+      return row?.on ?? false;
+    } catch {
+      return false;
+    }
+  }
+
   /** The server to send a conference's email through, or null when it uses the platform's. Throws when its server cannot be used. */
   async activeFor(conferenceId: string): Promise<ActiveSmtp | null> {
+    if (!(await this.platformEnabled())) {
+      return null;
+    }
     const row = await this.rowOf(conferenceId);
     if (!row?.enabled) {
       this.forget(conferenceId);

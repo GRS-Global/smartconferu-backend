@@ -9,7 +9,16 @@ import * as rules from '../../core/rbac/access-rules.js';
 import { AccessService } from '../../core/rbac/access.service.js';
 import { FileStorage } from '../../core/storage/file-storage.js';
 import { storagePaths } from '../../core/storage/storage-paths.js';
-import type { PlagiarismReportsResponse } from './dto/screening.dto.js';
+import { eq } from 'drizzle-orm';
+import { submissions } from '../../core/database/schema/index.js';
+import type {
+  PaperReportFilesResponse,
+  PlagiarismReportsResponse,
+} from './dto/screening.dto.js';
+import {
+  type ScreeningRecord,
+  screeningReportFiles,
+} from './submission-emails.service.js';
 import { Logger } from '@nestjs/common';
 import {
   type ReportKind,
@@ -74,6 +83,48 @@ export class PlagiarismReportsService {
     config: ConfigService<Env, true>,
   ) {
     this.maxBytes = config.get('MAX_UPLOAD_MB', { infer: true }) * 1024 * 1024;
+  }
+
+  /**
+   * The plagiarism reports kept with a paper (the newest version that has any), for the review screens: the
+   * conference's chairs, and the paper's assigned reviewers (a report holds the paper's own text, like the paper file they already read).
+   */
+  async listForReview(
+    user: AuthUser,
+    submissionId: string,
+  ): Promise<PaperReportFilesResponse> {
+    const db = this.database.db;
+    const access = await this.access.requireSubmission(user, submissionId, db);
+    const reviewerOk = rules.isAssignedReviewer(access);
+    if (!rules.isChair(access.conference) && !reviewerOk) {
+      throw AppException.forbidden(
+        'Only a chair or an assigned reviewer can see the plagiarism reports.',
+      );
+    }
+    const [row] = await db
+      .select({ screening: submissions.screening })
+      .from(submissions)
+      .where(eq(submissions.id, submissionId));
+    const byVersion = Object.entries(
+      (row?.screening ?? {}) as Record<string, ScreeningRecord>,
+    ).sort(([a], [b]) => Number(b) - Number(a));
+    for (const [, record] of byVersion) {
+      if (!record || typeof record !== 'object') continue;
+      const files = screeningReportFiles(record);
+      if (!files.length) continue;
+      return {
+        reports: files.map((f) => ({
+          fileName: f.fileName,
+          path: f.path,
+          kind: /similarity/i.test(f.fileName)
+            ? 'similarity'
+            : /(^|[_\W])ai([_\W]|$)/i.test(f.fileName)
+              ? 'ai'
+              : 'other',
+        })),
+      };
+    }
+    return { reports: [] };
   }
 
   /**

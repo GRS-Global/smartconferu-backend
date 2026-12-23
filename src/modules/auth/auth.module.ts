@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { UsersModule } from '../users/users.module.js';
 import { AccountController } from './account.controller.js';
+import { AccountSwitcher } from './account-switcher.service.js';
 import { AccountDeletionService } from './account-deletion.service.js';
 import { AccountService } from './account.service.js';
 import { AuthCookies } from './auth-cookies.js';
@@ -27,6 +28,7 @@ import { TrustedDevicesService } from './trusted-devices.service.js';
   providers: [
     AuthService,
     AccountService,
+    AccountSwitcher,
     AccountDeletionService,
     AuthRepository,
     AuthCookies,

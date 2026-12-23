@@ -52,10 +52,14 @@ describe("Conference Settings > Email Server (a conference's own SMTP server)", 
     });
   });
   afterAll(() => t.close());
-  beforeEach(() => {
+  beforeEach(async () => {
     sent = [];
     failWith = null;
     verified = 0;
+    // The Email Server is off until a Super Admin switches it on (Platform settings): these tests run with it on.
+    await t.db.exec(
+      'insert into platform_settings (id, email_server_enabled) values (1, true)',
+    );
   });
   afterEach(() => t.reset());
 
@@ -367,5 +371,103 @@ describe("Conference Settings > Email Server (a conference's own SMTP server)", 
       [id],
     );
     expect(row.rows).toHaveLength(0);
+  });
+
+  describe('the Super Admin switch', () => {
+    async function admin() {
+      const user = await t.createUser({ firstName: 'Ada', lastName: 'Admin' });
+      await t.db.query('update users set is_super_admin = true where id = $1', [
+        user.id,
+      ]);
+      return { ...user, token: await t.tokenFor(user.id, true) };
+    }
+
+    it('is off by default: the chair routes answer 403 and features say so', async () => {
+      await t.db.exec('delete from platform_settings');
+      const chair = await person();
+      const id = await conference(chair, 'ICX 2027');
+      await as(chair.token).get(`/conferences/${id}/smtp-settings`).expect(403);
+      await as(chair.token)
+        .put(`/conferences/${id}/smtp-settings`, form)
+        .expect(403);
+      await as(chair.token)
+        .post(`/conferences/${id}/smtp-settings/test`)
+        .expect(403);
+      await as(chair.token)
+        .delete(`/conferences/${id}/smtp-settings`)
+        .expect(403);
+      const features = await as(chair.token)
+        .get('/platform/features')
+        .expect(200);
+      expect(features.body).toEqual({ emailServer: false });
+    });
+
+    it("turning it off sends through the platform sender but keeps the chair's saved settings; on again brings them back", async () => {
+      const ada = await admin();
+      const chair = await person();
+      const id = await conference(chair, 'ICX 2027');
+      await as(chair.token)
+        .put(`/conferences/${id}/smtp-settings`, form)
+        .expect(200);
+      await as(chair.token)
+        .post(`/conferences/${id}/smtp-settings/test`)
+        .expect(200);
+      await as(chair.token)
+        .patch(`/conferences/${id}/smtp-settings/enabled`, { enabled: true })
+        .expect(200);
+      await t.sendQueuedEmails();
+      t.outbox().length = 0;
+      sent = [];
+
+      const off = await as(ada.token)
+        .put('/admin/platform-settings', { emailServerEnabled: false })
+        .expect(200);
+      expect(off.body).toMatchObject({ emailServerEnabled: false });
+      expect(
+        (await as(chair.token).get('/platform/features').expect(200)).body,
+      ).toEqual({ emailServer: false });
+      const one = await person();
+      await inviteSomeone(chair.token, id, one.email);
+      expect(reached(one.email)).toHaveLength(1);
+      expect(sent).toHaveLength(0);
+      const kept = await t.db.query<{ enabled: boolean; host: string }>(
+        'select enabled, host from conference_smtp_settings where conference_id = $1',
+        [id],
+      );
+      expect(kept.rows[0]).toMatchObject({
+        enabled: true,
+        host: 'smtp.chair.test',
+      });
+
+      const on = await as(ada.token)
+        .put('/admin/platform-settings', { emailServerEnabled: true })
+        .expect(200);
+      expect(on.body).toMatchObject({ emailServerEnabled: true });
+      const settings = await as(chair.token)
+        .get(`/conferences/${id}/smtp-settings`)
+        .expect(200);
+      expect(settings.body).toMatchObject({
+        enabled: true,
+        host: 'smtp.chair.test',
+      });
+      const two = await person();
+      await inviteSomeone(chair.token, id, two.email);
+      expect(sent.map((m) => m.to)).toEqual([two.email]);
+      expect(reached(two.email)).toHaveLength(0);
+    });
+
+    it('changes one switch without touching the other', async () => {
+      const ada = await admin();
+      await as(ada.token)
+        .put('/admin/platform-settings', { multiAccountEnabled: true })
+        .expect(200);
+      const res = await as(ada.token)
+        .put('/admin/platform-settings', { emailServerEnabled: false })
+        .expect(200);
+      expect(res.body).toMatchObject({
+        multiAccountEnabled: true,
+        emailServerEnabled: false,
+      });
+    });
   });
 });

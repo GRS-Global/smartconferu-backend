@@ -7,6 +7,8 @@ import { AppException } from '../../core/errors/app.exception.js';
 import { API_PREFIX } from '../../setup-app.js';
 
 export const REFRESH_COOKIE = 'sc_refresh';
+/** The second account of this browser ("Switch account"): a refresh token that is parked until the person switches to it. At most one. */
+export const OTHER_REFRESH_COOKIE = 'sc_refresh_other';
 export const MFA_COOKIE = 'sc_mfa';
 export const OAUTH_STATE_COOKIE = 'sc_oauth';
 /** "Trust this device" (admin console): skips the emailed code at the next sign-ins. */
@@ -46,12 +48,9 @@ export class AuthCookies {
     token: string,
     expires: Date,
     persistent = true,
+    name: string = REFRESH_COOKIE,
   ): void {
-    res.cookie(
-      REFRESH_COOKIE,
-      token,
-      persistent ? { ...this.base, expires } : this.base,
-    );
+    res.cookie(name, token, persistent ? { ...this.base, expires } : this.base);
   }
 
   setTrustedDevice(res: Response, token: string, expires: Date): void {

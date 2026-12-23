@@ -84,6 +84,11 @@ export class ConferenceSmtpService {
         'Only a chair of this conference can manage its email server.',
       );
     }
+    if (!(await this.store.platformEnabled())) {
+      throw AppException.forbidden(
+        'The Email Server is not available on this platform.',
+      );
+    }
   }
 
   async get(

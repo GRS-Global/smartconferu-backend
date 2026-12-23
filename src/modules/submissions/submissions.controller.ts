@@ -65,6 +65,7 @@ import {
   ReadStoredReportsDto,
   ScreeningSettingsResponse,
   UpdateScreeningSettingsDto,
+  PaperReportFilesResponse,
 } from './dto/screening.dto.js';
 import { PlagiarismReportsService } from './plagiarism-reports.service.js';
 import { RegistrationService } from './registration.service.js';
@@ -316,6 +317,19 @@ export class SubmissionsController {
     @UploadedFiles() files: PaperUpload[] | undefined,
   ): Promise<PlagiarismReportsResponse> {
     return this.reports.process(user, submissionId, files ?? []);
+  }
+
+  @Get(':submissionId/plagiarism-reports')
+  @ApiOperation({
+    summary:
+      'The plagiarism report files kept with a paper, for the review screens (chairs and assigned reviewers).',
+  })
+  @ApiOkResponse({ type: PaperReportFilesResponse })
+  paperReports(
+    @CurrentUser() user: AuthUser,
+    @SubmissionId() submissionId: string,
+  ): Promise<PaperReportFilesResponse> {
+    return this.reports.listForReview(user, submissionId);
   }
 
   @Post(':submissionId/plagiarism-reports/read')
