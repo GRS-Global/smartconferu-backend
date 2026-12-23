@@ -36,7 +36,14 @@ export type DecisionTypeRow = typeof decisionTypes.$inferSelect;
 /** An assignment with its reviewer's name and its review. */
 export interface AssignmentBundle {
   assignment: AssignmentRow;
-  reviewer: { userId: string; name: string; email: string | null };
+  reviewer: {
+    userId: string;
+    name: string;
+    email: string | null;
+    /** From the profile; only with `assignmentsOfConference`. */
+    firstName?: string | null;
+    lastName?: string | null;
+  };
   review: ReviewRow | null;
   /** The reviewer's latest "Ask for more time" on this paper (any state), or null. */
   extension: ExtensionRow | null;
@@ -134,6 +141,8 @@ export class ReviewsRepository {
         review: reviews,
         name: personName,
         email: users.email,
+        firstName: profiles.firstName,
+        lastName: profiles.lastName,
       })
       .from(reviewAssignments)
       .innerJoin(
@@ -164,6 +173,8 @@ export class ReviewsRepository {
         userId: r.assignment.reviewerId,
         name: r.name,
         email: r.email,
+        firstName: r.firstName,
+        lastName: r.lastName,
       },
     }));
   }

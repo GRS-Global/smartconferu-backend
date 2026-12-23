@@ -13,11 +13,16 @@ export interface ReviewRowOut {
   paperDbId: string;
   title: string;
   reviewer: string;
+  reviewerEmail: string | null;
+  reviewerFirstName: string | null;
+  reviewerLastName: string | null;
   state: ReviewerState;
   review: {
     submittedAt: string | null;
     score: number | null;
     confidence: string | null;
+    /** Where older reviews kept their text (before the form's "Review of the submission"). */
+    commentsToAuthor: string | null;
     answers: Record<string, unknown>;
   } | null;
 }
@@ -61,12 +66,16 @@ export function reviewRowsOf(
         paperDbId: row.id,
         title: row.title,
         reviewer: x.name,
+        reviewerEmail: x.email,
+        reviewerFirstName: x.firstName,
+        reviewerLastName: x.lastName,
         state: x.state,
         review: x.review
           ? {
               submittedAt: x.review.submittedAt?.toISOString() ?? null,
               score: x.review.score,
               confidence: x.review.confidence,
+              commentsToAuthor: x.review.commentsToAuthor,
               answers: (x.review.answers ?? {}) as Record<string, unknown>,
             }
           : null,

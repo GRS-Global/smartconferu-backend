@@ -475,6 +475,14 @@ describe('Chair papers (paged)', () => {
     expect(done.body.total).toBe(2);
     expect(done.body.rows[0].review.score).toBeGreaterThan(0);
     expect(done.body.rows[0].review.answers['f-decision']).toBeDefined();
+    // Who wrote it, for the Excel export of the reviews.
+    for (const r of done.body.rows) {
+      expect(r.reviewerEmail).toContain('@');
+      expect(
+        `${r.reviewerFirstName ?? ''} ${r.reviewerLastName ?? ''}`.trim() ||
+          r.reviewerEmail,
+      ).toBe(r.reviewer);
+    }
     const desc = keys(await q('dir=desc&search=PGX-9'));
     expect(desc[0]).toBe('PGX-92');
     expect(desc[desc.length - 1]).toBe(
