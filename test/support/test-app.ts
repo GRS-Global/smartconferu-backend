@@ -126,6 +126,8 @@ export async function createTestApp(
     SWAGGER_ENABLED: 'false',
     // Tests send many auth requests from one address; rate limits are not what they test.
     RATE_LIMIT_ENABLED: 'false',
+    // A conference's own mail server is a fake in tests (it may have a made-up name).
+    CONFERENCE_SMTP_ALLOW_PRIVATE_HOSTS: 'true',
     ...overrides,
   });
 

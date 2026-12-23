@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   Put,
   Query,
@@ -22,7 +23,15 @@ import { AppException } from '../../core/errors/app.exception.js';
 import { Client, type ClientInfo } from '../../core/http/client-info.js';
 import { ConferenceRef } from '../../core/http/conference-ref.pipe.js';
 import { SuperAdminOnly } from '../../core/rbac/super-admin.guard.js';
+import { Throttle } from '@nestjs/throttler';
 import { CommunicationsService } from './communications.service.js';
+import { ConferenceSmtpService } from './conference-smtp.service.js';
+import {
+  SaveSmtpDto,
+  SetSmtpEnabledDto,
+  SmtpSettingsResponse,
+  SmtpTestResponse,
+} from './dto/smtp.dto.js';
 import {
   AdminEmailLogQuery,
   ConferenceTemplatesResponse,
@@ -47,6 +56,85 @@ function templateKey(key: string): string {
     throw AppException.notFound('The email template');
   }
   return key;
+}
+
+/** Conference Settings > Email Server: the chair's own SMTP server (the password is never returned). */
+@ApiTags('communications')
+@ApiBearerAuth()
+@Controller('conferences/:conferenceId/smtp-settings')
+export class ConferenceSmtpController {
+  constructor(private readonly smtp: ConferenceSmtpService) {}
+
+  @Get()
+  @ApiOperation({
+    summary:
+      "The conference's own email server settings, without the password (chairs)",
+  })
+  @ApiOkResponse({ type: SmtpSettingsResponse })
+  get(
+    @CurrentUser() user: AuthUser,
+    @ConferenceId() conferenceId: string,
+  ): Promise<SmtpSettingsResponse> {
+    return this.smtp.get(user, conferenceId);
+  }
+
+  @Put()
+  @ApiOperation({
+    summary:
+      'Save the email server (chairs). A change to how it connects switches it off until a test email has got through.',
+  })
+  @ApiOkResponse({ type: SmtpSettingsResponse })
+  save(
+    @CurrentUser() user: AuthUser,
+    @ConferenceId() conferenceId: string,
+    @Body() dto: SaveSmtpDto,
+    @Client() client: ClientInfo,
+  ): Promise<SmtpSettingsResponse> {
+    return this.smtp.save(user, conferenceId, dto, client);
+  }
+
+  @Patch('enabled')
+  @ApiOperation({
+    summary:
+      'Switch the conference email server on (needs a successful test email) or off (chairs)',
+  })
+  @ApiOkResponse({ type: SmtpSettingsResponse })
+  setEnabled(
+    @CurrentUser() user: AuthUser,
+    @ConferenceId() conferenceId: string,
+    @Body() dto: SetSmtpEnabledDto,
+    @Client() client: ClientInfo,
+  ): Promise<SmtpSettingsResponse> {
+    return this.smtp.setEnabled(user, conferenceId, dto.enabled, client);
+  }
+
+  @Post('test')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 6, ttl: 60_000 } })
+  @ApiOperation({
+    summary: 'Send a test email to the chair through the saved server (chairs)',
+  })
+  @ApiOkResponse({ type: SmtpTestResponse })
+  test(
+    @CurrentUser() user: AuthUser,
+    @ConferenceId() conferenceId: string,
+  ): Promise<SmtpTestResponse> {
+    return this.smtp.test(user, conferenceId);
+  }
+
+  @Delete()
+  @ApiOperation({
+    summary:
+      "Remove the conference's own server: its emails go through the platform's again (chairs)",
+  })
+  @ApiOkResponse({ type: SmtpSettingsResponse })
+  remove(
+    @CurrentUser() user: AuthUser,
+    @ConferenceId() conferenceId: string,
+    @Client() client: ClientInfo,
+  ): Promise<SmtpSettingsResponse> {
+    return this.smtp.remove(user, conferenceId, client);
+  }
 }
 
 /** A conference's emails: its templates, its Email Logs, and the chair's own messages. */

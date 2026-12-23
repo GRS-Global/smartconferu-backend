@@ -1,6 +1,7 @@
 import { Global, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../config/env.js';
+import { ConferenceSmtpStore } from './conference-smtp.store.js';
 import { EmailQueueService } from './email-queue.service.js';
 import { EmailRecipientsService } from './email-recipients.service.js';
 import { EmailWorker } from './email-worker.service.js';
@@ -45,6 +46,7 @@ import {
     EmailService,
     EmailQueueService,
     EmailRecipientsService,
+    ConferenceSmtpStore,
     EmailWorker,
   ],
   // EmailTransport and EmailWorker are exported so tests can read the outbox and send the queue.
@@ -53,6 +55,7 @@ import {
     EmailTransport,
     EmailQueueService,
     EmailRecipientsService,
+    ConferenceSmtpStore,
     EmailWorker,
   ],
 })

@@ -10,7 +10,12 @@ import type { Env } from '../../config/env.js';
 import { DatabaseService } from '../database/database.service.js';
 import { type EmailAttachment, emailLog } from '../database/schema/index.js';
 import { FileStorage } from '../storage/file-storage.js';
-import { EmailTransport, type SentEmail } from './email.transport.js';
+import { ConferenceSmtpStore } from './conference-smtp.store.js';
+import {
+  type BatchResult,
+  EmailTransport,
+  type SentEmail,
+} from './email.transport.js';
 
 /** Minutes to wait before attempt 2, 3, 4, 5. */
 const RETRY_MINUTES = [1, 5, 30, 120];
@@ -21,6 +26,7 @@ const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
 type Claimed = {
   id: string;
+  conference_id: string | null;
   to_email: string;
   to_name: string | null;
   subject: string;
@@ -59,6 +65,7 @@ export class EmailWorker
     private readonly database: DatabaseService,
     private readonly transport: EmailTransport,
     private readonly storage: FileStorage,
+    private readonly smtp: ConferenceSmtpStore,
     config: ConfigService<Env, true>,
   ) {
     this.enabled = config.get('EMAIL_QUEUE_ENABLED', { infer: true });
@@ -128,7 +135,7 @@ export class EmailWorker
           order by next_attempt_at nulls first, created_at
           limit ${this.batchSize}
           for update skip locked)
-      returning id, to_email, to_name, subject, html, text, reply_to, attachments, attempts`);
+      returning id, conference_id, to_email, to_name, subject, html, text, reply_to, attachments, attempts`);
     return [...rows];
   }
 
@@ -160,20 +167,70 @@ export class EmailWorker
     return out.length ? out : undefined;
   }
 
+  /**
+   * Sends a batch. A conference that has switched on its own mail server (Conference Settings > Email Server) has its emails sent
+   * through that server, from its address; every other email goes through the platform's (.env). A conference whose server
+   * fails is NOT moved to the platform's: the email is retried and then fails, with the reason in Email Logs and on its settings page.
+   */
+  private async send(batch: Claimed[]): Promise<BatchResult[]> {
+    const results: BatchResult[] = new Array<BatchResult>(batch.length);
+    const groups = new Map<string | null, number[]>();
+    batch.forEach((row, i) => {
+      const list = groups.get(row.conference_id) ?? [];
+      list.push(i);
+      groups.set(row.conference_id, list);
+    });
+    for (const [conferenceId, indexes] of groups) {
+      let custom: Awaited<ReturnType<ConferenceSmtpStore['activeFor']>> = null;
+      try {
+        custom = conferenceId ? await this.smtp.activeFor(conferenceId) : null;
+      } catch (error) {
+        const message = `The conference's email server can't be used: ${error instanceof Error ? error.message : String(error)}`;
+        indexes.forEach((i) => (results[i] = { error: message }));
+        await this.smtp
+          .recordResult(conferenceId!, message)
+          .catch(() => undefined);
+        continue;
+      }
+      const emails: SentEmail[] = await Promise.all(
+        indexes.map(async (i) => {
+          const row = batch[i];
+          return {
+            from: custom?.from ?? this.from,
+            to: row.to_email,
+            toName: row.to_name,
+            subject: row.subject,
+            html: row.html ?? '',
+            text: row.text ?? '',
+            replyTo: custom?.replyTo ?? row.reply_to,
+            attachments: await this.files(row),
+          };
+        }),
+      );
+      const sent = await (custom?.transport ?? this.transport).sendBatch(
+        emails,
+      );
+      indexes.forEach((i, k) => {
+        const outcome = sent[k] ?? {
+          error: 'No answer from the email service',
+        };
+        results[i] =
+          custom && outcome.error
+            ? { error: `Your email server: ${outcome.error}` }
+            : outcome;
+      });
+      if (custom && conferenceId) {
+        const failed = indexes.map((i) => results[i]).find((r) => r.error);
+        await this.smtp
+          .recordResult(conferenceId, failed?.error ?? null)
+          .catch(() => undefined);
+      }
+    }
+    return results;
+  }
+
   private async deliver(batch: Claimed[]): Promise<DrainResult> {
-    const emails: SentEmail[] = await Promise.all(
-      batch.map(async (row) => ({
-        from: this.from,
-        to: row.to_email,
-        toName: row.to_name,
-        subject: row.subject,
-        html: row.html ?? '',
-        text: row.text ?? '',
-        replyTo: row.reply_to,
-        attachments: await this.files(row),
-      })),
-    );
-    const results = await this.transport.sendBatch(emails);
+    const results = await this.send(batch);
     const result: DrainResult = { sent: 0, failed: 0 };
 
     for (const [i, row] of batch.entries()) {
