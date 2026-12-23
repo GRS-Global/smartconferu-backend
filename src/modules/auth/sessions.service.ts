@@ -215,6 +215,51 @@ export class SessionsService {
       .where(and(eq(sessions.familyId, familyId), isNull(sessions.revokedAt)));
   }
 
+  /** Marks a session family as the "other account" parked in a browser (or, with false, as the one in use again). */
+  async setParked(familyId: string, parked: boolean): Promise<void> {
+    await this.database.db
+      .update(sessions)
+      .set({ parkedAt: parked ? new Date() : null })
+      .where(and(eq(sessions.familyId, familyId), isNull(sessions.revokedAt)));
+  }
+
+  /**
+   * A refresh token that can still be used (not used up, not revoked, not expired): who it is for and when it ends. Null otherwise.
+   * Reads only; the token is not rotated. For the "other account" of a browser.
+   */
+  async peek(refreshToken: string): Promise<{
+    userId: string;
+    familyId: string;
+    expiresAt: Date;
+    persistent: boolean;
+  } | null> {
+    const [row] = await this.database.db
+      .select({
+        userId: sessions.userId,
+        familyId: sessions.familyId,
+        expiresAt: sessions.expiresAt,
+        persistent: sessions.persistent,
+        rotatedAt: sessions.rotatedAt,
+        revokedAt: sessions.revokedAt,
+      })
+      .from(sessions)
+      .where(eq(sessions.tokenHash, sha256(refreshToken)));
+    if (
+      !row ||
+      row.rotatedAt ||
+      row.revokedAt ||
+      row.expiresAt.getTime() <= Date.now()
+    ) {
+      return null;
+    }
+    return {
+      userId: row.userId,
+      familyId: row.familyId,
+      expiresAt: row.expiresAt,
+      persistent: row.persistent,
+    };
+  }
+
   /** The family a refresh token belongs to, whatever its state; null if unknown. */
   async familyOf(
     refreshToken: string,

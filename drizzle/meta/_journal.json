@@ -393,6 +393,27 @@
       "when": 1797488700306,
       "tag": "0055_reauth-code-token",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797943498463,
+      "tag": "0056_conference-smtp",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1798019884620,
+      "tag": "0057_platform-settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1798022125931,
+      "tag": "0058_email-server-switch",
+      "breakpoints": true
     }
   ]
 }

@@ -310,13 +310,15 @@ export class FilesService {
     if (viewer && kind === 'instructions') {
       await this.access.requireConference(viewer, g.conference);
     }
-    // A plagiarism report: the conference's chairs, and the paper's own authors once they were told
+    // A plagiarism report: the conference chairs, assigned reviewers (single blind), and the paper authors once told
     // the decision (cleared, or an emailed revision / rejection).
     if (viewer && kind === 'screening') {
       const access = await this.access.requireConference(viewer, g.conference);
       if (!rules.isChair(access)) {
         const paper = await this.access.submissionAccess(viewer, g.paper);
-        if (!paper || !rules.isAuthorOf(paper)) {
+        // An assigned reviewer reads the reports on the review screens.
+        const reviewerReads = !!paper && rules.isAssignedReviewer(paper);
+        if (!paper || (!rules.isAuthorOf(paper) && !reviewerReads)) {
           throw AppException.notFound('The file');
         }
         const [row] = await this.database.db
@@ -328,7 +330,10 @@ export class FilesService {
               eq(submissions.conferenceId, g.conference),
             ),
           );
-        if (!row || !reportSharedWithAuthors(row.screening, path)) {
+        if (
+          !row ||
+          (!reviewerReads && !reportSharedWithAuthors(row.screening, path))
+        ) {
           throw AppException.notFound('The file');
         }
       }

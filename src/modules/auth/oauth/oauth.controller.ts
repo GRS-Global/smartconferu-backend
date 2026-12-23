@@ -30,7 +30,9 @@ import type { Request, Response } from 'express';
 import type { Env } from '../../../config/env.js';
 import type { AuthUser } from '../../../core/auth/auth-user.js';
 import { CurrentUser, Public } from '../../../core/auth/auth.decorators.js';
+import { AppException } from '../../../core/errors/app.exception.js';
 import { Client, type ClientInfo } from '../../../core/http/client-info.js';
+import { AccountSwitcher } from '../account-switcher.service.js';
 import {
   AuthCookies,
   MFA_COOKIE,
@@ -86,6 +88,7 @@ export class OAuthController {
   constructor(
     private readonly oauth: OAuthService,
     private readonly cookies: AuthCookies,
+    private readonly switcher: AccountSwitcher,
     config: ConfigService<Env, true>,
   ) {
     this.appUrl = config.get('APP_URL', { infer: true }).replace(/\/+$/, '');
@@ -193,12 +196,21 @@ export class OAuthController {
     } else {
       this.cookies.clear(res, MFA_COOKIE);
       const { session } = result.outcome;
-      this.cookies.setRefresh(
-        res,
-        session.refreshToken,
-        session.refreshExpiresAt,
-      );
-      params.set('status', 'signed_in');
+      try {
+        // A different person signing in on a browser that is already signed in parks the first account ("Switch account").
+        await this.switcher.beforeSignIn(req, res, session);
+        this.cookies.setRefresh(
+          res,
+          session.refreshToken,
+          session.refreshExpiresAt,
+        );
+        params.set('status', 'signed_in');
+      } catch (error) {
+        if (!(error instanceof AppException)) {
+          throw error;
+        }
+        params.set('error', error.message);
+      }
     }
     res.redirect(
       HttpStatus.FOUND,

@@ -109,6 +109,8 @@ export const sessions = pgTable(
     persistent: boolean().notNull().default(true),
     /** Last "Confirm it's you" code in this session family (high-risk admin actions). */
     stepUpAt: timestamptz('step_up_at'),
+    /** Set while this session family is the "other account" parked in a browser (Switch account); null when it is the one in use. */
+    parkedAt: timestamptz('parked_at'),
   },
   (t) => [
     unique('sessions_token_hash_key').on(t.tokenHash),

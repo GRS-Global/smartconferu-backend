@@ -171,6 +171,16 @@ export class SmtpTransport extends EmailTransport {
     });
   }
 
+  /** Closes the pooled connections (a conference's server was changed or switched off). */
+  close(): void {
+    this.transporter.close();
+  }
+
+  /** Connects and logs in without sending anything; throws with the server's answer. */
+  async verify(): Promise<void> {
+    await this.transporter.verify();
+  }
+
   async send(email: SentEmail): Promise<string | undefined> {
     const info = (await this.transporter.sendMail({
       from: email.from,

@@ -878,6 +878,7 @@ after `token=`.
   `POST /auth/password/change`.
 - **Sessions:** `POST /auth/refresh`, `POST /auth/sign-out`, `GET /auth/sessions`,
   `DELETE /auth/sessions/{id}`.
+- **Two accounts on one browser:** the active account lives in the `sc_refresh` cookie, the other one is parked in `sc_refresh_other`. `GET /auth/accounts`, `POST /auth/switch`, `POST /auth/sign-out/all-accounts`. A different person signing in parks the active account; a third account is refused (422). `POST /auth/sign-out` ends only the active one. It works only while the Super Admin switch is on (`GET/PUT /admin/platform-settings`, table `platform_settings`, default off); turning it off ends every parked session (`sessions.parked_at`) at once and a browser goes back to one account.
 - **Two-step:** `POST /auth/mfa/totp/setup` → add the `secret` to an authenticator app →
   `POST /auth/mfa/totp/enable`. Next sign-in answers `mfaRequired` → `POST /auth/mfa/verify`.
 - **Email change:** `POST /auth/email/change` → `POST /auth/email/change/confirm`.

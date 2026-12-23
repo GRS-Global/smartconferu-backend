@@ -1,0 +1,1 @@
+ALTER TABLE "platform_settings" ADD COLUMN "email_server_enabled" boolean DEFAULT false NOT NULL;

@@ -585,7 +585,8 @@ describe('Chair papers (paged)', () => {
     ).expect(200);
     expect(
       assignable.body.papers.map((x: { paperId: string }) => x.paperId),
-    ).toEqual(['PGX-90', 'PGX-91', 'PGX-92']);
+    ).toEqual(['PGX-90']);
+    // PGX-91 and PGX-92 each have the one reviewer this conference asks for (target 1), so they take no more and are not offered.
     const none = await get(
       '/conferences/pg-2027/chair-papers?list=peer&prFilter=assignable&prQ=zzzz',
     ).expect(200);

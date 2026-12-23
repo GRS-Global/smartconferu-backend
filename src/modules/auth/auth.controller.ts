@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Post,
@@ -27,15 +28,18 @@ import { Client, type ClientInfo } from '../../core/http/client-info.js';
 import {
   AuthCookies,
   MFA_COOKIE,
+  OTHER_REFRESH_COOKIE,
   REFRESH_COOKIE,
   TRUSTED_DEVICE_COOKIE,
 } from './auth-cookies.js';
+import { AccountSwitcher } from './account-switcher.service.js';
 import {
   AuthService,
   type SignInOutcome,
   type SignInResult,
 } from './auth.service.js';
 import {
+  AccountsResponse,
   ChangePasswordDto,
   EmailDto,
   MessageResponse,
@@ -89,6 +93,7 @@ export class AuthController {
   constructor(
     private readonly auth: AuthService,
     private readonly cookies: AuthCookies,
+    private readonly switcher: AccountSwitcher,
   ) {}
 
   @Public()
@@ -116,10 +121,15 @@ export class AuthController {
   @ApiOkResponse(SIGN_IN_RESPONSE)
   async verifyEmail(
     @Body() dto: TokenDto,
+    @Req() req: Request,
     @Client() client: ClientInfo,
     @Res({ passthrough: true }) res: Response,
   ): Promise<SessionResponse | MfaRequiredResponse> {
-    return this.respond(res, await this.auth.verifyEmail(dto.token, client));
+    return this.respond(
+      req,
+      res,
+      await this.auth.verifyEmail(dto.token, client),
+    );
   }
 
   @Public()
@@ -144,6 +154,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<SessionResponse | MfaRequiredResponse> {
     return this.respond(
+      req,
       res,
       await this.auth.signInWithPassword(dto.email, dto.password, client, {
         remember: dto.remember,
@@ -169,10 +180,12 @@ export class AuthController {
   @ApiOkResponse(SIGN_IN_RESPONSE)
   async signInWithCode(
     @Body() dto: SignInWithCodeDto,
+    @Req() req: Request,
     @Client() client: ClientInfo,
     @Res({ passthrough: true }) res: Response,
   ): Promise<SessionResponse | MfaRequiredResponse> {
     return this.respond(
+      req,
       res,
       await this.auth.signInWithCode(dto.email, dto.code, client),
     );
@@ -208,6 +221,7 @@ export class AuthController {
         session.trustedDevice.expiresAt,
       );
     }
+    await this.switcher.beforeSignIn(req, res, session);
     return this.withSession(res, session);
   }
 
@@ -294,6 +308,70 @@ export class AuthController {
     this.cookies.clear(res, REFRESH_COOKIE);
   }
 
+  @Public()
+  @Get('accounts')
+  @Throttle(SESSION_LIMIT)
+  @ApiCookieAuth(REFRESH_COOKIE)
+  @ApiOperation({
+    summary:
+      'The accounts signed in on this browser (at most 2): the one it works as and the one parked for "Switch account"',
+  })
+  @ApiOkResponse({ type: AccountsResponse })
+  async accounts(@Req() req: Request): Promise<AccountsResponse> {
+    this.cookies.assertAllowedOrigin(req);
+    return this.switcher.list(req);
+  }
+
+  @Public()
+  @Post('switch')
+  @Throttle(SESSION_LIMIT)
+  @HttpCode(HttpStatus.OK)
+  @ApiCookieAuth(OTHER_REFRESH_COOKIE)
+  @ApiOperation({
+    summary:
+      'Work as the other account signed in on this browser; the current one is kept for switching back',
+  })
+  @ApiOkResponse({ type: SessionResponse })
+  async switchAccount(
+    @Req() req: Request,
+    @Client() client: ClientInfo,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<SessionResponse> {
+    this.cookies.assertAllowedOrigin(req);
+    const { session, park } = await this.switcher.switchToOther(req, client);
+    if (park) {
+      this.cookies.setRefresh(
+        res,
+        park.token,
+        park.expiresAt,
+        park.persistent,
+        OTHER_REFRESH_COOKIE,
+      );
+    } else {
+      this.cookies.clear(res, OTHER_REFRESH_COOKIE);
+    }
+    return this.withSession(res, session);
+  }
+
+  @Public()
+  @Post('sign-out/all-accounts')
+  @Throttle(SESSION_LIMIT)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary: 'End the sessions of every account on this browser',
+  })
+  @ApiNoContentResponse()
+  async signOutAllAccounts(
+    @Req() req: Request,
+    @Client() client: ClientInfo,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<void> {
+    this.cookies.assertAllowedOrigin(req);
+    await this.switcher.signOutAll(req, client);
+    this.cookies.clear(res, REFRESH_COOKIE);
+    this.cookies.clear(res, OTHER_REFRESH_COOKIE);
+  }
+
   @Post('sign-out/everywhere')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiBearerAuth()
@@ -371,10 +449,11 @@ export class AuthController {
     );
   }
 
-  private respond(
+  private async respond(
+    req: Request,
     res: Response,
     outcome: SignInOutcome,
-  ): SessionResponse | MfaRequiredResponse {
+  ): Promise<SessionResponse | MfaRequiredResponse> {
     if (outcome.kind === 'mfa_required') {
       this.cookies.setMfaChallenge(res, outcome.challenge);
       return {
@@ -387,6 +466,7 @@ export class AuthController {
         ...(outcome.devCode ? { devCode: outcome.devCode } : {}),
       };
     }
+    await this.switcher.beforeSignIn(req, res, outcome.session);
     return this.withSession(res, outcome.session);
   }
 

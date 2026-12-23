@@ -126,6 +126,8 @@ export async function createTestApp(
     SWAGGER_ENABLED: 'false',
     // Tests send many auth requests from one address; rate limits are not what they test.
     RATE_LIMIT_ENABLED: 'false',
+    // A conference's own mail server is a fake in tests (it may have a made-up name).
+    CONFERENCE_SMTP_ALLOW_PRIVATE_HOSTS: 'true',
     ...overrides,
   });
 
@@ -200,7 +202,7 @@ export async function createTestApp(
     },
     async reset() {
       await db.exec(
-        'delete from email_log; delete from admin_invites; delete from admin_notes; delete from admin_claims; delete from system_notice; delete from conferences; delete from users; delete from audit_log; delete from auth_tokens;',
+        'delete from email_log; delete from admin_invites; delete from admin_notes; delete from admin_claims; delete from system_notice; delete from platform_settings; delete from conferences; delete from users; delete from audit_log; delete from auth_tokens;',
       );
       transport.outbox.length = 0;
     },

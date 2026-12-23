@@ -143,3 +143,34 @@ export const emailLog = pgTable(
     ),
   ],
 );
+
+/**
+ * A conference's own outgoing mail server (Conference Settings > Email Server). The password is sealed with
+ * MFA_ENCRYPTION_KEY and never leaves the API. Without a row (or while `enabled` is false) the conference's emails
+ * go out through the platform's server (.env). `verified_at` is the last successful test email: it is cleared
+ * whenever a connection field changes, and a server cannot be switched on without it.
+ */
+export const conferenceSmtpSettings = pgTable('conference_smtp_settings', {
+  conferenceId: uuid('conference_id')
+    .primaryKey()
+    .references(() => conferences.id, { onDelete: 'cascade' }),
+  host: text().notNull(),
+  port: integer().notNull().default(587),
+  /** true = TLS from the first byte (port 465); false = STARTTLS (port 587). */
+  secure: boolean().notNull().default(false),
+  username: text().notNull(),
+  passwordEncrypted: text('password_encrypted').notNull(),
+  fromName: text('from_name'),
+  fromEmail: text('from_email').notNull(),
+  replyTo: text('reply_to'),
+  enabled: boolean().notNull().default(false),
+  verifiedAt: timestamptz('verified_at'),
+  /** The newest delivery problem through this server (cleared by the next success). */
+  lastError: text('last_error'),
+  lastErrorAt: timestamptz('last_error_at'),
+  updatedBy: uuid('updated_by').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});

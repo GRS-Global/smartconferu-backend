@@ -36,6 +36,7 @@ import { SubmissionsModule } from './modules/submissions/submissions.module.js';
 import { RegistrationsModule } from './modules/registrations/registrations.module.js';
 import { CertificatesModule } from './modules/certificates/certificates.module.js';
 import { FilesModule } from './modules/files/files.module.js';
+import { PlatformSettingsModule } from './modules/platform-settings/platform-settings.module.js';
 import { SystemNoticeModule } from './modules/system-notice/system-notice.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 
@@ -122,6 +123,7 @@ const REQUEST_ID = /^[\w.-]{1,128}$/;
     ProfileVerificationModule,
     CertificatesModule,
     SystemNoticeModule,
+    PlatformSettingsModule,
   ],
   controllers: [HealthController],
   providers: [

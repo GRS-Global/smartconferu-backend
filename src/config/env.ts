@@ -100,6 +100,9 @@ const envSchema = z.object({
    */
   EMAIL_TRANSPORT: z.enum(['smtp', 'resend', 'log']).default('log'),
   RESEND_API_KEY: z.string().optional(),
+  /** A conference's own mail server (Conference Settings > Email Server) may not point at this machine or a private network. Only tests and local development set this. */
+  CONFERENCE_SMTP_ALLOW_PRIVATE_HOSTS: bool.default(false),
+
   /** SMTP server (EMAIL_TRANSPORT=smtp). Gmail: smtp.gmail.com, port 587, SMTP_SECURE=false (STARTTLS). */
   SMTP_HOST: z.string().trim().min(1).optional(),
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),

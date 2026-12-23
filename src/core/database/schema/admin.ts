@@ -121,3 +121,27 @@ export const systemNotice = pgTable(
     ),
   ],
 );
+
+/**
+ * Platform-wide switches the Super Admin sets (one row, id 1; no row = every switch at its default, off).
+ * `multiAccountEnabled`: "Switch account", one browser staying signed in to 2 accounts. Off: a browser keeps one account, as before.
+ * `emailServerEnabled`: Conference Settings > Email Server (a conference's own SMTP server). Off: the page is hidden and every conference's email
+ * goes out through the platform's sender; the chairs' saved settings stay.
+ */
+export const platformSettings = pgTable(
+  'platform_settings',
+  {
+    id: smallint().primaryKey().default(1),
+    multiAccountEnabled: boolean('multi_account_enabled')
+      .notNull()
+      .default(false),
+    emailServerEnabled: boolean('email_server_enabled')
+      .notNull()
+      .default(false),
+    updatedBy: uuid('updated_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+  },
+  (t) => [check('platform_settings_single_row', sql`${t.id} = 1`)],
+);
