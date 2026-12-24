@@ -7,6 +7,7 @@ import {
   IsArray,
   IsBoolean,
   IsDateString,
+  IsEmail,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -197,6 +198,68 @@ export class ReviewOnBehalfDto extends ReviewFieldsDto {
   @IsOptional()
   @IsBoolean()
   replaceDraft?: boolean;
+}
+
+/** The review of someone who isn't on the paper yet, with who they are. */
+export class ReviewForPersonDto extends ReviewOnBehalfDto {
+  @ApiProperty({ example: 'reviewer@university.edu' })
+  @Transform(trim)
+  @IsEmail({}, { message: 'Enter a valid email address.' })
+  @MaxLength(254)
+  email: string;
+
+  @ApiProperty({
+    maxLength: 100,
+    description: 'Used only when the address has no account yet.',
+  })
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty({ message: "Enter the reviewer's first name." })
+  @MaxLength(100)
+  firstName: string;
+
+  @ApiPropertyOptional({ maxLength: 100 })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(100)
+  lastName?: string;
+}
+
+export class ReviewerSearchQuery {
+  @ApiPropertyOptional({ maxLength: 254 })
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(254)
+  q?: string;
+}
+
+export class ReviewerSearchPerson {
+  @ApiProperty() name: string;
+  @ApiProperty() firstName: string;
+  @ApiProperty() lastName: string;
+  @ApiProperty() email: string;
+  @ApiProperty({ nullable: true, type: String }) affiliation: string | null;
+  @ApiProperty({ description: "On this conference's reviewer committee." })
+  onCommittee: boolean;
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    description: "Why they can't be chosen; null when they can.",
+  })
+  blocked: string | null;
+}
+
+export class ReviewerSearchResponse {
+  @ApiProperty({ type: [ReviewerSearchPerson] }) people: ReviewerSearchPerson[];
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    description:
+      'Why nobody new fits on the paper (Number of reviewers per paper); null when someone does.',
+  })
+  full: string | null;
 }
 
 export class SaveReviewDto extends ReviewFieldsDto {
