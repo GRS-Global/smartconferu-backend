@@ -19,5 +19,6 @@ async function bootstrap() {
   });
   await app.listen(port);
   console.log('Server running on this port: ', port);
+  console.log('Smartconferu API started in', process.env.NODE_ENV ?? 'development', 'mode');
 }
 await bootstrap();
