@@ -189,6 +189,16 @@ export class ReviewFieldsDto {
   answers?: Record<string, unknown>;
 }
 
+export class ReviewOnBehalfDto extends ReviewFieldsDto {
+  @ApiPropertyOptional({
+    description:
+      'Replace the draft the reviewer has started. Without it the request is refused (REVIEW_DRAFT_EXISTS) when there is one.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  replaceDraft?: boolean;
+}
+
 export class SaveReviewDto extends ReviewFieldsDto {
   @ApiProperty({
     description:
@@ -310,6 +320,10 @@ export class ReviewResponse {
   submittedAt: string | null;
   @ApiProperty({ nullable: true, type: String, format: 'date-time' })
   editedByChairAt: string | null;
+  @ApiProperty({
+    description: "A chair added this review on the reviewer's behalf.",
+  })
+  enteredByChair: boolean;
   @ApiProperty({ format: 'date-time' }) updatedAt: string;
 }
 

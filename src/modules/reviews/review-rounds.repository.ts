@@ -29,6 +29,8 @@ export interface ReviewSnapshot {
   sharedWithAuthor: boolean;
   submittedAt: string | null;
   editedByChairAt: string | null;
+  /** The chair who added it on the reviewer's behalf (absent in rounds that ended before this was kept). */
+  enteredBy?: string | null;
 }
 
 /** A finished round with the reviewers' part in it. */

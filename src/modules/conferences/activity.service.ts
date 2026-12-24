@@ -393,6 +393,11 @@ const SHOWN: Record<
     action: 'Submitted',
     description: `The chair's own review of ${f.paper(s)} was saved.`,
   }),
+  'review.added_on_behalf': (d, f, s) => ({
+    module: 'Peer Review',
+    action: 'Submitted',
+    description: `The chair added the review of ${f.paper(s)} on behalf of ${typeof d.reviewerName === 'string' ? d.reviewerName : 'the reviewer'}.`,
+  }),
   'review.edited_by_chair': (_d, f, s) => ({
     module: 'Peer Review',
     action: 'Updated',

@@ -44,6 +44,7 @@ import {
   PaperReviewsResponse,
   RespondToAssignmentDto,
   ReviewFieldsDto,
+  ReviewOnBehalfDto,
   ReviewResponse,
   SaveReviewDto,
   SaveReviewResponse,
@@ -273,6 +274,21 @@ export class AssignmentsController {
     @Client() client: ClientInfo,
   ): Promise<SaveReviewResponse> {
     return this.reviews.saveReview(user, assignmentId, dto, client);
+  }
+
+  @Put(':assignmentId/review-on-behalf')
+  @ApiOperation({
+    summary:
+      "Add the review of a reviewer who hasn't sent one, on their behalf (chairs). It is saved as their review and they are told.",
+  })
+  @ApiOkResponse({ type: AssignmentResponse })
+  reviewOnBehalf(
+    @CurrentUser() user: AuthUser,
+    @Id('assignmentId') assignmentId: string,
+    @Body() dto: ReviewOnBehalfDto,
+    @Client() client: ClientInfo,
+  ): Promise<AssignmentResponse> {
+    return this.reviews.reviewOnBehalf(user, assignmentId, dto, client);
   }
 
   @Delete(':assignmentId')

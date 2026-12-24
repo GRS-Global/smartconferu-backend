@@ -342,6 +342,10 @@ export class AdminUsersService {
         .set({ reviewerId: keepId })
         .where(eq(reviews.reviewerId, otherId));
       await tx
+        .update(reviews)
+        .set({ enteredBy: keepId })
+        .where(eq(reviews.enteredBy, otherId));
+      await tx
         .update(pendingReviewAssignments)
         .set({ assignedBy: keepId })
         .where(eq(pendingReviewAssignments.assignedBy, otherId));

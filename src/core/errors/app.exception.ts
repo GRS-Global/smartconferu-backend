@@ -36,6 +36,8 @@ export const ErrorCode = {
   DUPLICATE_TITLE: 'DUPLICATE_TITLE',
   /** A chair (or the creator) tried to submit their own paper to the conference they run. */
   OWN_CONFERENCE: 'OWN_CONFERENCE',
+  /** The reviewer has started a draft: a chair adding the review for them confirms before it is replaced. */
+  REVIEW_DRAFT_EXISTS: 'REVIEW_DRAFT_EXISTS',
   BUSINESS_RULE: 'BUSINESS_RULE',
   RATE_LIMITED: 'RATE_LIMITED',
   NOT_READY: 'NOT_READY',

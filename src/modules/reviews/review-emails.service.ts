@@ -349,6 +349,14 @@ export class ReviewEmailsService {
     };
   }
 
+  /** A chair added the review on the reviewer's behalf. */
+  addedByChair(ctx: PaperContext, reviewer: Person): TemplateEmail {
+    return {
+      ...this.editedByChair(ctx, reviewer),
+      template: 'reviewAddedByChair',
+    };
+  }
+
   /** The chair changed a review the reviewer had sent. */
   editedByChair(ctx: PaperContext, reviewer: Person): TemplateEmail {
     return {

@@ -1149,6 +1149,127 @@ describe('Peer review and decisions', () => {
         .expect(403);
     });
 
+    describe('added on behalf of a reviewer', () => {
+      async function waiting() {
+        const s = await setup();
+        const res = await as(s.chair.token)
+          .post(`/submissions/${s.submissionId}/assignments`, {
+            memberIds: [s.reviewerMember],
+          })
+          .expect(200);
+        const assignmentId = res.body.assignments[0].id as string;
+        const add = (token: string, body: object = {}) =>
+          as(token).put(`/assignments/${assignmentId}/review-on-behalf`, {
+            ...form,
+            ...body,
+          });
+        return { ...s, assignmentId, add };
+      }
+
+      it("saves it as the reviewer's own, marked, and tells them", async () => {
+        const s = await waiting();
+        const res = await s.add(s.chair.token).expect(200);
+        // The reviewer hadn't accepted yet: the paper no longer waits for them.
+        expect(res.body).toMatchObject({
+          id: s.assignmentId,
+          status: 'submitted',
+          byChair: false,
+          reviewer: { userId: s.reviewer.id },
+          review: { status: 'submitted', enteredByChair: true },
+        });
+        expect(res.body.respondedAt).not.toBeNull();
+        const { rows } = await t.db.query(
+          `select reviewer_id, entered_by from reviews where assignment_id = $1`,
+          [s.assignmentId],
+        );
+        expect(rows).toEqual([
+          { reviewer_id: s.reviewer.id, entered_by: s.chair.id },
+        ]);
+        // No extra reviewer on the paper.
+        const all = await as(s.chair.token)
+          .get(`/submissions/${s.submissionId}/reviews`)
+          .expect(200);
+        expect(all.body.assignments).toHaveLength(1);
+        expect(await bell(s.reviewer.id)).toEqual([
+          'review_assigned',
+          'review_edited',
+        ]);
+        expect(await emailsTo(s.reviewer.email)).toContain(
+          'reviewAddedByChair',
+        );
+        // The reviewer can correct it while the paper is undecided; the mark stays.
+        const fixed = await as(s.reviewer.token)
+          .put(`/assignments/${s.assignmentId}/review`, {
+            ...form,
+            score: 2,
+            submit: true,
+          })
+          .expect(200);
+        expect(fixed.body.review).toMatchObject({
+          score: 2,
+          enteredByChair: true,
+        });
+        // The reviewer's review is theirs now: it is edited, not added again.
+        await s.add(s.chair.token).expect(409);
+      });
+
+      it("replaces the reviewer's draft only when told to", async () => {
+        const s = await waiting();
+        await as(s.reviewer.token)
+          .post(`/assignments/${s.assignmentId}/respond`, { accept: true })
+          .expect(200);
+        await as(s.reviewer.token)
+          .put(`/assignments/${s.assignmentId}/review`, {
+            ...form,
+            score: 1,
+            submit: false,
+          })
+          .expect(200);
+        const refused = await s.add(s.chair.token).expect(409);
+        expect(refused.body.code).toBe('REVIEW_DRAFT_EXISTS');
+        const done = await s
+          .add(s.chair.token, { score: 5, replaceDraft: true })
+          .expect(200);
+        expect(done.body.review).toMatchObject({ score: 5 });
+      });
+
+      it('is for chairs, needs every required answer, and keeps a sent review', async () => {
+        const s = await waiting();
+        await s.add(s.reviewer.token).expect(403);
+        await s.add(s.author.token).expect(403);
+        await s.add((await person()).token).expect(404);
+        await s.add(s.chair.token, { answers: {} }).expect(400);
+        await as(s.reviewer.token)
+          .put(`/assignments/${s.assignmentId}/review`, {
+            ...form,
+            submit: true,
+          })
+          .expect(200);
+        const late = await s
+          .add(s.chair.token, { replaceDraft: true })
+          .expect(409);
+        expect(late.body.code).toBe('CONFLICT');
+      });
+
+      it('refuses a reviewer taken off the paper and a withdrawn paper', async () => {
+        const s = await waiting();
+        await t.db.query(
+          `update review_assignments set status = 'declined' where id = $1`,
+          [s.assignmentId],
+        );
+        await s.add(s.chair.token).expect(422);
+        await t.db.query(
+          `update review_assignments set status = 'accepted' where id = $1`,
+          [s.assignmentId],
+        );
+        await t.db.query(
+          `update submissions set status = 'withdrawn' where id = $1`,
+          [s.submissionId],
+        );
+        await s.add(s.chair.token).expect(422);
+      });
+    });
+
     it("writes the chair's own review, which counts", async () => {
       const s = await reviewed();
       const res = await as(s.chair.token)

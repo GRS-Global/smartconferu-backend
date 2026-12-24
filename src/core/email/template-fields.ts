@@ -258,6 +258,12 @@ const LISTED: Readonly<Record<string, readonly string[]>> = {
     'submission_id',
     'submission_link',
   ),
+  reviewAddedByChair: fields(
+    'first_name',
+    'paper_title',
+    'submission_id',
+    'submission_link',
+  ),
   reviewDueSoon: REVIEW_REMINDER,
   reviewLastDay: REVIEW_REMINDER,
   reviewOverdue: fields('first_name', 'overdue_list', 'grace_end'),

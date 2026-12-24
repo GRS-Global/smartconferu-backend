@@ -35,6 +35,7 @@ export function toReview(r: ReviewRow): ReviewResponse {
     sharedWithAuthor: r.sharedWithAuthor,
     submittedAt: iso(r.submittedAt),
     editedByChairAt: iso(r.editedByChairAt),
+    enteredByChair: r.enteredBy !== null,
     updatedAt: r.updatedAt.toISOString(),
   };
 }

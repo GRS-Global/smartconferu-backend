@@ -285,6 +285,7 @@ export class ReviewRoundsService implements OnModuleInit {
               sharedWithAuthor: b.review.sharedWithAuthor,
               submittedAt: b.review.submittedAt?.toISOString() ?? null,
               editedByChairAt: b.review.editedByChairAt?.toISOString() ?? null,
+              enteredBy: b.review.enteredBy,
             }
           : null,
       })),

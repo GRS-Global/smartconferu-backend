@@ -122,6 +122,8 @@ export const reviews = pgTable(
     status: reviewStatus().notNull().default('draft'),
     submittedAt: timestamptz('submitted_at'),
     editedByChairAt: timestamptz('edited_by_chair_at'),
+    /** The chair who added this review on the reviewer's behalf; null when the reviewer sent it. */
+    enteredBy: uuid('entered_by').references(() => users.id),
     updatedAt: updatedAt(),
   },
   (t) => [

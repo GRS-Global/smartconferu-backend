@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { conferences, submissions } from '../../core/database/schema/index.js';
 import { AuditService } from '../../core/audit/audit.service.js';
@@ -23,7 +23,7 @@ import {
   EmailRecipientsService,
   type Person,
 } from '../../core/email/email-recipients.service.js';
-import { AppException } from '../../core/errors/app.exception.js';
+import { AppException, ErrorCode } from '../../core/errors/app.exception.js';
 import type { ClientInfo } from '../../core/http/client-info.js';
 import { NotificationsService } from '../../core/notifications/notifications.service.js';
 import * as rules from '../../core/rbac/access-rules.js';
@@ -51,6 +51,7 @@ import type {
   PaperReviewsResponse,
   RespondToAssignmentDto,
   ReviewFieldsDto,
+  ReviewOnBehalfDto,
   ReviewBoardResponse,
   ReviewResponse,
   SaveReviewDto,
@@ -1800,6 +1801,129 @@ export class ReviewsService {
         assignment.id,
         await this.access.requireSubmission(user, submissionId, tx),
       );
+    });
+  }
+
+  /**
+   * A chair adds the review of a reviewer who hasn't sent one (it came by email, say): it is saved as
+   * that reviewer's own sent review, marked with the chair who added it, and the reviewer is told.
+   * A review the reviewer has sent meanwhile is never replaced; their draft only when asked to.
+   */
+  async reviewOnBehalf(
+    user: AuthUser,
+    assignmentId: string,
+    { replaceDraft, ...dto }: ReviewOnBehalfDto,
+    client: ClientInfo,
+  ): Promise<AssignmentResponse> {
+    return this.database.transaction(async (tx) => {
+      const assignment = await this.reviews.assignmentForUpdate(
+        tx,
+        assignmentId,
+      );
+      if (!assignment) {
+        throw AppException.notFound('The review assignment');
+      }
+      const { access, submission } = await this.lockPaper(
+        tx,
+        user,
+        assignment.submissionId,
+        'manage',
+        'The review assignment',
+      );
+      if (assignment.reviewerId === user.id) {
+        throw AppException.businessRule(
+          'This is your own review. Use "Add review" to write it.',
+        );
+      }
+      if (!rules.canReviewAsChair(access)) {
+        throw AppException.businessRule("This paper isn't open for review.");
+      }
+      const existing = await this.reviews.reviewForAssignment(
+        tx,
+        assignment.id,
+      );
+      if (existing?.status === 'submitted') {
+        throw AppException.conflict(
+          'This reviewer has already sent their review. Open it to see or edit it.',
+        );
+      }
+      if (assignment.status === 'declined' || assignment.status === 'removed') {
+        throw AppException.businessRule(
+          'This reviewer is no longer on the paper.',
+        );
+      }
+      if (existing && !replaceDraft) {
+        throw new AppException(
+          HttpStatus.CONFLICT,
+          ErrorCode.REVIEW_DRAFT_EXISTS,
+          'This reviewer has already started a draft. Adding the review replaces it.',
+        );
+      }
+      await this.requireRequiredAnswers(
+        tx,
+        access.conference.conferenceId,
+        dto.answers ?? {},
+        true,
+      );
+      const now = new Date();
+      const values = {
+        ...reviewValues(dto),
+        status: 'submitted' as const,
+        submittedAt: now,
+        enteredBy: user.id,
+      };
+      const review = existing
+        ? await this.reviews.updateReview(tx, existing.id, values)
+        : await this.reviews.insertReview(tx, {
+            ...values,
+            assignmentId: assignment.id,
+            submissionId: submission.id,
+            reviewerId: assignment.reviewerId,
+          });
+      await this.reviews.updateAssignment(tx, assignment.id, {
+        status: 'submitted',
+        respondedAt: assignment.respondedAt ?? now,
+      });
+      const ctx = await this.context(
+        tx,
+        user,
+        submission.conferenceId,
+        submission.id,
+      );
+      await this.notifications.notify(tx, [assignment.reviewerId], {
+        kind: 'review_edited',
+        title: `The chair added your review of ${paperId(ctx.conference.acronym, submission.paperNo)}`,
+        body: 'It was added on your behalf. Open it to check that it is right.',
+        conferenceId: submission.conferenceId,
+        submissionId: submission.id,
+        link: `/reviews/${assignment.id}`,
+      });
+      const reviewer = (
+        await this.recipients.people(tx, [assignment.reviewerId])
+      ).get(assignment.reviewerId);
+      if (reviewer) {
+        await this.emails.enqueue(
+          tx,
+          'review_added_by_chair',
+          this.reviewEmails.addedByChair(ctx, reviewer),
+          { sentBy: user.id },
+        );
+      }
+      await this.record(
+        tx,
+        user,
+        client,
+        'review.added_on_behalf',
+        'review',
+        review.id,
+        {
+          submissionId: submission.id,
+          reviewerId: assignment.reviewerId,
+          reviewerName: reviewer?.name ?? null,
+          replacedDraft: Boolean(existing),
+        },
+      );
+      return this.reloadAssignment(tx, user, assignment.id, null);
     });
   }
 

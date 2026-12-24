@@ -59,6 +59,11 @@ const REVIEWER: Record<string, (d: Data, paper: string) => Shown> = {
     action: 'Submitted',
     description: `Submitted your review for ${p}.`,
   }),
+  'review.added_on_behalf': (_d, p) => ({
+    module: 'Peer Review',
+    action: 'Submitted',
+    description: `The chair added your review of ${p} on your behalf.`,
+  }),
   'review.edited_by_chair': (_d, p) => ({
     module: 'Peer Review',
     action: 'Updated',
@@ -315,7 +320,8 @@ export class MyActivityService {
               ? Array.isArray(d.assigned) && d.assigned.includes(user.id)
               : r.action === 'review.unassigned'
                 ? d.reviewerId === user.id
-                : r.action === 'review.edited_by_chair'
+                : r.action === 'review.edited_by_chair' ||
+                    r.action === 'review.added_on_behalf'
                   ? myReviews.has(r.entityId ?? '')
                   : r.action === 'review.submitted'
                     ? r.actorId === user.id

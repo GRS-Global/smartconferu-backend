@@ -239,6 +239,12 @@ export const CONFERENCE_TEMPLATES: Record<string, DefaultTemplate> = {
     PAPER_BLOCK,
     '{{submission_link}}',
   ),
+  reviewAddedByChair: mail(
+    'The chair added your review of "{{paper_title}}"',
+    'The conference chair added the review of the paper below on your behalf, so you don’t need to send it. Please open it to check that it is right; you can still correct it until the paper has a decision.',
+    PAPER_BLOCK,
+    '{{submission_link}}',
+  ),
   reviewDueSoon: mail(
     '{{days_left}} left to review — {{conference_acronym}}',
     'A friendly reminder: you have <b>{{days_left}}</b> left to submit your review (due <b>{{review_deadline}}</b>). Still pending:',
