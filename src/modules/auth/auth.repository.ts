@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { eq, sql } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { normalizeEmail } from '../../core/auth/secrets.js';
 import { DatabaseService } from '../../core/database/database.service.js';
 import type { Executor } from '../../core/database/database.types.js';
@@ -75,6 +76,40 @@ export class AuthRepository {
       .insert(profileDetails)
       .values({ userId: user.id, data: account.details ?? {} });
     return user;
+  }
+
+  /**
+   * Sign-up of an account a chair made: only what is still empty is filled (affiliation, designation,
+   * country, other details). The name the chair gave and anything already saved stay as they are.
+   */
+  async fillEmptyProfile(
+    id: string,
+    fields: {
+      designation?: string | null;
+      affiliation?: string | null;
+      country?: string | null;
+      details?: Record<string, unknown>;
+    },
+    executor: Executor = this.database.db,
+  ): Promise<void> {
+    const keep = (column: AnyPgColumn, value?: string | null) =>
+      sql`coalesce(nullif(${column}, ''), ${value ?? null})`;
+    await executor
+      .update(profiles)
+      .set({
+        designation: keep(profiles.designation, fields.designation),
+        affiliation: keep(profiles.affiliation, fields.affiliation),
+        country: keep(profiles.country, fields.country),
+      })
+      .where(eq(profiles.id, id));
+    if (fields.details && Object.keys(fields.details).length > 0) {
+      await executor
+        .update(profileDetails)
+        .set({
+          data: sql`${JSON.stringify(fields.details)}::jsonb || ${profileDetails.data}`,
+        })
+        .where(eq(profileDetails.userId, id));
+    }
   }
 
   async update(

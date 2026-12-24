@@ -3,6 +3,7 @@ import {
   createTestApp,
   type TestApp,
   type TestUser,
+  linkToken,
 } from './support/test-app.js';
 
 describe('Peer review and decisions', () => {
@@ -77,14 +78,14 @@ describe('Peer review and decisions', () => {
     ).rows.map((r) => r.kind);
 
   /** A conference with a paper under review, an active reviewer and an invited one. */
-  async function setup() {
+  async function setup(acronym = 'ICX 2027') {
     const chair = await person({ firstName: 'Carla', lastName: 'Chair' });
     const author = await person({ firstName: 'Ada', lastName: 'Author' });
     const reviewer = await person({ firstName: 'Rae', lastName: 'Viewer' });
     const second = await person({ firstName: 'Sam', lastName: 'Second' });
     const created = await as(chair.token)
       .post('/conferences', {
-        acronym: 'ICX 2027',
+        acronym,
         title: 'International Conference X 2027',
         startDate: '2027-06-01',
         endDate: '2027-06-03',
@@ -1348,6 +1349,83 @@ describe('Peer review and decisions', () => {
         expect(mine.body.assignments).toHaveLength(1);
         // A second review for the same person is refused.
         await send(s, 'nia.new@example.org').expect(409);
+      });
+
+      it('lets the new person claim the account by signing up, and shows the reviews of every conference', async () => {
+        const one = await setup();
+        const two = await setup('ICY 2027');
+        const address = 'claire.claim@example.org';
+        const a = await send(one, address, { firstName: 'Claire' }).expect(200);
+        const b = await send(two, address, { firstName: 'Claire' }).expect(200);
+        expect(b.body.reviewer.userId).toBe(a.body.reviewer.userId);
+
+        // Signing up with the same address: no new account, a "set your password" link instead.
+        await http()
+          .post(api('/auth/register'))
+          .send({
+            email: address,
+            password: 'a long secret phrase',
+            firstName: 'Claire',
+            lastName: 'Claim',
+            affiliation: 'Claim University',
+            country: 'India',
+            termsVersion: '2026-10-01',
+          })
+          .expect(202);
+        const mail = t.outbox().at(-1)!;
+        expect(mail.to).toBe(address);
+        expect(mail.subject).not.toMatch(/already/i);
+        // The password typed on the form is not used until the address is proved.
+        const early = await http()
+          .post(api('/auth/sign-in'))
+          .send({ email: address, password: 'a long secret phrase' });
+        expect(early.status).toBeGreaterThanOrEqual(400);
+        await http()
+          .post(api('/auth/password/reset'))
+          .send({
+            token: linkToken(mail.text),
+            password: 'a long secret phrase',
+          })
+          .expect(204);
+        const { rows } = await t.db.query(
+          `select count(*)::int as n from users where lower(email) = $1`,
+          [address],
+        );
+        expect(rows).toEqual([{ n: 1 }]);
+        await http()
+          .post(api('/auth/sign-in'))
+          .send({ email: address, password: 'a long secret phrase' })
+          .expect(200);
+
+        // The name the chair gave stays; the affiliation and country they typed are saved.
+        const prof = await t.db.query(
+          `select first_name, last_name, affiliation, country from profiles where id = $1`,
+          [a.body.reviewer.userId],
+        );
+        expect(prof.rows).toEqual([
+          {
+            first_name: 'Claire',
+            last_name: 'Newcomer',
+            affiliation: 'Claim University',
+            country: 'India',
+          },
+        ]);
+
+        // Their own dashboard shows both conferences with their review in each.
+        const token = await t.tokenFor(a.body.reviewer.userId);
+        const dash = await as(token).get('/me/dashboard').expect(200);
+        expect(
+          dash.body.conferences
+            .map((c: { conferenceId: string }) => c.conferenceId)
+            .sort(),
+        ).toEqual([one.conferenceId, two.conferenceId].sort());
+        expect(dash.body.reviewerAssignments).toHaveLength(2);
+        for (const c of [one, two]) {
+          const rowsOf = await as(token)
+            .get(`/me/review-assignments/rows?conferenceId=${c.conferenceId}`)
+            .expect(200);
+          expect(rowsOf.body.total).toBe(1);
+        }
       });
 
       it('uses the account an address already has, and an invited reviewer', async () => {
