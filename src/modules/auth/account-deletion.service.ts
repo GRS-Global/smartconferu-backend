@@ -220,6 +220,9 @@ export class AccountDeletionService {
             .where(eq(reviewAssignments.assignedBy, userId)),
         ),
         count(
+          tx.select({ n }).from(reviews).where(eq(reviews.enteredBy, userId)),
+        ),
+        count(
           tx
             .select({ n })
             .from(submissionFiles)

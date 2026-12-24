@@ -3,6 +3,7 @@ import {
   createTestApp,
   type TestApp,
   type TestUser,
+  linkToken,
 } from './support/test-app.js';
 
 describe('Peer review and decisions', () => {
@@ -77,14 +78,14 @@ describe('Peer review and decisions', () => {
     ).rows.map((r) => r.kind);
 
   /** A conference with a paper under review, an active reviewer and an invited one. */
-  async function setup() {
+  async function setup(acronym = 'ICX 2027') {
     const chair = await person({ firstName: 'Carla', lastName: 'Chair' });
     const author = await person({ firstName: 'Ada', lastName: 'Author' });
     const reviewer = await person({ firstName: 'Rae', lastName: 'Viewer' });
     const second = await person({ firstName: 'Sam', lastName: 'Second' });
     const created = await as(chair.token)
       .post('/conferences', {
-        acronym: 'ICX 2027',
+        acronym,
         title: 'International Conference X 2027',
         startDate: '2027-06-01',
         endDate: '2027-06-03',
@@ -1267,6 +1268,258 @@ describe('Peer review and decisions', () => {
           [s.submissionId],
         );
         await s.add(s.chair.token).expect(422);
+      });
+    });
+
+    describe('added for someone who is not on the paper', () => {
+      const send = (
+        s: Awaited<ReturnType<typeof setup>>,
+        email: string,
+        body: object = {},
+        token = s.chair.token,
+      ) =>
+        as(token).post(`/submissions/${s.submissionId}/reviews-on-behalf`, {
+          ...form,
+          email,
+          firstName: 'Nia',
+          lastName: 'Newcomer',
+          ...body,
+        });
+      const search = async (
+        s: Awaited<ReturnType<typeof setup>>,
+        q: string,
+      ): Promise<{
+        full: string | null;
+        people: {
+          email: string;
+          name: string;
+          onCommittee: boolean;
+          blocked: string | null;
+        }[];
+      }> =>
+        (
+          await as(s.chair.token)
+            .get(
+              `/submissions/${s.submissionId}/reviewer-search?q=${encodeURIComponent(q)}`,
+            )
+            .expect(200)
+        ).body;
+
+      it('makes an account for a new person, assigns the paper and saves their review', async () => {
+        const s = await setup();
+        const res = await send(s, ' Nia.New@Example.org ').expect(200);
+        expect(res.body).toMatchObject({
+          status: 'submitted',
+          byChair: false,
+          reviewer: { name: 'Nia Newcomer', email: 'nia.new@example.org' },
+          review: { status: 'submitted', enteredByChair: true },
+        });
+        const { rows } = await t.db.query(
+          `select u.id, u.password_hash, u.email_verified_at, m.status, m.role
+             from users u join conference_members m on m.user_id = u.id
+            where u.email = 'nia.new@example.org'`,
+        );
+        expect(rows).toEqual([
+          {
+            id: res.body.reviewer.userId,
+            password_hash: null,
+            email_verified_at: null,
+            status: 'invited',
+            role: 'reviewer',
+          },
+        ]);
+        expect(await emailsTo('nia.new@example.org')).toEqual([
+          'reviewAddedNewAccount',
+        ]);
+        await t.sendQueuedEmails();
+        const mail = t.outbox().at(-1)!;
+        expect(mail.text).toContain('nia.new@example.org');
+        expect(mail.text).toContain('/login');
+        expect(mail.text).not.toContain('{{');
+
+        // They set a password by email and can read their review.
+        await http()
+          .post(api('/auth/password/forgot'))
+          .send({ email: 'nia.new@example.org' })
+          .expect((r) => expect(r.status).toBeLessThan(300));
+        const token = await t.tokenFor(res.body.reviewer.userId);
+        const mine = await as(token)
+          .get(`/submissions/${s.submissionId}/reviews`)
+          .expect(200);
+        expect(mine.body.assignments).toHaveLength(1);
+        // A second review for the same person is refused.
+        await send(s, 'nia.new@example.org').expect(409);
+      });
+
+      it('lets the new person claim the account by signing up, and shows the reviews of every conference', async () => {
+        const one = await setup();
+        const two = await setup('ICY 2027');
+        const address = 'claire.claim@example.org';
+        const a = await send(one, address, { firstName: 'Claire' }).expect(200);
+        const b = await send(two, address, { firstName: 'Claire' }).expect(200);
+        expect(b.body.reviewer.userId).toBe(a.body.reviewer.userId);
+
+        // Signing up with the same address: no new account, a "set your password" link instead.
+        await http()
+          .post(api('/auth/register'))
+          .send({
+            email: address,
+            password: 'a long secret phrase',
+            firstName: 'Claire',
+            lastName: 'Claim',
+            affiliation: 'Claim University',
+            country: 'India',
+            termsVersion: '2026-10-01',
+          })
+          .expect(202);
+        const mail = t.outbox().at(-1)!;
+        expect(mail.to).toBe(address);
+        expect(mail.subject).not.toMatch(/already/i);
+        // The password typed on the form is not used until the address is proved.
+        const early = await http()
+          .post(api('/auth/sign-in'))
+          .send({ email: address, password: 'a long secret phrase' });
+        expect(early.status).toBeGreaterThanOrEqual(400);
+        await http()
+          .post(api('/auth/password/reset'))
+          .send({
+            token: linkToken(mail.text),
+            password: 'a long secret phrase',
+          })
+          .expect(204);
+        const { rows } = await t.db.query(
+          `select count(*)::int as n from users where lower(email) = $1`,
+          [address],
+        );
+        expect(rows).toEqual([{ n: 1 }]);
+        await http()
+          .post(api('/auth/sign-in'))
+          .send({ email: address, password: 'a long secret phrase' })
+          .expect(200);
+
+        // The name the chair gave stays; the affiliation and country they typed are saved.
+        const prof = await t.db.query(
+          `select first_name, last_name, affiliation, country from profiles where id = $1`,
+          [a.body.reviewer.userId],
+        );
+        expect(prof.rows).toEqual([
+          {
+            first_name: 'Claire',
+            last_name: 'Newcomer',
+            affiliation: 'Claim University',
+            country: 'India',
+          },
+        ]);
+
+        // Their own dashboard shows both conferences with their review in each.
+        const token = await t.tokenFor(a.body.reviewer.userId);
+        const dash = await as(token).get('/me/dashboard').expect(200);
+        expect(
+          dash.body.conferences
+            .map((c: { conferenceId: string }) => c.conferenceId)
+            .sort(),
+        ).toEqual([one.conferenceId, two.conferenceId].sort());
+        expect(dash.body.reviewerAssignments).toHaveLength(2);
+        for (const c of [one, two]) {
+          const rowsOf = await as(token)
+            .get(`/me/review-assignments/rows?conferenceId=${c.conferenceId}`)
+            .expect(200);
+          expect(rowsOf.body.total).toBe(1);
+        }
+      });
+
+      it('uses the account an address already has, and an invited reviewer', async () => {
+        const s = await setup();
+        const other = await person({ firstName: 'Olu', lastName: 'Outside' });
+        const res = await send(s, other.email).expect(200);
+        expect(res.body.reviewer).toMatchObject({
+          userId: other.id,
+          name: 'Olu Outside',
+        });
+        expect(await emailsTo(other.email)).toEqual(['reviewAddedByChair']);
+
+        // The paper was waiting for the invited one: it doesn't any more.
+        await as(s.chair.token)
+          .post(`/submissions/${s.submissionId}/assignments`, {
+            memberIds: [s.secondMember],
+          })
+          .expect(200);
+        await send(s, s.second.email).expect(200);
+        const all = await as(s.chair.token)
+          .get(`/submissions/${s.submissionId}/reviews`)
+          .expect(200);
+        expect(all.body.pending).toEqual([]);
+        expect(all.body.assignments).toHaveLength(2);
+      });
+
+      it("keeps a reviewer's draft unless told to replace it", async () => {
+        const s = await setup();
+        const given = await as(s.chair.token)
+          .post(`/submissions/${s.submissionId}/assignments`, {
+            memberIds: [s.reviewerMember],
+          })
+          .expect(200);
+        await as(s.reviewer.token)
+          .put(`/assignments/${given.body.assignments[0].id}/review`, {
+            ...form,
+            submit: false,
+          })
+          .expect(200);
+        const refused = await send(s, s.reviewer.email).expect(409);
+        expect(refused.body.code).toBe('REVIEW_DRAFT_EXISTS');
+        const done = await send(s, s.reviewer.email, {
+          replaceDraft: true,
+        }).expect(200);
+        expect(done.body.id).toBe(given.body.assignments[0].id);
+      });
+
+      it('refuses authors, the chair, other people and bad input, and leaves nothing behind', async () => {
+        const s = await setup();
+        await send(s, s.author.email).expect(422);
+        await send(s, s.chair.email).expect(422);
+        await send(s, 'not-an-email').expect(400);
+        await send(s, 'fay@example.org', { firstName: ' ' }).expect(400);
+        await send(s, 'fay@example.org', { answers: {} }).expect(400);
+        await send(s, 'fay@example.org', {}, s.author.token).expect(403);
+        await send(s, 'fay@example.org', {}, (await person()).token).expect(
+          404,
+        );
+        const { rows } = await t.db.query(
+          `select id from users where email = 'fay@example.org'`,
+        );
+        expect(rows).toEqual([]);
+      });
+
+      it('holds the number of reviewers per paper', async () => {
+        const s = await setup();
+        expect((await search(s, '')).full).toBeNull();
+        let i = 0;
+        while (!(await search(s, '')).full && i < 12) {
+          await send(s, `filler${i++}@example.org`).expect(200);
+        }
+        expect(i).toBeGreaterThan(0);
+        expect(i).toBeLessThan(12);
+        await send(s, 'onemore@example.org').expect(422);
+      });
+
+      it('finds committee members by name, and anyone else only by the whole address', async () => {
+        const s = await setup();
+        const other = await person({ firstName: 'Olu', lastName: 'Outside' });
+        expect((await search(s, 'rae vie')).people).toMatchObject([
+          { email: s.reviewer.email, onCommittee: true, blocked: null },
+        ]);
+        expect((await search(s, 'olu outside')).people).toEqual([]);
+        expect((await search(s, other.email.slice(0, -1))).people).toEqual([]);
+        expect((await search(s, other.email)).people).toMatchObject([
+          { name: 'Olu Outside', onCommittee: false, blocked: null },
+        ]);
+        expect((await search(s, s.author.email)).people).toMatchObject([
+          { blocked: 'is an author of this paper' },
+        ]);
+        expect((await search(s, '%')).people).toEqual([]);
+        await as(s.reviewer.token)
+          .get(`/submissions/${s.submissionId}/reviewer-search?q=a`)
+          .expect((r) => expect([403, 404]).toContain(r.status));
       });
     });
 

@@ -1,5 +1,6 @@
 import { MembersRepository } from '../conferences/members.repository.js';
 import { Module } from '@nestjs/common';
+import { AuthRepository } from '../auth/auth.repository.js';
 import { AiModule } from '../ai/ai.module.js';
 import { SubmissionsModule } from '../submissions/submissions.module.js';
 import { ChairOverviewController } from './chair-overview.controller.js';
@@ -54,6 +55,7 @@ import { ReviewsService } from './reviews.service.js';
     ChairOverviewService,
     ChairPapersService,
     MembersRepository,
+    AuthRepository,
   ],
   exports: [ReviewsRepository, ReviewRemindersService, ReviewNoticesService],
 })

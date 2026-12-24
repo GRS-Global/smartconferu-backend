@@ -20,6 +20,7 @@ import {
   ApiQuery,
   ApiTags,
 } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import type { AuthUser } from '../../core/auth/auth-user.js';
 import { CurrentUser } from '../../core/auth/auth.decorators.js';
 import { Client, type ClientInfo } from '../../core/http/client-info.js';
@@ -44,7 +45,10 @@ import {
   PaperReviewsResponse,
   RespondToAssignmentDto,
   ReviewFieldsDto,
+  ReviewForPersonDto,
   ReviewOnBehalfDto,
+  ReviewerSearchQuery,
+  ReviewerSearchResponse,
   ReviewResponse,
   SaveReviewDto,
   SaveReviewResponse,
@@ -131,6 +135,37 @@ export class PaperReviewsController {
     @Client() client: ClientInfo,
   ): Promise<AssignmentResponse> {
     return this.reviews.chairReview(user, submissionId, dto, client);
+  }
+
+  @Get('reviewer-search')
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  @ApiOperation({
+    summary:
+      'People a chair can add a review for: the reviewers of the conferences they chair, by name or email, and any account by its full email address',
+  })
+  @ApiOkResponse({ type: ReviewerSearchResponse })
+  searchReviewers(
+    @CurrentUser() user: AuthUser,
+    @Id('submissionId') submissionId: string,
+    @Query() query: ReviewerSearchQuery,
+  ): Promise<ReviewerSearchResponse> {
+    return this.reviews.searchReviewers(user, submissionId, query.q ?? '');
+  }
+
+  @Post('reviews-on-behalf')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Add a review for someone by email (chairs): they join the paper as a reviewer, get an account when they have none, and are told. The review is saved as theirs.',
+  })
+  @ApiOkResponse({ type: AssignmentResponse })
+  reviewForPerson(
+    @CurrentUser() user: AuthUser,
+    @Id('submissionId') submissionId: string,
+    @Body() dto: ReviewForPersonDto,
+    @Client() client: ClientInfo,
+  ): Promise<AssignmentResponse> {
+    return this.reviews.reviewForPerson(user, submissionId, dto, client);
   }
 
   @Post('decision/notify')

@@ -5,7 +5,9 @@ import {
   desc,
   eq,
   inArray,
+  ilike,
   isNotNull,
+  isNull,
   ne,
   notInArray,
   or,
@@ -614,6 +616,100 @@ export class ReviewsRepository {
     return new Map(
       rows.map((r) => [r.id, { email: r.email, affiliation: r.affiliation }]),
     );
+  }
+
+  /**
+   * Reviewers of the conferences this person chairs (and of `conferenceId`), whose name or address
+   * contains every word; without words, only the conference's own. One row per committee they are on.
+   */
+  async searchReviewers(
+    executor: Executor,
+    chairId: string,
+    conferenceId: string,
+    words: readonly string[],
+  ) {
+    const mine = executor
+      .select({ id: conferenceMembers.conferenceId })
+      .from(conferenceMembers)
+      .where(
+        and(
+          eq(conferenceMembers.userId, chairId),
+          eq(conferenceMembers.role, 'chair'),
+          eq(conferenceMembers.status, 'active'),
+        ),
+      );
+    const haystack = sql`concat_ws(' ', ${profiles.firstName}, ${profiles.lastName}, ${conferenceMembers.displayName}, coalesce(${users.email}, ${conferenceMembers.invitedEmail}))`;
+    const own = sql<boolean>`${conferenceMembers.conferenceId} = ${conferenceId}`;
+    return executor
+      .select({
+        userId: conferenceMembers.userId,
+        email: sql<string>`coalesce(${users.email}, ${conferenceMembers.invitedEmail})`,
+        firstName: profiles.firstName,
+        lastName: profiles.lastName,
+        displayName: conferenceMembers.displayName,
+        affiliation: profiles.affiliation,
+        own,
+      })
+      .from(conferenceMembers)
+      .leftJoin(users, eq(users.id, conferenceMembers.userId))
+      .leftJoin(profiles, eq(profiles.id, conferenceMembers.userId))
+      .where(
+        and(
+          eq(conferenceMembers.role, 'reviewer'),
+          inArray(conferenceMembers.status, ['active', 'invited']),
+          or(isNull(users.id), eq(users.status, 'active')),
+          words.length === 0
+            ? eq(conferenceMembers.conferenceId, conferenceId)
+            : or(
+                eq(conferenceMembers.conferenceId, conferenceId),
+                inArray(conferenceMembers.conferenceId, mine),
+              ),
+          ...words.map((w) =>
+            ilike(haystack, `%${w.replace(/[\\%_]/g, '\\$&')}%`),
+          ),
+        ),
+      )
+      .orderBy(
+        desc(own),
+        asc(
+          sql`lower(coalesce(nullif(concat_ws(' ', ${profiles.firstName}, ${profiles.lastName}), ''), ${conferenceMembers.displayName}, ${conferenceMembers.invitedEmail}))`,
+        ),
+      )
+      .limit(100);
+  }
+
+  /** The account of exactly this address, with its name. */
+  async accountByEmail(executor: Executor, email: string) {
+    const [row] = await executor
+      .select({
+        userId: users.id,
+        email: users.email,
+        status: users.status,
+        adminOnly: users.adminOnly,
+        firstName: profiles.firstName,
+        lastName: profiles.lastName,
+        affiliation: profiles.affiliation,
+      })
+      .from(users)
+      .leftJoin(profiles, eq(profiles.id, users.id))
+      .where(sql`lower(${users.email}) = ${email}`);
+    return row;
+  }
+
+  /** The paper no longer waits for this invited reviewer. */
+  async deletePendingOf(
+    tx: Tx,
+    submissionId: string,
+    memberId: string,
+  ): Promise<void> {
+    await tx
+      .delete(pendingReviewAssignments)
+      .where(
+        and(
+          eq(pendingReviewAssignments.submissionId, submissionId),
+          eq(pendingReviewAssignments.memberId, memberId),
+        ),
+      );
   }
 
   /** Sign-in addresses of some accounts. */

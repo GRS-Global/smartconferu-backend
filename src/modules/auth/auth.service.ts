@@ -130,6 +130,36 @@ export class AuthService {
     // Hashed up front so both branches take the same time.
     const passwordHash = await this.passwords.hash(dto.password);
     const existing = await this.accounts.findByEmail(email);
+    // An account a chair made for a reviewer (no password, address never confirmed) is claimed here:
+    // the person gets the "set your password" link, and the reviews added for them stay on the same account.
+    if (
+      existing?.email &&
+      existing.status === 'active' &&
+      !existing.passwordHash &&
+      !existing.emailVerifiedAt
+    ) {
+      await this.accounts.fillEmptyProfile(existing.id, {
+        designation: dto.designation,
+        affiliation: dto.affiliation,
+        country: dto.country,
+        details: dto.details === undefined ? undefined : links.details,
+      });
+      const link = await this.oneTimeTokens.issueLink(
+        'reset_password',
+        existing.email,
+        existing.id,
+        emails.RESET_PASSWORD_TTL_MINUTES,
+      );
+      await this.email.sendQuietly(
+        emails.resetPassword(existing.email, this.link('reset-password', link)),
+      );
+      await this.audit.record({
+        action: 'auth.register_claim_chair_account',
+        actorId: existing.id,
+        client,
+      });
+      return;
+    }
     if (existing) {
       await this.email.sendQuietly(
         emails.accountAlreadyExists(

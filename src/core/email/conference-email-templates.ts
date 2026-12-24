@@ -245,6 +245,13 @@ export const CONFERENCE_TEMPLATES: Record<string, DefaultTemplate> = {
     PAPER_BLOCK,
     '{{submission_link}}',
   ),
+  reviewAddedNewAccount: mail(
+    'Your review of "{{paper_title}}" was added for {{conference_acronym}}',
+    'The chair of {{conference_name}} added your review of the paper below on your behalf, so you don’t need to send it.',
+    PAPER_BLOCK,
+    'An account was made for you with this email address ({{account_email}}). To use it, open the login page, choose <b>Forgot password?</b> and enter this address to set your password: {{login_link}}',
+    'You can then check the review, and correct it until the paper has a decision: {{submission_link}}',
+  ),
   reviewDueSoon: mail(
     '{{days_left}} left to review — {{conference_acronym}}',
     'A friendly reminder: you have <b>{{days_left}}</b> left to submit your review (due <b>{{review_deadline}}</b>). Still pending:',

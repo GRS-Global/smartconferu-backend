@@ -357,6 +357,20 @@ export class ReviewEmailsService {
     };
   }
 
+  /** The same for someone who had no account: one was made for them, and they set its password. */
+  addedForNewAccount(ctx: PaperContext, reviewer: Person): TemplateEmail {
+    const email = this.editedByChair(ctx, reviewer);
+    return {
+      ...email,
+      template: 'reviewAddedNewAccount',
+      values: {
+        ...email.values,
+        account_email: reviewer.email,
+        login_link: this.recipients.link('/login'),
+      },
+    };
+  }
+
   /** The chair changed a review the reviewer had sent. */
   editedByChair(ctx: PaperContext, reviewer: Person): TemplateEmail {
     return {

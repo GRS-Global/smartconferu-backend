@@ -51,12 +51,18 @@ import type {
   PaperReviewsResponse,
   RespondToAssignmentDto,
   ReviewFieldsDto,
+  ReviewForPersonDto,
   ReviewOnBehalfDto,
+  ReviewerSearchPerson,
+  ReviewerSearchResponse,
   ReviewBoardResponse,
   ReviewResponse,
   SaveReviewDto,
   SaveReviewResponse,
 } from './dto/review.dto.js';
+import { normalizeEmail } from '../../core/auth/secrets.js';
+import { AuthRepository } from '../auth/auth.repository.js';
+import { MembersRepository } from '../conferences/members.repository.js';
 import { ReviewEmailsService } from './review-emails.service.js';
 import {
   entryOf,
@@ -107,6 +113,21 @@ const DEFAULT_REQUIRED_ANSWERS = [
 const endOfDay = (date: string | null | undefined) =>
   date ? new Date(`${date}T23:59:59Z`) : null;
 
+/** Why `adding` more reviewers don't fit on a paper that has `have`, or null when they do. */
+function overTarget(
+  have: number,
+  adding: number,
+  target: number,
+): string | null {
+  if (adding <= 0 || have + adding <= target) {
+    return null;
+  }
+  const plural = (n: number) => `${n} reviewer${n === 1 ? '' : 's'}`;
+  return have >= target
+    ? `This paper already has ${plural(have)}, the number set in Review settings (Number of reviewers per paper). Take one off first, or raise the number in Review settings.`
+    : `This paper has ${plural(have)} and Review settings allows ${target}, so only ${plural(target - have)} more can be assigned.`;
+}
+
 const memberLabel = (m: MemberRow) =>
   m.displayName?.trim() || m.invitedEmail || 'This person';
 
@@ -134,6 +155,8 @@ export class ReviewsService {
     private readonly audit: AuditService,
     private readonly rag: PaperRagService,
     private readonly rounds: ReviewRoundsRepository,
+    private readonly members: MembersRepository,
+    private readonly accounts: AuthRepository,
   ) {}
 
   // Reading -----------------------------------------------------------------------------------
@@ -691,26 +714,19 @@ export class ReviewsService {
             `${memberLabel(member)} isn't an active or invited reviewer of this conference.`,
           );
         }
-        if (member.userId && authors.has(member.userId)) {
-          throw AppException.businessRule(
-            `${memberLabel(member)} is an author of this paper, so they can't review it.`,
-          );
-        }
-        // Same institution as an author (by the institutions they gave; by email domain only when one gave none): the web app blocks it too.
         const account = member.userId ? accounts.get(member.userId) : undefined;
-        const clash = rules.institutionConflict(
+        const conflict = this.conflictOf(
           {
+            userId: member.userId,
             email: account?.email ?? member.invitedEmail,
             affiliation: account?.affiliation ?? null,
           },
+          authors,
           authorPeople,
         );
-        if (clash) {
-          const who = clash.author.name || clash.author.email || 'an author';
+        if (conflict) {
           throw AppException.businessRule(
-            clash.by === 'institution'
-              ? `${memberLabel(member)} is from the same institution as an author of this paper (${who}, ${clash.author.affiliation}), so they can't review it.`
-              : `${memberLabel(member)} has the same email domain as an author of this paper (${who}, ${clash.author.email}), so they can't review it.`,
+            `${memberLabel(member)} ${conflict}, so they can't review it.`,
           );
         }
         (kind === 'assign' && member.userId ? now : later).push(member);
@@ -721,20 +737,13 @@ export class ReviewsService {
         tx,
         submission.conferenceId,
       );
-      const target = reviewersPerPaperOf(settings);
       const slots = await this.reviews.reviewerSlots(tx, submissionId);
-      const adding =
+      this.refuseOverTarget(
+        slots.reviewerIds.size + slots.memberIds.size,
         now.filter((m) => !slots.reviewerIds.has(m.userId!)).length +
-        later.filter((m) => !slots.memberIds.has(m.id)).length;
-      const have = slots.reviewerIds.size + slots.memberIds.size;
-      if (adding > 0 && have + adding > target) {
-        const plural = (n: number) => `${n} reviewer${n === 1 ? '' : 's'}`;
-        throw AppException.businessRule(
-          have >= target
-            ? `This paper already has ${plural(have)}, the number set in Review settings (Number of reviewers per paper). Take one off first, or raise the number in Review settings.`
-            : `This paper has ${plural(have)} and Review settings allows ${target}, so only ${plural(target - have)} more can be assigned.`,
-        );
-      }
+          later.filter((m) => !slots.memberIds.has(m.id)).length,
+        reviewersPerPaperOf(settings),
+      );
 
       // "Maximum papers per reviewer" (Review settings): nobody is given more than that.
       const maxLoad = reviewLimitsOf(
@@ -1812,119 +1821,476 @@ export class ReviewsService {
   async reviewOnBehalf(
     user: AuthUser,
     assignmentId: string,
+    dto: ReviewOnBehalfDto,
+    client: ClientInfo,
+  ): Promise<AssignmentResponse> {
+    return this.database.transaction((tx) =>
+      this.addOnBehalf(tx, user, assignmentId, dto, client, false),
+    );
+  }
+
+  private async addOnBehalf(
+    tx: Tx,
+    user: AuthUser,
+    assignmentId: string,
     { replaceDraft, ...dto }: ReviewOnBehalfDto,
+    client: ClientInfo,
+    /** Their account was made a moment ago: the email says how to use it. */
+    newAccount: boolean,
+  ): Promise<AssignmentResponse> {
+    const assignment = await this.reviews.assignmentForUpdate(tx, assignmentId);
+    if (!assignment) {
+      throw AppException.notFound('The review assignment');
+    }
+    const { access, submission } = await this.lockPaper(
+      tx,
+      user,
+      assignment.submissionId,
+      'manage',
+      'The review assignment',
+    );
+    if (assignment.reviewerId === user.id) {
+      throw AppException.businessRule(
+        'This is your own review. Use "Add review" to write it.',
+      );
+    }
+    if (!rules.canReviewAsChair(access)) {
+      throw AppException.businessRule("This paper isn't open for review.");
+    }
+    const existing = await this.reviews.reviewForAssignment(tx, assignment.id);
+    if (existing?.status === 'submitted') {
+      throw AppException.conflict(
+        'This reviewer has already sent their review. Open it to see or edit it.',
+      );
+    }
+    if (assignment.status === 'declined' || assignment.status === 'removed') {
+      throw AppException.businessRule(
+        'This reviewer is no longer on the paper.',
+      );
+    }
+    if (existing && !replaceDraft) {
+      throw new AppException(
+        HttpStatus.CONFLICT,
+        ErrorCode.REVIEW_DRAFT_EXISTS,
+        'This reviewer has already started a draft. Adding the review replaces it.',
+      );
+    }
+    await this.requireRequiredAnswers(
+      tx,
+      access.conference.conferenceId,
+      dto.answers ?? {},
+      true,
+    );
+    const now = new Date();
+    const values = {
+      ...reviewValues(dto),
+      status: 'submitted' as const,
+      submittedAt: now,
+      enteredBy: user.id,
+    };
+    const review = existing
+      ? await this.reviews.updateReview(tx, existing.id, values)
+      : await this.reviews.insertReview(tx, {
+          ...values,
+          assignmentId: assignment.id,
+          submissionId: submission.id,
+          reviewerId: assignment.reviewerId,
+        });
+    await this.reviews.updateAssignment(tx, assignment.id, {
+      status: 'submitted',
+      respondedAt: assignment.respondedAt ?? now,
+    });
+    const ctx = await this.context(
+      tx,
+      user,
+      submission.conferenceId,
+      submission.id,
+    );
+    await this.notifications.notify(tx, [assignment.reviewerId], {
+      kind: 'review_edited',
+      title: `The chair added your review of ${paperId(ctx.conference.acronym, submission.paperNo)}`,
+      body: 'It was added on your behalf. Open it to check that it is right.',
+      conferenceId: submission.conferenceId,
+      submissionId: submission.id,
+      link: `/reviews/${assignment.id}`,
+    });
+    const reviewer = (
+      await this.recipients.people(tx, [assignment.reviewerId])
+    ).get(assignment.reviewerId);
+    if (reviewer) {
+      await this.emails.enqueue(
+        tx,
+        'review_added_by_chair',
+        newAccount
+          ? this.reviewEmails.addedForNewAccount(ctx, reviewer)
+          : this.reviewEmails.addedByChair(ctx, reviewer),
+        { sentBy: user.id },
+      );
+    }
+    await this.record(
+      tx,
+      user,
+      client,
+      'review.added_on_behalf',
+      'review',
+      review.id,
+      {
+        submissionId: submission.id,
+        reviewerId: assignment.reviewerId,
+        reviewerName: reviewer?.name ?? null,
+        replacedDraft: Boolean(existing),
+      },
+    );
+    return this.reloadAssignment(tx, user, assignment.id, null);
+  }
+
+  /**
+   * Who a chair can add a review for: the reviewers of the conferences they chair, by name or
+   * address, and any other account only by its full address (accounts can't be browsed).
+   */
+  async searchReviewers(
+    user: AuthUser,
+    submissionId: string,
+    query: string,
+  ): Promise<ReviewerSearchResponse> {
+    const db = this.database.db;
+    const access = await this.access.requireSubmission(user, submissionId, db);
+    if (!rules.canManageReviews(access)) {
+      throw AppException.forbidden(
+        'Only a chair of this conference can manage its reviews.',
+      );
+    }
+    const q = query.trim().toLowerCase();
+    const words = q.split(/\s+/).filter(Boolean).slice(0, 6);
+    const [
+      rows,
+      exact,
+      authors,
+      authorPeople,
+      authorEmails,
+      given,
+      pending,
+      slots,
+      settings,
+    ] = await Promise.all([
+      this.reviews.searchReviewers(
+        db,
+        user.id,
+        access.conference.conferenceId,
+        words,
+      ),
+      q.includes('@') ? this.reviews.accountByEmail(db, q) : undefined,
+      this.reviews.authorAccounts(db, submissionId),
+      this.reviews.authorPeople(db, submissionId),
+      this.reviews.authorEmails(db, submissionId),
+      this.reviews.assignmentsOf(db, { submissionId }),
+      this.reviews.pendingOf(db, submissionId),
+      this.reviews.reviewerSlots(db, submissionId),
+      this.submissions.conferenceSettings(db, access.conference.conferenceId),
+    ]);
+    const full = overTarget(
+      slots.reviewerIds.size + slots.memberIds.size,
+      1,
+      reviewersPerPaperOf(settings),
+    );
+    const waiting = new Set(
+      pending.map((p) => toPending(p).email?.toLowerCase()),
+    );
+    const found = [
+      ...(exact && exact.status === 'active' && !exact.adminOnly
+        ? [{ ...exact, email: exact.email!, displayName: null, own: false }]
+        : []),
+      ...rows,
+    ];
+    const listed = new Set(authorEmails.map((e) => e.trim().toLowerCase()));
+    const committee = new Set(
+      rows.filter((r) => r.own).map((r) => r.email.toLowerCase()),
+    );
+    const people = new Map<string, ReviewerSearchPerson>();
+    for (const p of found) {
+      const key = p.email.toLowerCase();
+      if (people.has(key) || p.userId === user.id) {
+        continue;
+      }
+      const sent = given.some(
+        (b) =>
+          b.assignment.reviewerId === p.userId &&
+          b.assignment.status === 'submitted',
+      );
+      const conflict = listed.has(key)
+        ? 'is an author of this paper'
+        : this.conflictOf(p, authors, authorPeople);
+      const name = [p.firstName, p.lastName].filter(Boolean).join(' ').trim();
+      const shown = name || p.displayName?.trim() || '';
+      const parts = shown.split(/\s+/);
+      people.set(key, {
+        name: shown || p.email,
+        firstName: name
+          ? (p.firstName ?? '')
+          : parts.slice(0, -1).join(' ') || shown,
+        lastName: name
+          ? (p.lastName ?? '')
+          : parts.length > 1
+            ? parts.at(-1)!
+            : '',
+        email: p.email,
+        affiliation: p.affiliation,
+        onCommittee: committee.has(key),
+        blocked: sent
+          ? 'has already reviewed this paper'
+          : (conflict ??
+            (full && !waiting.has(key) && !slots.reviewerIds.has(p.userId ?? '')
+              ? "can't be added: the paper has all its reviewers"
+              : null)),
+      });
+    }
+    return { people: [...people.values()].slice(0, 20), full };
+  }
+
+  /**
+   * A chair adds the review of someone by email, all or nothing: an account is made when the address
+   * has none, they are put on the committee as invited (joining it stays their choice), given this
+   * paper, and the review is saved as theirs. The limits and conflict rules of assigning apply.
+   */
+  async reviewForPerson(
+    user: AuthUser,
+    submissionId: string,
+    { email: typed, firstName, lastName, ...review }: ReviewForPersonDto,
     client: ClientInfo,
   ): Promise<AssignmentResponse> {
     return this.database.transaction(async (tx) => {
-      const assignment = await this.reviews.assignmentForUpdate(
-        tx,
-        assignmentId,
-      );
-      if (!assignment) {
-        throw AppException.notFound('The review assignment');
-      }
       const { access, submission } = await this.lockPaper(
         tx,
         user,
-        assignment.submissionId,
+        submissionId,
         'manage',
-        'The review assignment',
       );
-      if (assignment.reviewerId === user.id) {
-        throw AppException.businessRule(
-          'This is your own review. Use "Add review" to write it.',
-        );
-      }
       if (!rules.canReviewAsChair(access)) {
         throw AppException.businessRule("This paper isn't open for review.");
       }
-      const existing = await this.reviews.reviewForAssignment(
-        tx,
-        assignment.id,
-      );
-      if (existing?.status === 'submitted') {
-        throw AppException.conflict(
-          'This reviewer has already sent their review. Open it to see or edit it.',
-        );
-      }
-      if (assignment.status === 'declined' || assignment.status === 'removed') {
+      const conferenceId = submission.conferenceId;
+      const email = normalizeEmail(typed);
+      const account = await this.reviews.accountByEmail(tx, email);
+      if (account?.userId === user.id) {
         throw AppException.businessRule(
-          'This reviewer is no longer on the paper.',
+          'This is your own address. Choose "Me" to add your own review.',
         );
       }
-      if (existing && !replaceDraft) {
-        throw new AppException(
-          HttpStatus.CONFLICT,
-          ErrorCode.REVIEW_DRAFT_EXISTS,
-          'This reviewer has already started a draft. Adding the review replaces it.',
+      if (account && (account.status !== 'active' || account.adminOnly)) {
+        throw AppException.businessRule(
+          "This person's account can't be used for reviews.",
         );
       }
-      await this.requireRequiredAnswers(
-        tx,
-        access.conference.conferenceId,
-        dto.answers ?? {},
-        true,
+      const who =
+        [account?.firstName, account?.lastName]
+          .filter(Boolean)
+          .join(' ')
+          .trim() || email;
+      const listed = (await this.reviews.authorEmails(tx, submissionId)).some(
+        (e) => e.trim().toLowerCase() === email,
       );
-      const now = new Date();
-      const values = {
-        ...reviewValues(dto),
-        status: 'submitted' as const,
-        submittedAt: now,
-        enteredBy: user.id,
-      };
-      const review = existing
-        ? await this.reviews.updateReview(tx, existing.id, values)
-        : await this.reviews.insertReview(tx, {
-            ...values,
-            assignmentId: assignment.id,
-            submissionId: submission.id,
-            reviewerId: assignment.reviewerId,
-          });
-      await this.reviews.updateAssignment(tx, assignment.id, {
-        status: 'submitted',
-        respondedAt: assignment.respondedAt ?? now,
-      });
-      const ctx = await this.context(
+      const conflict = listed
+        ? 'is an author of this paper'
+        : this.conflictOf(
+            {
+              userId: account?.userId ?? null,
+              email,
+              affiliation: account?.affiliation ?? null,
+            },
+            await this.reviews.authorAccounts(tx, submissionId),
+            await this.reviews.authorPeople(tx, submissionId),
+          );
+      if (conflict) {
+        throw AppException.businessRule(
+          `${who} ${conflict}, so they can't review it.`,
+        );
+      }
+
+      const member = await this.members.findExisting(
         tx,
-        user,
-        submission.conferenceId,
-        submission.id,
+        conferenceId,
+        'reviewer',
+        account?.userId ?? null,
+        email,
       );
-      await this.notifications.notify(tx, [assignment.reviewerId], {
-        kind: 'review_edited',
-        title: `The chair added your review of ${paperId(ctx.conference.acronym, submission.paperNo)}`,
-        body: 'It was added on your behalf. Open it to check that it is right.',
-        conferenceId: submission.conferenceId,
-        submissionId: submission.id,
-        link: `/reviews/${assignment.id}`,
-      });
-      const reviewer = (
-        await this.recipients.people(tx, [assignment.reviewerId])
-      ).get(assignment.reviewerId);
-      if (reviewer) {
-        await this.emails.enqueue(
+      if (member?.status === 'declined') {
+        throw AppException.businessRule(
+          `${who} declined to be a reviewer of this conference. Invite them again on the Reviewers page first.`,
+        );
+      }
+      const [held] = account
+        ? await this.reviews.existingAssignments(tx, submissionId, [
+            account.userId,
+          ])
+        : [];
+      const open =
+        held && held.status !== 'declined' && held.status !== 'removed';
+      if (!open) {
+        const settings = await this.submissions.conferenceSettings(
           tx,
-          'review_added_by_chair',
-          this.reviewEmails.addedByChair(ctx, reviewer),
-          { sentBy: user.id },
+          conferenceId,
+        );
+        const slots = await this.reviews.reviewerSlots(tx, submissionId);
+        this.refuseOverTarget(
+          slots.reviewerIds.size + slots.memberIds.size,
+          member && slots.memberIds.has(member.id) ? 0 : 1,
+          reviewersPerPaperOf(settings),
+        );
+        const maxLoad = reviewLimitsOf(settings).maxPapersPerReviewer;
+        if (maxLoad !== null && account) {
+          const load = await this.reviews.paperLoad(tx, conferenceId, [
+            account.userId,
+          ]);
+          if ((load.get(account.userId) ?? 0) >= maxLoad) {
+            throw AppException.businessRule(
+              `${who} already has ${maxLoad} paper${maxLoad === 1 ? '' : 's'}, the most a reviewer can be given in this conference (Review settings).`,
+            );
+          }
+        }
+      }
+
+      let userId = account?.userId;
+      if (!userId) {
+        // No password: they set one with "Forgot password?", which also proves the address is theirs.
+        const made = await this.accounts.create(
+          {
+            email,
+            passwordHash: null,
+            emailVerified: false,
+            firstName,
+            lastName: lastName ?? '',
+          },
+          tx,
+        );
+        userId = made.id;
+        await this.record(
+          tx,
+          user,
+          client,
+          'user.created_by_chair',
+          'user',
+          userId,
+          { conferenceId, submissionId },
         );
       }
-      await this.record(
+      if (!member || member.status === 'removed') {
+        const values = {
+          userId,
+          status: 'invited' as const,
+          invitedBy: user.id,
+          invitedAt: new Date(),
+          respondedAt: null,
+          declineReason: null,
+        };
+        const joined = member
+          ? await this.members.update(tx, member.id, values)
+          : await this.members.insert(tx, {
+              ...values,
+              conferenceId,
+              invitedEmail: email,
+              role: 'reviewer',
+            });
+        await this.notifications.notify(tx, [userId], {
+          kind: 'member_invited',
+          title: 'You are invited as reviewer',
+          body: await this.members.conferenceLabel(tx, conferenceId),
+          conferenceId,
+        });
+        await this.record(
+          tx,
+          user,
+          client,
+          'member.invited',
+          'conference_member',
+          joined.id,
+          { conferenceId, role: 'reviewer' },
+        );
+      } else {
+        if (!member.userId) {
+          await this.members.update(tx, member.id, { userId });
+        }
+        await this.reviews.deletePendingOf(tx, submissionId, member.id);
+      }
+
+      let assignment = held;
+      if (!open) {
+        const values = {
+          status: 'accepted' as const,
+          assignedBy: user.id,
+          respondedAt: new Date(),
+        };
+        assignment = held
+          ? await this.reviews.updateAssignment(tx, held.id, {
+              ...values,
+              assignedAt: new Date(),
+              declineReason: null,
+            })
+          : await this.reviews.insertAssignment(tx, {
+              ...values,
+              submissionId,
+              reviewerId: userId,
+            });
+        // The first reviewer on the paper: round 1 reviews the version that exists now.
+        if (submission.reviewRoundVersion === null) {
+          const version = await this.submissions.paperVersionCount(
+            tx,
+            submissionId,
+          );
+          await this.submissions.update(tx, submissionId, {
+            reviewRoundVersion: version || null,
+          });
+        }
+        await this.record(
+          tx,
+          user,
+          client,
+          'review.assigned',
+          'submission',
+          submissionId,
+          { assigned: [userId], waiting: [] },
+        );
+      }
+      return this.addOnBehalf(
         tx,
         user,
+        assignment!.id,
+        review,
         client,
-        'review.added_on_behalf',
-        'review',
-        review.id,
-        {
-          submissionId: submission.id,
-          reviewerId: assignment.reviewerId,
-          reviewerName: reviewer?.name ?? null,
-          replacedDraft: Boolean(existing),
-        },
+        !account,
       );
-      return this.reloadAssignment(tx, user, assignment.id, null);
     });
+  }
+
+  /** Why this person can't review the paper ("is an author of this paper"), or null. */
+  private conflictOf(
+    person: {
+      userId: string | null;
+      email: string | null;
+      affiliation: string | null;
+    },
+    authors: ReadonlySet<string>,
+    authorPeople: Awaited<ReturnType<ReviewsRepository['authorPeople']>>,
+  ): string | null {
+    if (person.userId && authors.has(person.userId)) {
+      return 'is an author of this paper';
+    }
+    // Same institution as an author (by the institutions they gave; by email domain only when one gave none): the web app blocks it too.
+    const clash = rules.institutionConflict(person, authorPeople);
+    if (!clash) {
+      return null;
+    }
+    const who = clash.author.name || clash.author.email || 'an author';
+    return clash.by === 'institution'
+      ? `is from the same institution as an author of this paper (${who}, ${clash.author.affiliation})`
+      : `has the same email domain as an author of this paper (${who}, ${clash.author.email})`;
+  }
+
+  /** "Number of reviewers per paper" (Review settings): a paper is never given more reviewers than that. */
+  private refuseOverTarget(have: number, adding: number, target: number): void {
+    const reason = overTarget(have, adding, target);
+    if (reason) {
+      throw AppException.businessRule(reason);
+    }
   }
 
   /** Shows a review to the authors (anonymised), or hides it again. */
