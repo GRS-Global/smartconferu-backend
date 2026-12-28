@@ -699,7 +699,8 @@ export class SubmissionsRepository {
           )`,
         })
         .from(submissions)
-        .where(inConference),
+        // A draft is not a paper yet: it is no part of any chair list or figure.
+        .where(and(inConference, ne(submissions.status, 'draft'))),
       executor
         .select({
           submissionId: submissionAuthors.submissionId,

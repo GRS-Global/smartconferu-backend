@@ -276,11 +276,11 @@ const short = (e: PeerEntry, target: number) =>
   e.canAssign && e.reviewers < target;
 const declinedShort = (e: PeerEntry, target: number) =>
   short(e, target) && e.declined > 0;
-const needsReviewers = (e: PeerEntry, t: number) =>
+export const needsReviewers = (e: PeerEntry, t: number) =>
   !e.decided && !inScreening(e) && short(e, t);
-const isReady = (e: PeerEntry) =>
+export const isReady = (e: PeerEntry) =>
   !e.decided && !inScreening(e) && e.stage === 'ready';
-const inReview = (e: PeerEntry, t: number) =>
+export const inReview = (e: PeerEntry, t: number) =>
   !e.decided && !inScreening(e) && !short(e, t) && !isReady(e);
 
 export function inBucket(e: PeerEntry, key: string, target: number): boolean {
@@ -413,7 +413,8 @@ export function peerOrdered(
   sort: 'id' | 'avg' | 'due' | undefined,
   dir: 'asc' | 'desc',
 ): PeerEntry[] {
-  const out = [...list].sort((a, b) => a.row.paperNo - b.row.paperNo);
+  // Newest paper (highest number) first unless a column sorts.
+  const out = [...list].sort((a, b) => b.row.paperNo - a.row.paperNo);
   if (!sort) return out;
   const sign = dir === 'desc' ? -1 : 1;
   const val = (e: PeerEntry): string | number | null =>

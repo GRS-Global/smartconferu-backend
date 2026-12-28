@@ -62,6 +62,11 @@ export class DashboardChairFiguresResponse {
   accepted: number;
   @ApiProperty({ description: 'Rejected, not withdrawn.' }) rejected: number;
   @ApiProperty() withdrawn: number;
+  @ApiProperty({
+    description:
+      'With a decision of any kind (accept, reject, revise ...), not withdrawn.',
+  })
+  decided: number;
   @ApiProperty({ description: 'Registered, not withdrawn.' })
   registered: number;
 }
