@@ -182,7 +182,7 @@ export function initialPasses(
   return true;
 }
 
-/** Papers still to clear first, cleared ones last; by paper number within each (or by number alone when the ID column sorts). */
+/** Papers still to clear first, cleared ones last; newest paper first within each (or by number alone when the ID column sorts). */
 export function initialOrdered(
   entries: InitialEntry[],
   idDir: 'asc' | 'desc' | undefined,
@@ -190,7 +190,7 @@ export function initialOrdered(
   return [...entries].sort((a, b) => {
     if (idDir)
       return (idDir === 'desc' ? -1 : 1) * (a.row.paperNo - b.row.paperNo);
-    return Number(a.clear) - Number(b.clear) || a.row.paperNo - b.row.paperNo;
+    return Number(a.clear) - Number(b.clear) || b.row.paperNo - a.row.paperNo;
   });
 }
 

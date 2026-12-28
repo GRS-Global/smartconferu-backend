@@ -185,7 +185,7 @@ export function plagOrdered(
   return [...entries].sort((a, b) => {
     if (idDir)
       return (idDir === 'desc' ? -1 : 1) * (a.row.paperNo - b.row.paperNo);
-    return Number(a.clear) - Number(b.clear) || a.row.paperNo - b.row.paperNo;
+    return Number(a.clear) - Number(b.clear) || b.row.paperNo - a.row.paperNo;
   });
 }
 

@@ -254,6 +254,8 @@ export class UsersRepository {
         accepted: sql<number>`(count(*) filter (where ${open} and ${submissions.outcome} in ('accept', 'registered')))::int`,
         rejected: sql<number>`(count(*) filter (where ${open} and ${submissions.outcome} = 'reject'))::int`,
         withdrawn: sql<number>`(count(*) filter (where ${submissions.status} = 'withdrawn'))::int`,
+        // A decision of any kind (accept, reject, revise ...): what the Peer Review page calls Decided.
+        decided: sql<number>`(count(*) filter (where ${open} and ${submissions.outcome} not in ('upload_pending', 'no_decision', 'plagiarism_clear')))::int`,
         registered: sql<number>`(count(*) filter (where ${open} and ${submissions.outcome} = 'registered'))::int`,
       })
       .from(submissions)

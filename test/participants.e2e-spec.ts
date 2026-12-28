@@ -571,15 +571,15 @@ describe('Registration links, receipts, participants and import', () => {
       expect(all.body.total).toBe(2);
       expect(
         all.body.papers.map((p: { paperId: string }) => p.paperId),
-      ).toEqual(['ICX-1', 'ICX-2']);
-      expect(all.body.papers[0].authors).toHaveLength(2);
-      expect(all.body.papers[0].authors[0]).toMatchObject({
+      ).toEqual(['ICX-2', 'ICX-1']);
+      expect(all.body.papers[1].authors).toHaveLength(2);
+      expect(all.body.papers[1].authors[0]).toMatchObject({
         name: 'Ada Author',
         corresponding: true,
         record: { payment: 'paid', receiptNo: 1 },
         match: true,
       });
-      expect(all.body.papers[0].authors[1].record).toBeNull();
+      expect(all.body.papers[1].authors[1].record).toBeNull();
       expect(all.body.facets).toMatchObject({
         authors: 4,
         registered: 1,
@@ -595,7 +595,7 @@ describe('Registration links, receipts, participants and import', () => {
       expect(page2.body.total).toBe(2);
       expect(
         page2.body.papers.map((p: { paperId: string }) => p.paperId),
-      ).toEqual(['ICX-2']);
+      ).toEqual(['ICX-1']);
 
       // Payment filter: a missing record counts as Not paid; the whole paper still comes with its authors.
       const paid = await rows('?payment=paid').expect(200);

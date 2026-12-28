@@ -289,6 +289,7 @@ describe('Frontend connection helpers', () => {
           accepted: 0,
           rejected: 0,
           withdrawn: 0,
+          decided: 0,
           registered: 0,
         },
       ]);

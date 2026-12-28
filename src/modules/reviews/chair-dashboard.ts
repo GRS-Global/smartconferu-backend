@@ -4,7 +4,12 @@ import {
   type Entry,
   type QuickKey,
 } from './chair-paper-index.js';
-import type { PeerEntry } from './chair-peer-review.js';
+import {
+  inReview,
+  isReady,
+  needsReviewers,
+  type PeerEntry,
+} from './chair-peer-review.js';
 
 /**
  * The chair's Dashboard in short: every figure and list the page draws, worked out here so the browser never
@@ -23,7 +28,11 @@ export interface ChairDashboard {
   /** Papers per stage card (the keys of `QUICK_KEYS`). */
   stageCounts: Record<string, number>;
   accepted: number;
+  /** Accepted papers with a fee paid or waived (or the decision "Registered"): the ones really registered. */
+  registered: number;
   rejected: number;
+  /** Papers with a decision of any kind (accept, reject, revise ...): the Peer Review "Decided" bucket. */
+  decisions: number;
   /** Papers still in the conference (not withdrawn). */
   active: number;
   /** Reviewers on papers / reviews in. */
@@ -31,10 +40,16 @@ export interface ChairDashboard {
   received: number;
   /** Undecided papers that can take a reviewer and have fewer than the target. */
   needs: number;
+  /** Papers whose reviews are being written (the Peer Review "In progress" bucket) and the reviews still to come on them. */
+  inProgress: number;
+  waitingReviews: number;
+  /** Papers that have all the reviewers they need (or are decided already), and the "reviewers per paper" target. */
+  covered: number;
+  target: number;
   ready: number;
   queue: {
     total: number;
-    items: Array<DashboardPaperRef & { decide: boolean }>;
+    items: Array<DashboardPaperRef & { decide: boolean; reviewers: number }>;
   };
   /** Papers by their average score rounded to 1..5 (index 0 = 1). */
   scoreBuckets: number[];
@@ -103,6 +118,11 @@ export function dashboardOf(
   const accepted = peers.filter(
     (e) => e.row.outcome === 'accept' || e.row.outcome === 'registered',
   ).length;
+  const registered = all.filter(
+    (e) =>
+      e.stage === 'registration' &&
+      (e.row.outcome === 'registered' || e.row.paid + e.row.waived > 0),
+  ).length;
   const rejected = peers.filter((e) => e.row.outcome === 'reject').length;
   const decided = accepted + rejected;
   const expected = peers.reduce((a, e) => a + e.reviewers, 0);
@@ -114,11 +134,14 @@ export function dashboardOf(
     title: e.row.title,
   });
 
+  // "Papers waiting on you": exactly the papers of the Needs reviewers and Needs decision buckets of the Peer Review page.
   const queue = peers
-    .filter(
-      (e) => !e.decided && e.canAssign && (isShort(e) || e.stage === 'ready'),
-    )
-    .map((e) => ({ ...ref(e), decide: e.stage === 'ready' }));
+    .filter((e) => needsReviewers(e, target) || isReady(e))
+    .map((e) => ({
+      ...ref(e),
+      decide: isReady(e),
+      reviewers: e.reviewers,
+    }));
   const scored = peers.filter((e) => e.avg != null);
   const scoreBuckets = [1, 2, 3, 4, 5].map(
     (n) => scored.filter((e) => Math.round(e.avg as number) === n).length,
@@ -133,7 +156,11 @@ export function dashboardOf(
       if (line.state === 'done') w.done += 1;
       if (line.review) {
         reviewsIn += 1;
-        if (line.rec in tally) tally[line.rec as keyof typeof tally] += 1;
+        // The form has no Accept / Re-review / Reject question: the verdict is read from the review's overall score
+        // (the same bands as the score column of the Submissions list: 4 and up, 3 and up, below 3).
+        const s = line.review.score;
+        if (s != null && s > 0)
+          tally[s >= 4 ? 'Accept' : s >= 3 ? 'Re-review' : 'Reject'] += 1;
       }
     }
   const borderline = peers.filter(
@@ -168,12 +195,21 @@ export function dashboardOf(
     submitted: all.length,
     stageCounts,
     accepted,
+    registered,
     rejected,
+    decisions: peers.filter((e) => e.decided).length,
     active: peers.length,
     expected,
     received,
-    needs: peers.filter((e) => !e.decided && isShort(e)).length,
-    ready: peers.filter((e) => e.stage === 'ready').length,
+    // The same buckets as the Peer Review page, so a Dashboard number is the number on the page its link opens.
+    needs: peers.filter((e) => needsReviewers(e, target)).length,
+    inProgress: peers.filter((e) => inReview(e, target)).length,
+    waitingReviews: peers
+      .filter((e) => inReview(e, target))
+      .reduce((a, e) => a + Math.max(0, e.reviewers - e.reviewsIn), 0),
+    covered: peers.filter((e) => e.decided || !isShort(e)).length,
+    target,
+    ready: peers.filter((e) => isReady(e)).length,
     queue: { total: queue.length, items: queue.slice(0, 6) },
     scoreBuckets,
     scored: scored.length,
@@ -202,9 +238,10 @@ export function dashboardOf(
       .slice(0, 6)
       .map(([topic, count]) => ({ topic, count })),
     workload,
+    // Every paper has the reviewers it needs (the target), not just one.
     everyPaperHasReviewers:
-      peers.length > 0 && peers.every((e) => e.decided || e.reviewers > 0),
-    everyPaperDecided: peers.length > 0 && decided === peers.length,
+      peers.length > 0 && peers.every((e) => e.decided || !isShort(e)),
+    everyPaperDecided: peers.length > 0 && peers.every((e) => e.decided),
     everyDecisionSent:
       peers.length > 0 && peers.every((e) => !e.decided || !e.unsent),
   };

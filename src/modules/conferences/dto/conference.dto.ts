@@ -386,7 +386,13 @@ export const CONFERENCE_STAGES = [
   'now',
   'over',
 ] as const;
-export const CONFERENCE_LICENSES = ['any', 'soon', 'trial', 'ended'] as const;
+export const CONFERENCE_LICENSES = [
+  'any',
+  'week',
+  'soon',
+  'trial',
+  'ended',
+] as const;
 export const CONFERENCE_SORTS = [
   'created',
   'conference',

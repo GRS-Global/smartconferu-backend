@@ -62,7 +62,7 @@ export function reviewRowsOf(
     waiting.set(b.pending.submissionId, list);
   }
   return [...papers]
-    .sort((a, b) => a.row.paperNo - b.row.paperNo)
+    .sort((a, b) => b.row.paperNo - a.row.paperNo) // newest paper first
     .flatMap(({ row, label }) => {
       const decision = isDecision(row.outcome)
         ? (typeOf(row, types)?.label ??

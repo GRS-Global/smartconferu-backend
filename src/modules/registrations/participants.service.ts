@@ -195,9 +195,13 @@ export class ParticipantsService {
   ): Promise<RegistrationRowsResponse> {
     const db = this.database.db;
     const conference = await this.requireChair(db, user, conferenceId);
-    const papers = (await this.participants.papers(db, conferenceId)).filter(
-      (p) => p.status !== 'withdrawn' && ACCEPTED_OUTCOMES.includes(p.outcome),
-    );
+    // Newest paper (highest number) first.
+    const papers = (await this.participants.papers(db, conferenceId))
+      .filter(
+        (p) =>
+          p.status !== 'withdrawn' && ACCEPTED_OUTCOMES.includes(p.outcome),
+      )
+      .sort((a, b) => b.paperNo - a.paperNo);
     const ids = papers.map((p) => p.id);
     const [lines, records, forms] = await Promise.all([
       this.participants.authorLines(db, ids),

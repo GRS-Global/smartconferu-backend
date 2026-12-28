@@ -151,7 +151,7 @@ export function filterConferences<T extends ListedConference>(
           ? c.onTrial
           : license === 'ended'
             ? left < 0
-            : left >= 0 && left <= 30;
+            : left >= 0 && left <= (license === 'week' ? 7 : 30);
       if (!live || !ok) {
         return false;
       }

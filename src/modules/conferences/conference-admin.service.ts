@@ -27,6 +27,8 @@ import {
   defaultDir,
   FIGURE_SORTS,
   filterConferences,
+  inGroup,
+  shownStatus,
   sortConferences,
   stageOf,
   todayIso,
@@ -337,10 +339,14 @@ export class ConferenceAdminService {
     const all = (await this.conferences.listIndex(this.database.db)).map(
       indexed,
     );
-    const live = all.filter((c) => c.status === 'active' && !c.suspended);
+    // The same "Live" and "On trial" the Conferences page counts, so a Dashboard figure is the figure on the page its link opens.
+    const live = all.filter((c) => inGroup(c, 'live', today));
     const stages = { setup: 0, open: 0, review: 0, now: 0, over: 0 };
-    for (const c of live) {
-      stages[stageOf(c, today)] += 1;
+    // The stage bars also take the conferences whose event is over but whose license has not ended.
+    for (const c of all) {
+      if (['active', 'trial', 'finished'].includes(shownStatus(c, today))) {
+        stages[stageOf(c, today)] += 1;
+      }
     }
     const byEnd = [...live].sort((a, b) =>
       a.licenseExpiry.localeCompare(b.licenseExpiry),
@@ -353,8 +359,10 @@ export class ConferenceAdminService {
       waitingApproval: all.filter((c) => c.status === 'pending_approval')
         .length,
       stages,
-      endingThisWeek: live.filter((c) => daysLeft(c.licenseExpiry, today) <= 7)
-        .length,
+      endingThisWeek: live.filter((c) => {
+        const left = daysLeft(c.licenseExpiry, today);
+        return left >= 0 && left <= 7;
+      }).length,
       expiring: first.map((c) => ({
         id: c.id,
         acronym: c.acronym,

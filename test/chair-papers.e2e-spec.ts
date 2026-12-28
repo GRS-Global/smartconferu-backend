@@ -72,12 +72,12 @@ describe('Chair papers (paged)', () => {
     expect(first.body).toMatchObject({ total: 5, all: 5, offset: 0 });
     expect(
       first.body.papers.map((p: { paperId: string }) => p.paperId),
-    ).toEqual(['PGX-1', 'PGX-2']);
+    ).toEqual(['PGX-4', 'PGX-3']); // newest paper first
     const next = await get(
       '/conferences/pg-2027/chair-papers?limit=2&offset=2',
     ).expect(200);
     expect(next.body.papers.map((p: { paperId: string }) => p.paperId)).toEqual(
-      ['PGX-3', 'PGX-4'],
+      ['PGX-2', 'PGX-1'],
     );
     const last = await get(
       '/conferences/pg-2027/chair-papers?limit=2&offset=4',
@@ -103,7 +103,7 @@ describe('Chair papers (paged)', () => {
     ).expect(200);
     expect(
       track.body.papers.map((p: { paperId: string }) => p.paperId),
-    ).toEqual(['PGX-3', 'PGX-4']);
+    ).toEqual(['PGX-4', 'PGX-3']);
     const search = await get(
       '/conferences/pg-2027/chair-papers?title=roads',
     ).expect(200);
@@ -190,11 +190,11 @@ describe('Chair papers (paged)', () => {
     const res = await get(
       '/conferences/pg-2027/chair-papers?list=initial&facets=true',
     ).expect(200);
-    // Withdrawn paper 5 is not on the list; the cleared paper 2 goes last.
+    // Withdrawn paper 5 is not on the list; the cleared paper 2 goes last, the newest paper first.
     expect(res.body.papers.map((p: { paperId: string }) => p.paperId)).toEqual([
-      'PGX-1',
-      'PGX-3',
       'PGX-4',
+      'PGX-3',
+      'PGX-1',
       'PGX-2',
     ]);
     expect(res.body.all).toBe(4);
@@ -252,7 +252,7 @@ describe('Chair papers (paged)', () => {
     // Paper 2 passed the initial check; paper 3 has a decision (so it is past both steps).
     expect(
       inStep.body.papers.map((p: { paperId: string }) => p.paperId),
-    ).toEqual(['PGX-2', 'PGX-3']);
+    ).toEqual(['PGX-3', 'PGX-2']);
     expect(inStep.body.initial).toMatchObject({
       all: 2,
       notPassed: 2,
@@ -264,8 +264,8 @@ describe('Chair papers (paged)', () => {
       '/conferences/pg-2027/chair-papers?list=plagiarism&group=out',
     ).expect(200);
     expect(out.body.papers.map((p: { paperId: string }) => p.paperId)).toEqual([
-      'PGX-1',
       'PGX-4',
+      'PGX-1',
     ]);
     const outFiltered = await get(
       '/conferences/pg-2027/chair-papers?list=plagiarism&group=out&plDecision=clear',
@@ -349,8 +349,8 @@ describe('Chair papers (paged)', () => {
     expect(labels(await q('prTitle=prt&prId=91'))).toEqual(['PGX-91']);
     // A paper the chair just worked on stays in the list under another bucket.
     expect(labels(await q(`prFilter=needs&prKeep=${ready}`))).toEqual([
-      'PGX-90',
       'PGX-92',
+      'PGX-90',
     ]);
     // Sort: average score high to low, papers without scores last.
     const sorted = labels(await q('prTrack=PRT&prSort=avg&dir=desc'));
@@ -373,7 +373,7 @@ describe('Chair papers (paged)', () => {
     expect(f.target).toBeGreaterThan(0);
     // Paging.
     const page = await q('prTrack=PRT&limit=2&offset=2');
-    expect(labels(page)).toEqual(['PGX-92']);
+    expect(labels(page)).toEqual(['PGX-90']);
     expect(page.body.total).toBe(3);
     void need;
   });
@@ -394,6 +394,24 @@ describe('Chair papers (paged)', () => {
     for (const [stage, n] of Object.entries(d.body.stageCounts)) {
       expect(n).toBe(list.body.facets.stages[stage]);
     }
+    // Each "Needs your attention" number is the count of the Peer Review bucket its link opens.
+    for (const [key, n] of [
+      ['needs', d.body.needs],
+      ['waiting', d.body.inProgress],
+      ['ready', d.body.ready],
+    ] as const) {
+      const page = await get(
+        `/conferences/pg-2027/chair-papers?list=peer&prFilter=${key}&limit=1`,
+      ).expect(200);
+      expect(page.body.total, key).toBe(n);
+    }
+    // "Papers waiting on you" = the two buckets those links open.
+    expect(d.body.queue.total).toBe(d.body.needs + d.body.ready);
+    // "Registered" is a part of the accepted papers (the Registration stage), never more.
+    expect(typeof d.body.registered).toBe('number');
+    expect(d.body.registered).toBeLessThanOrEqual(
+      d.body.stageCounts.registration,
+    );
     // The committee in figures: the busiest reviewers first, and the spread the page used to work out from every reviewer.
     const pool = await get('/conferences/pg-2027/members?role=reviewer').expect(
       200,

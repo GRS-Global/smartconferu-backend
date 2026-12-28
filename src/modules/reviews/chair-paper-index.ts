@@ -327,7 +327,7 @@ const sortValue: Record<SortKey, (e: Entry) => number | null> = {
   avgScore: (e) => e.average,
 };
 
-/** Sorted as the list shows it: by the chosen column (a paper without a value last), withdrawn papers at the end, otherwise by paper number. */
+/** Sorted as the list shows it: by the chosen column (a paper without a value last), withdrawn papers at the end, otherwise the newest paper (highest number) first. */
 export function ordered(
   entries: Entry[],
   sort: SortKey | undefined,
@@ -344,7 +344,7 @@ export function ordered(
         if (bv == null && av != null) return -1;
       } else if (av !== bv) return sign * (av - bv);
     }
-    return a.row.paperNo - b.row.paperNo;
+    return b.row.paperNo - a.row.paperNo;
   });
   return [
     ...list.filter((e) => !e.withdrawn),
