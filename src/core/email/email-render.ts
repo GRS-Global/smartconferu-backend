@@ -44,13 +44,28 @@ export const HTML_VALUES = new Set([
 
 export type TemplateValues = Record<string, string | number | null | undefined>;
 
+/**
+ * A merge field the editor cut in two is one field again: formatting put on part of it, or a hard space inside the
+ * braces ("{{correction_<b>deadline</b>}}"), would otherwise go out as the raw `{{...}}`. The tags are kept, after it.
+ */
+export function joinSplitFields(text: string): string {
+  return String(text || '').replace(
+    /{{((?:\w|\s|&nbsp;|<\/?(?:b|strong|i|em|u|s|span|a)\b[^<>{}]*>)+)}}/gi,
+    (whole: string, inner: string) => {
+      const tags = inner.match(/<[^>]*>/g) ?? [];
+      const name = inner.replace(/<[^>]*>|&nbsp;/g, '').trim();
+      return /^\w+$/.test(name) ? `{{${name}}}${tags.join('')}` : whole;
+    },
+  );
+}
+
 /** `{{name}}` → its value. In HTML, values are escaped and `*_link` URLs become links. */
 export function renderTemplate(
   text: string,
   values: TemplateValues,
   { html }: { html: boolean },
 ): string {
-  return String(text || '').replace(/{{\s*(\w+)\s*}}/g, (_, key: string) => {
+  return joinSplitFields(text).replace(/{{\s*(\w+)\s*}}/g, (_, key: string) => {
     const value = String(values[key] ?? '');
     if (!html) {
       return stripTags(value);
@@ -143,6 +158,21 @@ export function firstName(
     String(email || '').split('@')[0] ||
     'there'
   );
+}
+
+/** `{{first_name}}`, `{{last_name}}` and `{{full_name}}` of one name: "Dr. Ada Lovelace" → "Ada", "Lovelace", "Ada Lovelace". */
+export function nameParts(name: string | null | undefined, email: string) {
+  const [first, ...rest] = String(name || '')
+    .replace(/^(Dr\.?|Prof\.?|Mr\.?|Ms\.?|Mrs\.?)\s+/i, '')
+    .trim()
+    .split(/\s+/);
+  const first_name = first || email.split('@')[0] || 'there';
+  const last_name = rest.join(' ');
+  return {
+    first_name,
+    last_name,
+    full_name: `${first_name} ${last_name}`.trim(),
+  };
 }
 
 /** "12 Mar 2027", as the app's emails write dates. */

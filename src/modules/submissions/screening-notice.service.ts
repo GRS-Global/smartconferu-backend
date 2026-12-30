@@ -218,9 +218,12 @@ export class ScreeningNoticeService {
         'Save the screening decision before previewing the email.',
       );
     }
-    const dated: ScreeningRecord = deadline
-      ? { ...saved, outcome: { ...saved.outcome, deadline } }
-      : saved;
+    // Each stage reads its own date: an Initial Check correction from `correction`, a Plagiarism Check from `outcome`.
+    const dated: ScreeningRecord = !deadline
+      ? saved
+      : notice.stage === 'correction'
+        ? { ...saved, correction: { ...saved.correction, deadline } }
+        : { ...saved, outcome: { ...saved.outcome, deadline } };
     const record = await this.withoutGoneReason(
       tx,
       submission.conferenceId,

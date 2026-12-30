@@ -22,6 +22,8 @@ import type { WrittenEmail } from '../../core/email/email-queue.service.js';
 import { EmailRecipientsService } from '../../core/email/email-recipients.service.js';
 import {
   emailDate,
+  joinSplitFields,
+  nameParts,
   renderTemplate,
   stripTags,
   VALID_EMAIL,
@@ -96,18 +98,6 @@ const toPlatform = (t: PlatformRow): PlatformTemplateResponse => ({
   })),
   updatedAt: t.updatedAt.toISOString(),
 });
-
-/** Strips "Dr." and friends and splits a name: the first_name / last_name placeholders. */
-function nameParts(name: string, email: string) {
-  const [first, ...rest] = name
-    .replace(/^(Dr\.?|Prof\.?|Mr\.?|Ms\.?|Mrs\.?)\s+/i, '')
-    .trim()
-    .split(/\s+/);
-  return {
-    first_name: first || email.split('@')[0] || 'there',
-    last_name: rest.join(' '),
-  };
-}
 
 /**
  * Email Templates (the platform's defaults and each conference's own copies and custom emails),
@@ -475,7 +465,7 @@ export class CommunicationsService {
       ...(TEMPLATE_ALSO_FILLED[fieldsKeyOf(key)] ?? []),
     ]);
     const used = (text: string) =>
-      [...text.matchAll(/{{\s*(\w+)\s*}}/g)].map((m) => m[1]);
+      [...joinSplitFields(text).matchAll(/{{\s*(\w+)\s*}}/g)].map((m) => m[1]);
     const already = new Set([...used(saved.subject), ...used(saved.body)]);
     const unknown = [
       ...new Set(
