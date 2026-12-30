@@ -1,17 +1,4 @@
-import { bulletsOf, sentenceCount, weVoice } from './ai-tools.service.js';
-
-describe('sentenceCount (Smart Assist for a review)', () => {
-  it('counts sentences', () => {
-    expect(sentenceCount('Good paper. Clear method. Accept.')).toBe(3);
-  });
-
-  it('counts every bullet point once, with or without a full stop', () => {
-    expect(
-      sentenceCount('- The method is clear.\n- The data is thin\n- Accept'),
-    ).toBe(3);
-    expect(sentenceCount('Strengths:\n• Clear method\n• Good data')).toBe(2);
-  });
-});
+import { bulletsOf, numbersOf, sameNumbers } from './ai-tools.service.js';
 
 describe('bulletsOf', () => {
   it('turns hyphen and star bullets into •, leaving the text alone', () => {
@@ -24,23 +11,22 @@ describe('bulletsOf', () => {
   });
 });
 
-describe('weVoice', () => {
-  it('turns "I" into "we" with the verb agreeing, and my / me into our / us', () => {
-    expect(
-      weVoice(
-        "• I recognise the intent.\n• I'm not convinced; I am concerned.\n• My concern is clear, and it worries me.",
-      ),
-    ).toBe(
-      "• We recognise the intent.\n• We're not convinced; we are concerned.\n• Our concern is clear, and it worries us.",
-    );
+describe('sameNumbers (Smart Assist never changes a number of a review)', () => {
+  it('reads decimals, percentages and thousands, not the numbers of a list', () => {
+    expect([
+      ...numbersOf('1. p < 0.05 on 1,000 samples\n2. Accuracy is 92 %.'),
+    ]).toEqual(['0.05', '1,000', '92%']);
   });
 
-  it('keeps "Type I error" and similar, and a sentence that starts with we gets its capital', () => {
-    expect(weVoice('A Type I error is possible. I think so.')).toBe(
-      'A Type I error is possible. We think so.',
-    );
-    expect(weVoice('Phase I data is thin. I have doubts.')).toBe(
-      'Phase I data is thin. We have doubts.',
-    );
+  it('accepts the same numbers in another order or layout', () => {
+    expect(
+      sameNumbers('Table 2 shows 92%.', '• 92% is shown in Table 2.'),
+    ).toBe(true);
+  });
+
+  it('refuses a number that was changed, added or left out', () => {
+    expect(sameNumbers('Accuracy is 92%.', 'Accuracy is 95%.')).toBe(false);
+    expect(sameNumbers('Accuracy is good.', 'Accuracy is 95%.')).toBe(false);
+    expect(sameNumbers('See Table 2 and 3.', 'See Table 2.')).toBe(false);
   });
 });

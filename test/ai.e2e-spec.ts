@@ -306,6 +306,64 @@ describe('AI features (against a fake Claude and Voyage)', () => {
     expect(res.body.versions).toHaveLength(3);
   });
 
+  it('never returns a polished version that changes a number', async () => {
+    const user = await person();
+    const version = (style: string, text: string) => ({ style, text });
+    const answer = (...versions: { style: string; text: string }[]) => ({
+      versions,
+      improvements: [],
+      suggestions: [],
+    });
+    const send = () =>
+      as(user.token).post('/ai/review-enhance', {
+        review: 'the accuracy are 92% in Table 2.',
+      });
+
+    // One wrong version: asked again, and only the right one is offered.
+    fake.answer = () =>
+      answer(
+        version('Polished', 'The accuracy is 92% in Table 2.'),
+        version('Concise', 'Accuracy is 95% (Table 2).'),
+      );
+    const res = await send().expect(200);
+    expect(res.body.usage.calls).toBe(2);
+    expect(res.body.versions).toEqual([
+      version('Polished', 'The accuracy is 92% in Table 2.'),
+    ]);
+
+    // All wrong: nothing is offered.
+    fake.answer = () => answer(version('Polished', 'The accuracy is 95%.'));
+    const none = await send();
+    expect(none.status).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(none.body)).toContain('changing its numbers');
+  });
+
+  it('never lets the model touch an equation of a review', async () => {
+    const user = await person();
+    const eq = '\\(\\frac{a}{b} \\\\ 95\\)';
+    const send = () =>
+      as(user.token).post('/ai/review-enhance', {
+        review: `the loss ${eq} are wrong.`,
+      });
+    fake.answer = () => {
+      return {
+        versions: [
+          { style: 'Polished', text: 'The loss ⟦EQ1⟧ is wrong.' },
+          { style: 'Concise', text: 'The loss is wrong.' },
+        ],
+        improvements: [],
+        suggestions: ['What does ⟦EQ1⟧ stand for?'],
+      };
+    };
+    const res = await send().expect(200);
+    expect(res.body.versions).toEqual([
+      { style: 'Polished', text: `The loss ${eq} is wrong.` },
+    ]);
+    expect(res.body.suggestions).toEqual([
+      'What does \\frac{a}{b} \\\\ 95 stand for?',
+    ]);
+  });
+
   it('prepares a paper and answers questions about it for its chairs', async () => {
     const { chair, author, submissionId } = await paperWithPdf();
     await as(chair.token)
