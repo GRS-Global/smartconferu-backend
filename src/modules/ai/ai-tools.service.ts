@@ -366,7 +366,7 @@ const REVIEW_SYSTEM = [
   '- Fix grammar, spelling, punctuation and awkward sentences.',
   "- Rewrite unclear sentences into clear, concise, logically ordered academic language, keeping the reviewer's meaning.",
   '- Keep the tone professional, constructive, respectful and objective.',
-  '- Write in the language of the original review.',
+  '- ALWAYS write every version (and the improvements and suggestions) in ENGLISH, whatever language the review was written in (Hindi, Hinglish / Roman Hindi, Spanish, Arabic, mixed languages, anything). If the draft is not in English, translate it faithfully into clear academic English while polishing it. Never answer in the draft\'s language.',
   '- Write in the first person PLURAL: the review speaks as "we" ("our", "us", "ourselves"). Never use "I", "I\'m", "I\'ve", "me", "my" or "myself": where the reviewer wrote "I", write "we" ("I recognise" → "We recognise", "my concern" → "our concern"), with the verb agreeing ("we are", "we were").',
   '',
   'Never:',
