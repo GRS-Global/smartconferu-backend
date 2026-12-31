@@ -1,3 +1,4 @@
+import { TEMPLATE_FIELDS } from '../src/core/email/template-fields.js';
 import request from 'supertest';
 import { CfpsService } from '../src/modules/conferences/cfps.service.js';
 import {
@@ -996,6 +997,39 @@ describe('Conferences, CFP and team', () => {
           'ISBM 2027 is approved',
         ]),
       );
+    });
+
+    it('fills every merge field the decision emails offer', async () => {
+      const chair = await person({ firstName: 'Chair', lastName: 'Person' });
+      const admin = await superAdmin();
+      const fields = TEMPLATE_FIELDS.conferenceApproved;
+      for (const approve of [true, false]) {
+        const created = await as(chair.token)
+          .post('/conferences', {
+            ...request_,
+            acronym: approve ? 'YES 2027' : 'NO 2027',
+          })
+          .expect(201);
+        await as(admin.token)
+          .post(`/admin/conferences/${created.body.id}/decision`, {
+            approve,
+            note: 'A note.',
+            emailSubject: 'Decision',
+            emailBody: fields.map((f) => `${f}=[{{${f}}}]`).join('\n'),
+          })
+          .expect(204);
+        const [mail] = (
+          await t.db.query<{ body: string }>(
+            'select body from email_log where template_key = $1',
+            [approve ? 'conferenceApproved' : 'conferenceDeclined'],
+          )
+        ).rows;
+        expect(mail.body).toContain('last_name=[Person]');
+        expect(mail.body).toContain('full_name=[Chair Person]');
+        for (const f of fields) {
+          expect(mail.body).not.toContain(`${f}=[]`);
+        }
+      }
     });
 
     it('emails an invited reviewer (welcoming a newcomer) and the chairs when they join', async () => {

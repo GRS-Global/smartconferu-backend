@@ -20,6 +20,7 @@ import {
 } from '../submissions/submission-emails.service.js';
 import { paperId } from '../submissions/submission.mapper.js';
 import { averageScore } from './review.mapper.js';
+import { reviewHtml } from './review-text.js';
 import type { ReviewRow } from './reviews.repository.js';
 import { appPaths } from '../../core/http/app-paths.js';
 
@@ -179,7 +180,7 @@ export class ReviewEmailsService {
           paper_title: ctx.submission.title,
           review_copy: `Score ${escapeHtml(score)}${
             review.commentsToAuthor
-              ? ` · ${multiline(review.commentsToAuthor)}`
+              ? ` · ${reviewHtml(review.commentsToAuthor)}`
               : ''
           }`,
         },
@@ -437,7 +438,8 @@ export class ReviewEmailsService {
         : '',
       reviews_for_author: comments
         .map(
-          (r, i) => `Reviewer ${i + 1}: ${multiline(r.commentsToAuthor ?? '')}`,
+          (r, i) =>
+            `Reviewer ${i + 1}: ${reviewHtml(r.commentsToAuthor ?? '')}`,
         )
         .join('<br>'),
       registration_deadline:

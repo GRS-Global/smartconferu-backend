@@ -12,6 +12,7 @@ import {
   escapeHtml,
   firstName,
   htmlToText,
+  nameParts,
   renderTemplate,
 } from '../../core/email/email-render.js';
 import {
@@ -298,7 +299,7 @@ export class ConferenceEmailsService {
       approved ? 'conferenceApproved' : 'conferenceDeclined',
     );
     const values = {
-      first_name: firstName(chair.name, chair.email),
+      ...nameParts(chair.name, chair.email),
       conference_name: conference.title,
       conference_acronym: conference.acronym,
       dashboard_link: this.recipients.link(

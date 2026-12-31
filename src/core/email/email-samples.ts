@@ -107,4 +107,20 @@ export const EMAIL_SAMPLE_VALUES: Readonly<Record<string, string>> = {
   page_max: '10',
   paper_layout: 'single-column',
   required_layout: 'double-column',
+  version: '2',
+  current_deadline: 'Oct 30, 2026',
+  account_email: 'mihir.chauhan@example.org',
+  receipt_number: '0042',
+  receipt_link: 'https://example.com/receipt/•••',
+  // Not offered any more, still filled for older texts (TEMPLATE_ALSO_FILLED).
+  correction_reasons: '• The PDF is not editable (it looks scanned).',
+  revision_reasons: '• The similarity is above the limit of the conference.',
+  plagiarism_kind: 'Similarity',
+  plagiarism_findings:
+    '<p>The similarity of your paper is 34%, above the limit of 20%.</p>',
+  closing_request: 'Please send us the revised paper by the deadline.',
+  report_note: 'The report is attached to this email.',
+  thanks_line: 'Thank you for your cooperation.',
+  submit_line:
+    'The revised manuscript must be submitted only to support@ictcs2026.example.org.',
 };

@@ -2211,6 +2211,66 @@ describe('Paper files, screening settings and AI mode', () => {
       expect(after.rows.length).toBe(before.rows.length);
     });
 
+    it('shows the due date being chosen in the Initial Check correction preview, and sends that date', async () => {
+      const { chair, author, submissionId } = await setup();
+      await as(author.token)
+        .upload(submissionId, pdf(), 'paper.pdf')
+        .expect(201);
+      const save = (deadline?: string) =>
+        as(chair.token)
+          .put(`/submissions/${submissionId}/screening/1`, {
+            record: {
+              check: {
+                decision: 'revision',
+                editable: true,
+                english: true,
+                column: 'double',
+                pages: '6',
+              },
+              ...(deadline ? { correction: { reasons: [], deadline } } : {}),
+            },
+          })
+          .expect(200);
+      const preview = async (deadline?: string) =>
+        (
+          await as(chair.token)
+            .post(`/submissions/${submissionId}/screening/1/preview`, {
+              stage: 'correction',
+              kind: 'main',
+              ...(deadline ? { deadline } : {}),
+            })
+            .expect(200)
+        ).body.text as string;
+
+      // No date saved yet: the chosen one shows, and follows each change.
+      await save();
+      expect(await preview('2027-01-13')).toContain('13 Jan 2027');
+      expect(await preview('2027-01-20')).toContain('20 Jan 2027');
+      expect(await preview()).toContain('the date on your submission page');
+
+      // A date saved before gives way to the one being chosen now.
+      await save('2027-01-13');
+      const moved = await preview('2027-01-27');
+      expect(moved).toContain('27 Jan 2027');
+      expect(moved).not.toContain('13 Jan 2027');
+
+      // Sending saves the chosen date first: the email carries it.
+      await save('2027-01-27');
+      await as(chair.token)
+        .post(`/submissions/${submissionId}/screening/1/notify`, {
+          stage: 'correction',
+          kind: 'main',
+        })
+        .expect(200);
+      const [sent] = (
+        await t.db.query<{ body: string }>(
+          "select body from email_log where to_email = $1 and template_key = 'screeningCorrection'",
+          [author.email],
+        )
+      ).rows;
+      expect(sent.body).toContain('27 Jan 2027');
+    });
+
     it('sends the Initial Check correction in the version for what failed, with the checklist in its reminders', async () => {
       const { chair, author, submissionId } = await setup();
       await as(author.token)
