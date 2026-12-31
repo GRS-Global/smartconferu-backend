@@ -1,3 +1,4 @@
+import { inDayRange } from '../../core/http/date-range.js';
 import type { ChairIndexRow } from '../submissions/submissions.repository.js';
 import {
   isDecision,
@@ -39,6 +40,23 @@ export interface ReviewRowsFilters {
   search?: string;
   status?: string;
   reviewer?: string;
+  /** Days (YYYY-MM-DD): only reviews sent inside the range. */
+  from?: string;
+  to?: string;
+}
+
+/** Reviews sent inside the range (a row without a sent review never counts), and who sent them. */
+export function sentSummary(
+  rows: ReviewRowOut[],
+  from?: string,
+  to?: string,
+): { reviews: number; reviewers: number; papers: number } {
+  const hit = rows.filter((r) => inDayRange(r.review?.submittedAt, from, to));
+  return {
+    reviews: hit.length,
+    reviewers: new Set(hit.map((r) => r.reviewer)).size,
+    papers: new Set(hit.map((r) => r.paperDbId)).size,
+  };
 }
 
 export function reviewRowsOf(
@@ -99,6 +117,8 @@ export function reviewRowsOf(
 }
 
 export function reviewRowsPass(r: ReviewRowOut, f: ReviewRowsFilters): boolean {
+  if ((f.from || f.to) && !inDayRange(r.review?.submittedAt, f.from, f.to))
+    return false;
   if (f.status && f.status !== 'all' && r.state !== f.status) return false;
   if (f.reviewer && f.reviewer !== 'all' && r.reviewer !== f.reviewer)
     return false;

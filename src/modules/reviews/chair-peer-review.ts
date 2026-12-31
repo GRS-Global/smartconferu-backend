@@ -1,3 +1,4 @@
+import { inDayRange } from '../../core/http/date-range.js';
 import type { ChairIndexRow } from '../submissions/submissions.repository.js';
 import { paperId } from '../submissions/submission.mapper.js';
 import {
@@ -322,6 +323,9 @@ export interface PeerFilters {
   reviewers?: string;
   due?: string;
   score?: string;
+  /** Days (YYYY-MM-DD): only papers with a review that was sent inside the range. */
+  sentFrom?: string;
+  sentTo?: string;
   decision?: string;
   ic?: string;
   pl?: string;
@@ -331,6 +335,10 @@ export interface PeerFilters {
 }
 
 const on = (v: string | undefined): v is string => Boolean(v) && v !== 'all';
+
+/** Whether this reviewer's review was sent on a day inside from..to (UTC days). */
+const sentIn = (x: ReviewerLine, from?: string, to?: string): boolean =>
+  inDayRange(x.review?.submittedAt?.toISOString(), from, to);
 
 /** The page's column filters, without the bucket and the screening ones (those are counted against each other). */
 function columnsPass(
@@ -381,6 +389,9 @@ function columnsPass(
             ? e.split
             : true;
     if (!ok) return false;
+  }
+  if (f.sentFrom || f.sentTo) {
+    if (!e.lines.some((x) => sentIn(x, f.sentFrom, f.sentTo))) return false;
   }
   if (on(f.decision)) {
     if (f.decision === 'undecided' ? e.decided : e.typeId !== f.decision)
@@ -461,6 +472,26 @@ export interface PeerFacets {
   askingForTime: number;
   /** Papers each reviewer has in this conference (`u:<user id>` / `m:<member id>`). */
   loads: Record<string, number>;
+  /** With a sent-between range: the reviews sent in it, who sent them and on how many papers (the papers the list shows, without the range itself). */
+  sent?: { reviews: number; reviewers: number; papers: number };
+}
+
+/** The reviews sent inside the range, the reviewers who sent them and the papers they are on. */
+export function peerSentOf(
+  entries: PeerEntry[],
+  from?: string,
+  to?: string,
+): { reviews: number; reviewers: number; papers: number } {
+  const keys = new Set<string>();
+  let reviews = 0;
+  let papers = 0;
+  for (const e of entries) {
+    const hit = e.lines.filter((x) => sentIn(x, from, to));
+    reviews += hit.length;
+    if (hit.length) papers += 1;
+    for (const x of hit) keys.add(x.key);
+  }
+  return { reviews, reviewers: keys.size, papers };
 }
 
 export function peerFacetsOf(

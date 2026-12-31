@@ -10,6 +10,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
+import { DAY, DAY_MESSAGE } from '../../../core/http/date-range.js';
 import { QUICK_KEYS, SORT_KEYS } from '../chair-paper-index.js';
 import { ChairOverviewPaperResponse } from './chair-overview.dto.js';
 
@@ -97,6 +98,19 @@ export class ChairPapersQuery {
   @IsOptional()
   @IsIn(['all', 'overdue', 'week', 'none'])
   prDue?: string;
+  @ApiPropertyOptional({
+    description:
+      'Peer Review: first day (YYYY-MM-DD, UTC) a review was sent. With prSentFrom / prSentTo only papers with a review sent in the range are listed.',
+  })
+  @IsOptional()
+  @Matches(DAY, { message: DAY_MESSAGE })
+  prSentFrom?: string;
+  @ApiPropertyOptional({
+    description: 'Peer Review: last day (YYYY-MM-DD, UTC) a review was sent.',
+  })
+  @IsOptional()
+  @Matches(DAY, { message: DAY_MESSAGE })
+  prSentTo?: string;
   @ApiPropertyOptional({ enum: ['all', 'scored', 'none', 'split'] })
   @IsOptional()
   @IsIn(['all', 'scored', 'none', 'split'])

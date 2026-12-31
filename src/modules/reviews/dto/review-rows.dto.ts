@@ -6,9 +6,11 @@ import {
   IsOptional,
   IsString,
   Max,
+  Matches,
   MaxLength,
   Min,
 } from 'class-validator';
+import { DAY, DAY_MESSAGE } from '../../../core/http/date-range.js';
 
 const flag = ({ value }: { value: unknown }) =>
   value === true || value === 'true' || value === '1';
@@ -33,6 +35,21 @@ export class ReviewRowsQuery {
   @IsString()
   @MaxLength(300)
   reviewer?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'First day (YYYY-MM-DD, UTC) a review was sent. With from or to, only reviews that were sent in the range are listed.',
+  })
+  @IsOptional()
+  @Matches(DAY, { message: DAY_MESSAGE })
+  from?: string;
+
+  @ApiPropertyOptional({
+    description: 'Last day (YYYY-MM-DD, UTC) a review was sent.',
+  })
+  @IsOptional()
+  @Matches(DAY, { message: DAY_MESSAGE })
+  to?: string;
 
   @ApiPropertyOptional({
     enum: ['asc', 'desc'],
@@ -73,6 +90,11 @@ export class ReviewRowsResponse {
   rows: unknown[];
   @ApiPropertyOptional({ type: [String], description: 'With facets.' })
   reviewers?: string[];
+  @ApiPropertyOptional({
+    description:
+      'With from or to: how many reviews were sent in the range, by how many reviewers, on how many papers (before the other filters).',
+  })
+  sent?: { reviews: number; reviewers: number; papers: number };
 }
 
 /** One page of the Reviewers page (one row per committee member, with their papers and workload). */
