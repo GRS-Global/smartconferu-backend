@@ -33,6 +33,7 @@ import {
 import {
   peerEntryOf,
   peerFacetsOf,
+  peerSentOf,
   peerOrdered,
   peerPasses,
 } from './chair-peer-review.js';
@@ -41,6 +42,7 @@ import {
   reviewRowsOf,
   reviewRowsOrdered,
   reviewRowsPass,
+  sentSummary,
 } from './chair-review-rows.js';
 import type {
   ReviewRowsQuery,
@@ -139,6 +141,8 @@ export class ChairPapersService {
         reviewers: query.prReviewers,
         due: query.prDue,
         score: query.prScore,
+        sentFrom: query.prSentFrom,
+        sentTo: query.prSentTo,
         decision: query.prDecision,
         ic: query.prIc,
         pl: query.prPl,
@@ -164,7 +168,28 @@ export class ChairPapersService {
         limit,
         idsOnly: query.idsOnly === true,
         extra: query.facets
-          ? { initial: { ...peerFacetsOf(entries, f, target, deadline) } }
+          ? {
+              initial: {
+                ...peerFacetsOf(entries, f, target, deadline),
+                // The reviews sent in the range, over the papers the list is about (its bucket, track and column filters), not the whole conference.
+                ...(f.sentFrom || f.sentTo
+                  ? {
+                      sent: peerSentOf(
+                        inTrack.filter((e) =>
+                          peerPasses(
+                            e,
+                            { ...f, sentFrom: undefined, sentTo: undefined },
+                            target,
+                            now,
+                          ),
+                        ),
+                        f.sentFrom,
+                        f.sentTo,
+                      ),
+                    }
+                  : {}),
+              },
+            }
           : {},
       });
     }
@@ -507,6 +532,9 @@ export class ChairPapersService {
       rows: matching.slice(offset, offset + (query.limit ?? DEFAULT_LIMIT)),
       ...(query.facets
         ? { reviewers: [...new Set(all.map((r) => r.reviewer))].sort() }
+        : {}),
+      ...(query.from || query.to
+        ? { sent: sentSummary(all, query.from, query.to) }
         : {}),
     };
   }
